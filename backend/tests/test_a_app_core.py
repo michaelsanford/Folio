@@ -434,6 +434,26 @@ def test_bootstrap_carries_saved_preferences(client):
     assert body["preferences"]["updated_at"] is not None
 
 
+def test_preferences_keep_the_avatar(client):
+    avatar = {"style": "glyph", "glyph": "Coins", "tint": 3}
+    saved = client.put("/api/me/preferences", json={"avatar": avatar})
+    assert saved.status_code == 200, saved.text
+    assert client.get("/api/me/preferences").json()["preferences"]["avatar"] == avatar
+    rolled = {"style": "candles", "seed": "k3x9q2"}
+    assert client.put("/api/me/preferences", json={"avatar": rolled}).json()["preferences"]["avatar"] == rolled
+
+
+def test_preferences_refuse_a_bad_avatar(client):
+    for bad in (
+        {"style": "selfie"},
+        {"style": "glyph", "glyph": "Coins", "tint": 9},
+        {"style": "glyph", "glyph": "<svg>"},
+        {"style": "cards", "seed": "Not-A-Seed"},
+        {"style": "cards", "email": "a@example.com"},
+    ):
+        assert client.put("/api/me/preferences", json={"avatar": bad}).status_code == 422, bad
+
+
 def test_bootstrap_requires_auth(unauthenticated_client):
     assert unauthenticated_client.get("/api/bootstrap").status_code == 401
 

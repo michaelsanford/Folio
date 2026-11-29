@@ -1,0 +1,85 @@
+import {
+  Anchor,
+  Bird,
+  BookOpen,
+  Cat,
+  Clover,
+  Coins,
+  Compass,
+  Crown,
+  Feather,
+  Fish,
+  Flame,
+  Gem,
+  Hourglass,
+  Key,
+  Landmark,
+  Leaf,
+  Moon,
+  Mountain,
+  Origami,
+  PiggyBank,
+  Rabbit,
+  Rocket,
+  Sailboat,
+  Shell,
+  Snail,
+  Sprout,
+  Squirrel,
+  Stamp,
+  Star,
+  Sun,
+  Telescope,
+  TreePine,
+  Turtle,
+  Wallet,
+  type LucideIcon,
+} from "lucide-react";
+
+/** Emblems for the glyph avatar, from the same line-icon set as the rest of the app. */
+export const AVATAR_GLYPHS: Readonly<Record<string, LucideIcon>> = {
+  Coins,
+  PiggyBank,
+  Wallet,
+  Landmark,
+  Gem,
+  Key,
+  Compass,
+  Anchor,
+  Sailboat,
+  Leaf,
+  Sprout,
+  TreePine,
+  Clover,
+  Mountain,
+  Sun,
+  Moon,
+  Star,
+  Feather,
+  Bird,
+  Fish,
+  Shell,
+  Squirrel,
+  Rabbit,
+  Turtle,
+  Snail,
+  Cat,
+  Hourglass,
+  Telescope,
+  Rocket,
+  Flame,
+  BookOpen,
+  Stamp,
+  Origami,
+  Crown,
+};
+
+export const AVATAR_GLYPH_NAMES = Object.keys(AVATAR_GLYPHS);
+
+export const DEFAULT_GLYPH = "Coins";
+
+/** For screen readers: "PiggyBank" becomes "Piggy bank". */
+export const glyphLabel = (name: string): string => {
+  const spaced = name.replace(/([a-z])([A-Z])/g, "$1 $2");
+  return spaced.charAt(0) + spaced.slice(1).toLowerCase();
+};

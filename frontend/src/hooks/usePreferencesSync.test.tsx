@@ -4,6 +4,7 @@ import React from "react";
 import { ThemeProvider, useTheme } from "../context/ThemeContext";
 import { getFormatPrefs, setFormatPrefs, DEFAULT_FORMAT_PREFS } from "../utils/format";
 import { getHiddenAccounts, setHiddenAccounts } from "../utils/dashboardFilter";
+import { getAvatarPref, setAvatarPref } from "../utils/avatarPref";
 import { PREFERENCES_SAVE_DELAY_MS, usePreferencesSync } from "./usePreferencesSync";
 
 const { get, put } = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn() }));
@@ -28,6 +29,7 @@ describe("usePreferencesSync", () => {
     localStorage.clear();
     setFormatPrefs(DEFAULT_FORMAT_PREFS);
     setHiddenAccounts([]);
+    setAvatarPref(null);
     get.mockReset();
     put.mockReset();
     put.mockResolvedValue({ preferences: {}, updated_at: "2026-11-24T00:00:00Z" });
@@ -89,6 +91,21 @@ describe("usePreferencesSync", () => {
     await act(async () => vi.advanceTimersByTime(PREFERENCES_SAVE_DELAY_MS + 10));
     expect(put).toHaveBeenCalledTimes(1);
     expect(put.mock.calls[0][0].dashboard_hidden_account_ids).toEqual(["acc-1"]);
+  });
+
+  it("applies the avatar from the profile and saves a new choice", async () => {
+    get.mockResolvedValue({
+      preferences: { theme: "nord", avatar: { style: "glyph", glyph: "Leaf", tint: 2 } },
+      updated_at: "2026-11-24T00:00:00Z",
+    });
+    renderSync();
+    await flush();
+    expect(getAvatarPref()).toEqual({ style: "glyph", glyph: "Leaf", tint: 2 });
+    put.mockClear();
+    act(() => setAvatarPref({ style: "candles", seed: "abc123" }));
+    await act(async () => vi.advanceTimersByTime(PREFERENCES_SAVE_DELAY_MS + 10));
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(put.mock.calls[0][0].avatar).toEqual({ style: "candles", seed: "abc123" });
   });
 
   it("uploads this device's settings when the profile has none", async () => {

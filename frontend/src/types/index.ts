@@ -1,3 +1,5 @@
+import type { AvatarChoice } from "../utils/avatarPref";
+
 export type AccountType =
   // Banking / Cash
   | "CHECKING"
@@ -892,6 +894,8 @@ export interface UiPreferences {
   sidebar_collapsed?: boolean;
   /** Accounts the dashboard leaves out of every figure. */
   dashboard_hidden_account_ids?: string[];
+  /** The person's avatar; absent until they choose one. */
+  avatar?: AvatarChoice;
 }
 
 export interface PreferencesResponse {

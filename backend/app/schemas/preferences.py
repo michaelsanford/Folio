@@ -17,6 +17,19 @@ class NumberFormatPreferences(BaseModel):
     symbol_space: bool
 
 
+class AvatarPreferences(BaseModel):
+    """The person's avatar: a chosen glyph, or a drawing made from a seed."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    style: Literal["glyph", "cards", "guilloche", "candles"]
+    # Glyph family: an icon name and an index into the theme's tints.
+    glyph: Annotated[str, StringConstraints(pattern=r"^[A-Za-z]{1,32}$")] | None = None
+    tint: Annotated[int, Field(ge=0, le=7)] | None = None
+    # Drawn families: a rolled seed; absent means "from your email".
+    seed: Annotated[str, StringConstraints(pattern=r"^[a-z0-9]{1,16}$")] | None = None
+
+
 class UiPreferences(BaseModel):
     """Every field is optional; an unset field means "use the app default"."""
 
@@ -35,6 +48,7 @@ class UiPreferences(BaseModel):
     dashboard_hidden_account_ids: list[Annotated[str, StringConstraints(max_length=64)]] | None = Field(
         None, max_length=100
     )
+    avatar: AvatarPreferences | None = None
 
 
 class PreferencesResponse(BaseModel):

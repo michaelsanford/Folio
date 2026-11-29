@@ -28,7 +28,10 @@ import { Money } from "../common/Money";
 import { FolioMark } from "../common/FolioMark";
 import { formatMoney } from "../../utils/format";
 import { useFormatPrefs } from "../../hooks/useFormatPrefs";
-import { useCanEdit } from "../../hooks/useSession";
+import { useCanEdit, useSession } from "../../hooks/useSession";
+import { useMyAvatar } from "../../hooks/useAvatar";
+import { Avatar } from "../common/avatar/Avatar";
+import { AvatarPickerModal } from "../profile/AvatarPickerModal";
 
 export type NavTab =
   | "dashboard"
@@ -111,6 +114,9 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
   const canEdit = useCanEdit();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [isThemeModalOpen, setIsThemeModalOpen] = useState(false);
+  const [isAvatarModalOpen, setIsAvatarModalOpen] = useState(false);
+  const avatar = useMyAvatar();
+  const myMemberId = useSession().me?.member_id ?? null;
   const { resolvedMode, toggleMode, activeThemeDef, sidebarCollapsed, setSidebarCollapsed } = useTheme();
   // Views call formatMoney directly (chart axes, tooltips); remount them when number formats change.
   const formatPrefs = useFormatPrefs();
@@ -303,7 +309,12 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                   </span>
                 </span>
                 <span className="flex -space-x-1 shrink-0">
-                  {householdMembers.slice(0, 3).map((m) => (
+                  {householdMembers.slice(0, 3).map((m) =>
+                    m.id === myMemberId ? (
+                      <span key={m.id} className="rounded-full ring-2 ring-[var(--bg-sidebar)]" title={m.name}>
+                        <Avatar choice={avatar} size={20} />
+                      </span>
+                    ) : (
                     <span
                       key={m.id}
                       className="w-5 h-5 rounded-full ring-2 ring-[var(--bg-sidebar)] text-xs flex items-center justify-center font-medium text-white"
@@ -312,7 +323,8 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                     >
                       {m.name.charAt(0)}
                     </span>
-                  ))}
+                    )
+                  )}
                 </span>
               </button>
             )}
@@ -322,6 +334,15 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
         {/* Footer: theme + mode */}
         {sidebarCollapsed ? (
           <div className="p-2 mt-4 flex flex-col items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setIsAvatarModalOpen(true)}
+              className="w-11 h-10 flex items-center justify-center rounded-lg bg-surface-hover transition-colors cursor-pointer"
+              title="Your avatar"
+              aria-label="Your avatar"
+            >
+              <Avatar choice={avatar} size={28} />
+            </button>
             <button
               type="button"
               onClick={() => setIsThemeModalOpen(true)}
@@ -358,6 +379,15 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
           </div>
         ) : (
           <div className="p-3 mt-4 flex items-center justify-between gap-1.5">
+            <button
+              type="button"
+              onClick={() => setIsAvatarModalOpen(true)}
+              className="size-9 shrink-0 inline-flex items-center justify-center rounded-full cursor-pointer transition-transform hover:scale-105"
+              title="Your avatar"
+              aria-label="Your avatar"
+            >
+              <Avatar choice={avatar} size={32} />
+            </button>
             <button
               type="button"
               onClick={() => setIsThemeModalOpen(true)}
@@ -412,6 +442,9 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                 <RefreshCw className={`w-5 h-5 ${updating ? spinning : ""}`} strokeWidth={2} />
               </button>
             )}
+            <button type="button" onClick={() => setIsAvatarModalOpen(true)} className={iconButton} aria-label="Your avatar">
+              <Avatar choice={avatar} size={32} />
+            </button>
             <button onClick={() => setIsThemeModalOpen(true)} className={iconButton} aria-label="Appearance">
               <Palette className="w-5 h-5" strokeWidth={1.75} />
             </button>
@@ -469,6 +502,17 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                 </button>
               );
             })}
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                setIsAvatarModalOpen(true);
+              }}
+              className="w-full h-12 mt-2 flex items-center gap-3 px-3 rounded-lg text-base text-sub bg-surface-hover transition-colors"
+            >
+              <Avatar choice={avatar} size={24} />
+              Your avatar
+            </button>
             {onSignOut && (
               <button
                 type="button"
@@ -520,6 +564,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
         isOpen={isThemeModalOpen}
         onClose={() => setIsThemeModalOpen(false)}
       />
+      <AvatarPickerModal isOpen={isAvatarModalOpen} onClose={() => setIsAvatarModalOpen(false)} />
     </div>
   );
 };
