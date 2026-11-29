@@ -94,5 +94,9 @@ export const chipTab = (active: boolean) =>
 
 export const fieldLabel = "block text-sm text-sub mb-1.5";
 
+/** A status chip on an item (owner, who can see it): icon and label on a tinted pill. Add a `bg-*` tint. */
+export const infoChip =
+  "inline-flex items-center gap-1.5 max-w-full rounded-full px-3 py-1 text-sm font-medium text-main break-words";
+
 /** On phones, let text wrap in full; from `md` up, keep one line with an ellipsis. */
 export const wrapOnPhone = "break-words md:truncate";

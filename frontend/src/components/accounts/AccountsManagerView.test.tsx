@@ -5,6 +5,7 @@ import { AccountsManagerView } from "./AccountsManagerView";
 import type { Account, HouseholdMember } from "../../types";
 import { api } from "../../services/api";
 import { mockViewport } from "../../test/viewport";
+import { clearSession, setSession } from "../../utils/session";
 
 vi.mock("../../services/api", () => ({
   api: {
@@ -89,7 +90,7 @@ describe("AccountsManagerView Household Features", () => {
     expect(screen.getByText("Shared")).toBeDefined();
   });
 
-  it("offers every member as an owner, with the Canadian note", () => {
+  it("offers every member as an owner, without guidance text", () => {
     render(
       <AccountsManagerView
         accounts={mockAccounts}
@@ -102,9 +103,8 @@ describe("AccountsManagerView Household Features", () => {
     fireEvent.click(addAccountBtn);
 
     expect(screen.getByText("Owners")).toBeDefined();
-    expect(
-      screen.getByText(/In Canada, registered accounts \(TFSA, RRSP, FHSA\) are individual legal registrations/i)
-    ).toBeDefined();
+    expect(screen.queryByText(/In Canada, registered accounts/i)).toBeNull();
+    expect(screen.queryByText(/None selected means shared/i)).toBeNull();
 
     // One toggle per member; none selected means shared.
     const owners = screen.getByRole("group", { name: "Owners" });
@@ -210,7 +210,7 @@ describe("AccountsManagerView credit cards", () => {
     render(
       <AccountsManagerView accounts={[card({ credit_limit: 15000 })]} householdMembers={[]} onAccountsModified={vi.fn()} />
     );
-    expect(screen.getByText("Owed")).toBeDefined();
+    expect(screen.getByText("owed")).toBeDefined();
     expect(screen.getByRole("meter", { name: "Credit used" })).toBeDefined();
     expect(screen.getByText(/\$11,800 available/)).toBeDefined();
   });
@@ -229,28 +229,17 @@ describe("AccountsManagerView on a phone", () => {
     vi.restoreAllMocks();
   });
 
-  it("keeps cards read-only and puts Delete in the card's sheet behind the usual confirm", async () => {
+  it("keeps cards read-only and leaves Delete out of the card's sheet", () => {
     mockViewport("phone");
-    const confirmSpy = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
-    vi.stubGlobal("confirm", confirmSpy);
-    const onAccountsModified = vi.fn();
-    render(
-      <AccountsManagerView accounts={mockAccounts} householdMembers={mockMembers} onAccountsModified={onAccountsModified} />
-    );
+    render(<AccountsManagerView accounts={mockAccounts} householdMembers={mockMembers} onAccountsModified={vi.fn()} />);
 
     expect(screen.queryByRole("button", { name: "Delete account" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Edit account" })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Joint Chequing: details and actions" }));
     const sheet = screen.getByRole("dialog", { name: "Joint Chequing" });
-    fireEvent.click(within(sheet).getByRole("button", { name: "Delete account" }));
-    expect(confirmSpy).toHaveBeenCalledTimes(1);
-    expect(api.deleteAccount).not.toHaveBeenCalledWith("acc-2");
-
-    fireEvent.click(screen.getByRole("button", { name: "Joint Chequing: details and actions" }));
-    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete account" }));
-    await waitFor(() => expect(api.deleteAccount).toHaveBeenCalledWith("acc-2"));
-    expect(onAccountsModified).toHaveBeenCalled();
+    expect(within(sheet).getByRole("button", { name: "Edit account" })).toBeDefined();
+    expect(within(sheet).queryByRole("button", { name: "Delete account" })).toBeNull();
   });
 
   it("opens a card's sheet with a tap anywhere on the card", () => {
@@ -260,9 +249,89 @@ describe("AccountsManagerView on a phone", () => {
     expect(screen.getByRole("dialog", { name: "Michael TFSA" })).toBeDefined();
   });
 
-  it("shows the inline actions on a tablet", () => {
+  it("shows the inline actions on a tablet, without a delete button", () => {
     mockViewport("tablet");
     render(<AccountsManagerView accounts={mockAccounts} householdMembers={mockMembers} onAccountsModified={vi.fn()} />);
-    expect(screen.getAllByRole("button", { name: "Delete account" }).length).toBe(2);
+    expect(screen.getAllByRole("button", { name: "Edit account" }).length).toBe(2);
+    expect(screen.queryByRole("button", { name: "Delete account" })).toBeNull();
+  });
+});
+
+describe("AccountsManagerView cards", () => {
+  afterEach(() => clearSession());
+
+  it("shows the balance large, with no category, badge or balance label", () => {
+    render(<AccountsManagerView accounts={mockAccounts} householdMembers={mockMembers} onAccountsModified={vi.fn()} />);
+    expect(screen.queryByText("Current balance")).toBeNull();
+    expect(screen.queryByText(/Tax-Free Growth/i)).toBeNull();
+    expect(screen.queryByText(/Registered Tax-Advantaged/i)).toBeNull();
+    const figure = screen.getByText(/50,000/).closest("[class*='text-3xl']");
+    expect(figure).not.toBeNull();
+  });
+
+  it("marks who can see each account with a chip", () => {
+    setSession(
+      { user_key: "u1", role: "OWNER", can_edit: true, is_owner: true, can_manage_people: true, member_id: "member-1", shared_household: true } as never,
+      []
+    );
+    render(
+      <AccountsManagerView
+        accounts={[
+          { ...mockAccounts[0], visibility: "PRIVATE" },
+          { ...mockAccounts[1], visibility: "HOUSEHOLD" },
+        ]}
+        householdMembers={mockMembers}
+        onAccountsModified={vi.fn()}
+      />
+    );
+    expect(screen.getByTitle("Only its owners know it exists.").textContent).toBe("Private");
+    expect(screen.getByTitle("Everyone sees it and its transactions.").textContent).toBe("Household");
+    expect(screen.getByTitle("Only its owners know it exists.").querySelector("svg")).not.toBeNull();
+  });
+
+  it("puts an icon on each visibility choice in the Edit dialog", () => {
+    setSession(
+      { user_key: "u1", role: "OWNER", can_edit: true, is_owner: true, can_manage_people: true, member_id: "member-1", shared_household: true } as never,
+      []
+    );
+    render(<AccountsManagerView accounts={[mockAccounts[0]]} householdMembers={mockMembers} onAccountsModified={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Edit account" }));
+    const group = screen.getByRole("group", { name: "Who can see it" });
+    const rows = within(group).getAllByRole("radio").map((r) => r.closest("label")!);
+    expect(rows).toHaveLength(3);
+    for (const row of rows) expect(row.querySelector("svg")).not.toBeNull();
+  });
+});
+
+describe("AccountsManagerView deleting", () => {
+  it("deletes only from Edit, after a confirmation in the dialog", async () => {
+    vi.mocked(api.deleteAccount).mockClear();
+    const onAccountsModified = vi.fn();
+    render(<AccountsManagerView accounts={[mockAccounts[1]]} householdMembers={[]} onAccountsModified={onAccountsModified} />);
+    expect(screen.queryByRole("button", { name: "Delete account" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit account" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete account" }));
+    expect(screen.getByRole("alert").textContent).toMatch(/Delete Joint Chequing\?/);
+    expect(api.deleteAccount).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Keep account" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(api.deleteAccount).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete account" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete for good" }));
+    await waitFor(() => expect(api.deleteAccount).toHaveBeenCalledWith("acc-2"));
+    expect(api.deleteAccount).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(onAccountsModified).toHaveBeenCalled());
+  });
+
+  it("shows why a delete was refused, in the dialog", async () => {
+    vi.mocked(api.deleteAccount).mockRejectedValueOnce(new Error("2025 is closed."));
+    render(<AccountsManagerView accounts={[mockAccounts[1]]} householdMembers={[]} onAccountsModified={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Edit account" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete account" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete for good" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/2025 is closed\./));
   });
 });

@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Plus, Edit2, Trash2, Info, Users, X, Lock, EyeOff, MoreHorizontal, Palette } from "lucide-react";
+import { Plus, Edit2, Trash2, Info, Users, UserRound, X, Lock, Eye, EyeOff, MoreHorizontal, Palette, type LucideIcon } from "lucide-react";
 import type { Account, AccountType, AccountVisibility, HouseholdMember } from "../../types";
 import { api } from "../../services/api";
 import {
@@ -7,7 +7,6 @@ import {
   isAssetAccount,
   isLoanAccount,
   isRevolvingAccount,
-  ACCOUNT_CATEGORY_LABELS,
   type AccountCategoryGroup,
 } from "../../constants/canadianAccountTypes";
 import { AccountIcon } from "../common/AccountIcon";
@@ -24,8 +23,8 @@ import { useIsPhone } from "../../hooks/useMediaQuery";
 import { ActionSheet, type SheetAction } from "../common/ActionSheet";
 import {
   chipTab,
-  dangerIconButton,
   iconButton,
+  infoChip,
   inputClass,
   labelText,
   loneText,
@@ -38,6 +37,9 @@ import {
 } from "../common/ui";
 
 const fieldLabel = "block text-sm text-sub mb-2";
+
+/** An account's balance: the biggest thing on its card. */
+const balanceFigure = "font-display text-3xl md:text-4xl font-medium leading-none tabular-nums text-main";
 
 /** Number fields are `null` while blank, so a cleared field stays cleared. */
 interface AccountForm {
@@ -63,15 +65,65 @@ interface AccountForm {
 
 type MinimumPaymentMode = "INTEREST" | "PERCENT";
 
-const VISIBILITY_OPTIONS: ReadonlyArray<{ value: AccountVisibility; label: string; hint: string }> = [
-  { value: "HOUSEHOLD", label: "Household", hint: "Everyone sees it and its transactions." },
+interface VisibilityOption {
+  value: AccountVisibility;
+  label: string;
+  hint: string;
+  icon: LucideIcon;
+  /** Background of its chip and of its icon in the Edit dialog. */
+  tint: string;
+}
+
+const VISIBILITY_OPTIONS: ReadonlyArray<VisibilityOption> = [
+  { value: "HOUSEHOLD", label: "Household", hint: "Everyone sees it and its transactions.", icon: Eye, tint: "bg-surface-subtle" },
   {
     value: "TOTALS",
     label: "Totals only",
     hint: "Others see it in household totals, not its name, details or transactions.",
+    icon: EyeOff,
+    tint: "bg-warning-subtle",
   },
-  { value: "PRIVATE", label: "Private", hint: "Only its owners know it exists." },
+  { value: "PRIVATE", label: "Private", hint: "Only its owners know it exists.", icon: Lock, tint: "bg-accent-subtle" },
 ];
+
+const visibilityOption = (v: AccountVisibility | null | undefined): VisibilityOption =>
+  VISIBILITY_OPTIONS.find((o) => o.value === (v ?? "HOUSEHOLD")) ?? VISIBILITY_OPTIONS[0];
+
+/** Who can see an account: Household, Totals only or Private, with its icon. */
+const VisibilityChip: React.FC<{ visibility: AccountVisibility | null | undefined }> = ({ visibility }) => {
+  const opt = visibilityOption(visibility);
+  const Icon = opt.icon;
+  return (
+    <span className={`${infoChip} ${opt.tint}`} title={opt.hint}>
+      <Icon className="w-4 h-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+      {opt.label}
+    </span>
+  );
+};
+
+/** A member's colour washed over the surface, for their owner chip. */
+const memberTint = (color: string | null | undefined) =>
+  `color-mix(in srgb, ${color || "#6b7280"} 22%, var(--bg-surface))`;
+
+/** Who owns an account, tinted with the first owner's colour; "Shared" when nobody does. */
+const OwnerChip: React.FC<{ acc: Account; members: HouseholdMember[] | undefined }> = ({ acc, members }) => {
+  const label = ownerLabel(acc, members);
+  if (label === "Shared") {
+    return (
+      <span className={`${infoChip} bg-surface-subtle`}>
+        <Users className="w-4 h-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+        Shared
+      </span>
+    );
+  }
+  const first = members?.find((m) => m.id === (acc.owner_member_ids ?? [])[0]);
+  return (
+    <span className={infoChip} style={{ backgroundColor: memberTint(first?.color) }}>
+      <UserRound className="w-4 h-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+      {label}
+    </span>
+  );
+};
 
 /** Who owns the account, for its card. */
 function ownerLabel(acc: Account, members: HouseholdMember[] | undefined): string {
@@ -254,7 +306,7 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
       } else {
         await api.createAccount({ ...common, type: formData.type, currency: "CAD" });
       }
-      setIsModalOpen(false);
+      closeModal();
       onAccountsModified();
     } catch (err: any) {
       alert(`Error saving account: ${err.message}`);
@@ -275,19 +327,29 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
     }
   };
 
-  const handleDelete = async (id: string) => {
-    if (
-      !confirm(
-        "Are you sure you want to delete this account? Transactions associated may be affected."
-      )
-    ) {
-      return;
-    }
+  // Deleting lives inside Edit, behind a confirmation in the dialog itself.
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const closeModal = () => {
+    setIsModalOpen(false);
+    setConfirmingDelete(false);
+    setDeleteError(null);
+  };
+
+  const handleDelete = async () => {
+    if (!editingAccount) return;
+    setDeleting(true);
+    setDeleteError(null);
     try {
-      await api.deleteAccount(id);
+      await api.deleteAccount(editingAccount.id);
+      closeModal();
       onAccountsModified();
     } catch (err: any) {
-      alert(`Failed to delete account: ${err.message}`);
+      setDeleteError(err?.message || "The account could not be deleted.");
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -445,12 +507,12 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
                       </p>
                     </div>
                   </div>
-                  <div className="mt-5 flex flex-wrap items-baseline justify-between gap-x-2">
-                    <span className="text-sm text-sub">{isAsset ? "Current balance" : "Owed"}</span>
+                  <div className="mt-6 flex flex-col items-end">
                     <Money
                       value={isAsset ? acc.current_balance : Math.abs(acc.current_balance)}
-                      className="text-lg font-medium text-main"
+                      className={balanceFigure}
                     />
+                    {!isAsset && <span className="mt-1 text-sm text-sub">owed</span>}
                   </div>
                 </div>
               );
@@ -522,66 +584,30 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
                       >
                         <Edit2 className="w-4 h-4" strokeWidth={1.5} />
                       </button>
-                      <button
-                        type="button"
-                        title="Delete account"
-                        aria-label="Delete account"
-                        onClick={() => handleDelete(acc.id)}
-                        className={dangerIconButton}
-                      >
-                        <Trash2 className="w-4 h-4" strokeWidth={1.5} />
-                      </button>
                       </>)}
                     </div>
                     )}
                   </div>
 
-                  {/* Badge */}
-                  <div className="mt-4 flex items-center gap-x-3 gap-y-1 flex-wrap text-sm">
-                    <span className="rounded-md px-1.5 py-0.5 text-xs font-mono bg-surface-subtle text-sub break-words max-w-full">
-                      {meta.badge}
-                    </span>
-                    <span className="text-sub">
-                      {ACCOUNT_CATEGORY_LABELS[meta.category]}
-                    </span>
-                    <span className="inline-flex items-center gap-1.5 text-sub">
-                      {(acc.owner_member_ids ?? []).map((id) => {
-                        const owner = householdMembers?.find((m) => m.id === id);
-                        return (
-                          <span
-                            key={id}
-                            className="w-1.5 h-1.5 rounded-full shrink-0"
-                            style={{ backgroundColor: owner?.color || "#6b7280" }}
-                          />
-                        );
-                      })}
-                      {ownerLabel(acc, householdMembers)}
-                    </span>
-                    {acc.visibility === "TOTALS" && (
-                      <span className="inline-flex items-center gap-1 text-sub" title="Others see it in totals only">
-                        <EyeOff className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" /> Totals only
-                      </span>
-                    )}
-                    {acc.visibility === "PRIVATE" && (
-                      <span className="inline-flex items-center gap-1 text-sub" title="Only its owners see it">
-                        <Lock className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" /> Private
-                      </span>
+                  {/* Who owns it and who can see it */}
+                  <div className="mt-4 flex flex-wrap items-center gap-2">
+                    <OwnerChip acc={acc} members={householdMembers} />
+                    {(sharedHousehold || (acc.visibility ?? "HOUSEHOLD") !== "HOUSEHOLD") && (
+                      <VisibilityChip visibility={acc.visibility} />
                     )}
                   </div>
                 </div>
 
                 {/* Balance & Financial Details */}
-                <div className="mt-5 space-y-2">
-                  <div className="flex flex-wrap items-baseline justify-between gap-x-2">
-                    <span className="text-sm text-sub">
-                      {isAsset ? "Current balance" : acc.current_balance < 0 ? "In credit" : "Owed"}
-                    </span>
+                <div className="mt-6 space-y-2">
+                  <div className="flex flex-col items-end">
                     <Money
                       value={isAsset ? acc.current_balance : Math.abs(acc.current_balance)}
-                      className={`text-lg font-medium ${
-                        isAsset && acc.current_balance < 0 ? "text-negative" : "text-main"
-                      }`}
+                      className={`${balanceFigure} ${isAsset && acc.current_balance < 0 ? "text-negative" : "text-main"}`}
                     />
+                    {!isAsset && (
+                      <span className="mt-1 text-sm text-sub">{acc.current_balance < 0 ? "in credit" : "owed"}</span>
+                    )}
                   </div>
 
                   {acc.type === "CREDIT_CARD" && !acc.credit_limit && (
@@ -635,14 +661,11 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
                 <h3 className="font-display text-xl md:text-2xl font-semibold text-main">
                   {editingAccount ? "Edit account" : "Add account"}
                 </h3>
-                <p className="text-sm text-sub mt-1">
-                  Choose the account type and details. Click the icon to change it.
-                </p>
               </div>
 
               <button
                 type="button"
-                onClick={() => setIsModalOpen(false)}
+                onClick={closeModal}
                 aria-label="Close"
                 className={`${iconButton} shrink-0`}
               >
@@ -674,30 +697,28 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
                           aria-pressed={selected}
                           onClick={() => toggleOwner(m.id)}
                           className={`min-h-11 md:min-h-9 px-4 py-1 inline-flex items-center gap-2 rounded-full text-base md:text-sm transition-colors cursor-pointer ${
-                            selected
-                              ? "bg-accent-subtle text-accent-subtle font-semibold"
-                              : "bg-surface-subtle text-sub hover:text-main"
+                            selected ? "text-main font-semibold" : "bg-surface-subtle text-sub hover:text-main"
                           }`}
+                          style={selected ? { backgroundColor: memberTint(m.color) } : undefined}
                         >
-                          <span className="w-2 h-2 rounded-full" style={{ backgroundColor: m.color || "#6b7280" }} />
+                          <UserRound className="w-4 h-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
                           {m.name}
                         </button>
                       );
                     })}
                   </div>
                 ) : (
-                  <p className="text-sm text-sub">Add household members to record who owns each account.</p>
+                  <p className="text-base md:text-sm text-sub">No household members yet</p>
                 )}
-                <p className="text-sm text-sub mt-2 leading-relaxed">
-                  None selected means shared. In Canada, registered accounts (TFSA, RRSP, FHSA) are individual legal registrations. Joint ownership applies to chequing, savings and mortgages.
-                </p>
               </fieldset>
 
               {sharedHousehold && (
                 <fieldset disabled={!canChangeVisibility}>
                   <legend className={fieldLabel}>Who can see it</legend>
                   <div className="space-y-2">
-                    {VISIBILITY_OPTIONS.map((opt) => (
+                    {VISIBILITY_OPTIONS.map((opt) => {
+                      const Icon = opt.icon;
+                      return (
                       <label
                         key={opt.value}
                         className={`flex items-start gap-3 p-3 rounded-lg cursor-pointer transition-colors ${
@@ -710,14 +731,18 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
                           value={opt.value}
                           checked={formData.visibility === opt.value}
                           onChange={() => setFormData({ ...formData, visibility: opt.value })}
-                          className="mt-1"
+                          className="mt-2.5"
                         />
+                        <span className={`size-9 shrink-0 rounded-full inline-flex items-center justify-center text-main ${opt.tint}`}>
+                          <Icon className="w-5 h-5" strokeWidth={1.75} aria-hidden="true" />
+                        </span>
                         <span className="min-w-0">
                           <span className="block text-base md:text-sm font-medium text-main break-words">{opt.label}</span>
                           <span className="block text-sm text-sub break-words">{opt.hint}</span>
                         </span>
                       </label>
-                    ))}
+                      );
+                    })}
                   </div>
                   {!canChangeVisibility && (
                     <p className="text-sm text-sub mt-2">Only this account&rsquo;s owners can change who sees it.</p>
@@ -951,10 +976,54 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
               )}
             </div>
 
-            <div className="flex flex-wrap justify-end gap-2 mt-8">
+            {confirmingDelete && editingAccount ? (
+              <div role="alert" className="mt-8 rounded-lg bg-negative-subtle p-4">
+                <p className="text-base text-main">
+                  <span className="font-semibold">Delete {editingAccount.name}?</span> This removes the account and
+                  every transaction in it. It can&rsquo;t be undone.
+                </p>
+                {deleteError && <p className="mt-2 text-base md:text-sm text-negative">{deleteError}</p>}
+                <div className="mt-4 flex flex-wrap justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmingDelete(false);
+                      setDeleteError(null);
+                    }}
+                    className={secondaryButton}
+                  >
+                    Keep account
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDelete}
+                    disabled={deleting}
+                    aria-busy={deleting}
+                    className="h-11 md:h-10 px-5 inline-flex items-center justify-center gap-2 rounded-lg bg-[var(--fin-negative)] text-white text-base md:text-sm font-semibold transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+                    Delete for good
+                  </button>
+                </div>
+              </div>
+            ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2 mt-8">
+              {editingAccount && canEdit ? (
+                <button
+                  type="button"
+                  onClick={() => setConfirmingDelete(true)}
+                  className="h-11 md:h-10 px-3 -ml-3 inline-flex items-center gap-2 rounded-lg text-negative hover:bg-negative-subtle text-base md:text-sm font-semibold transition-colors cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+                  Delete account
+                </button>
+              ) : (
+                <span />
+              )}
+              <div className="flex flex-wrap justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setIsModalOpen(false)}
+                onClick={closeModal}
                 className={secondaryButton}
               >
                 Cancel
@@ -966,7 +1035,9 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
               >
                 {editingAccount ? "Save changes" : "Create account"}
               </button>
+              </div>
             </div>
+            )}
           </form>
         </div>
       )}
@@ -1021,7 +1092,6 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
               ? ([
                   { label: "Change icon and colour", icon: Palette, onSelect: () => setDirectCustomizingAccount(sheetAccount) },
                   { label: "Edit account", icon: Edit2, onSelect: () => handleOpenEdit(sheetAccount) },
-                  { label: "Delete account", icon: Trash2, destructive: true, onSelect: () => handleDelete(sheetAccount.id) },
                 ] satisfies SheetAction[])
               : []),
           ]}
