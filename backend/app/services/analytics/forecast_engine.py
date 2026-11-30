@@ -2,7 +2,11 @@ from datetime import date, datetime, timedelta
 from sqlalchemy.orm import Session
 from app.core.money import from_cents
 from app.models.account import REVOLVING_TYPES, Account, AccountType
-from app.schemas.budget import CashFlowForecastPoint, CashFlowForecastResponse
+from app.schemas.budget import (
+    CashFlowForecastEvent,
+    CashFlowForecastPoint,
+    CashFlowForecastResponse,
+)
 from app.services.loans.amortization import (
     generate_amortization_schedule,
     generate_revolving_schedule,
@@ -30,7 +34,7 @@ LOAN_ACCOUNT_TYPES = {
 def project_cash_flow(
     db: Session,
     days: int = 60,
-    pay_cycle: str = "BI_WEEKLY",  # "BI_WEEKLY", "SEMI_MONTHLY", "MONTHLY"
+    pay_cycle: str = "BI_WEEKLY",  # "BI_WEEKLY", "SEMI_MONTHLY", "MONTHLY", "NONE"
     pay_amount: float | None = None,
     next_pay_date: date | None = None,
 ) -> CashFlowForecastResponse:
@@ -54,8 +58,10 @@ def project_cash_flow(
     # This month's income and spending, computed directly (one grouped query).
     income_cents, expenses_cents = monthly_income_expense_cents(db)
 
-    # 2. Estimate payroll if not provided
-    if pay_amount is None or pay_amount <= 0:
+    # 2. Estimate payroll if not provided ("NONE": no paycheque at all)
+    if pay_cycle == "NONE":
+        pay_amount = 0.0
+    elif pay_amount is None or pay_amount <= 0:
         monthly_income = float(from_cents(income_cents))
         if monthly_income > 0:
             if pay_cycle == "BI_WEEKLY":
@@ -79,7 +85,7 @@ def project_cash_flow(
     # Build scheduled pay dates
     pay_dates: set[date] = set()
     cursor_pay = next_pay
-    while cursor_pay <= end_date:
+    while pay_cycle != "NONE" and cursor_pay <= end_date:
         if cursor_pay >= today:
             pay_dates.add(cursor_pay)
         if pay_cycle == "BI_WEEKLY":
@@ -107,7 +113,7 @@ def project_cash_flow(
         .filter(Account.is_active.is_(True), Account.type.in_(LOAN_ACCOUNT_TYPES))
         .all()
     )
-    scheduled_loan_payments: dict[date, list[tuple[str, float]]] = {}
+    scheduled_loan_payments: dict[date, list[tuple[str, float, str]]] = {}
     for loan in loans:
         try:
             sched_resp = (
@@ -119,7 +125,7 @@ def project_cash_flow(
                 row_date = datetime.strptime(row.payment_date, "%Y-%m-%d").date()
                 if today <= row_date <= end_date:
                     scheduled_loan_payments.setdefault(row_date, []).append(
-                        (f"{loan.name} Payment", row.total_payment)
+                        (loan.name, row.total_payment, loan.type)
                     )
         except Exception:
             continue
@@ -130,6 +136,7 @@ def project_cash_flow(
 
     # 5. Project day-by-day
     points: list[CashFlowForecastPoint] = []
+    events: list[CashFlowForecastEvent] = []
     lowest_balance = current_running_balance
     lowest_date = today.isoformat()
 
@@ -142,11 +149,28 @@ def project_cash_flow(
         if current_date in pay_dates and pay_amount > 0:
             daily_inflow += pay_amount
             notes.append(f"Payroll: +${pay_amount:,.2f}")
+            events.append(
+                CashFlowForecastEvent(
+                    date=current_date.isoformat(),
+                    description="Paycheque",
+                    amount=pay_amount,
+                    event_type="INCOME",
+                )
+            )
 
         if current_date in scheduled_loan_payments:
-            for loan_desc, pmt in scheduled_loan_payments[current_date]:
+            for loan_name, pmt, loan_type in scheduled_loan_payments[current_date]:
                 daily_outflow += pmt
-                notes.append(f"{loan_desc}: -${pmt:,.2f}")
+                notes.append(f"{loan_name} Payment: -${pmt:,.2f}")
+                events.append(
+                    CashFlowForecastEvent(
+                        date=current_date.isoformat(),
+                        description=f"{loan_name} Payment",
+                        amount=pmt,
+                        event_type="MORTGAGE" if loan_type == AccountType.MORTGAGE else "LOAN",
+                        account_name=loan_name,
+                    )
+                )
 
         # Baseline daily living expense
         if daily_spend > 0:
@@ -178,4 +202,5 @@ def project_cash_flow(
         lowest_balance_date=lowest_date,
         is_overdraft_risk=lowest_balance < 0.0,
         points=points,
+        events=events,
     )

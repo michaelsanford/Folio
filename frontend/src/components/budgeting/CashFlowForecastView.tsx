@@ -56,8 +56,8 @@ export const CashFlowForecastView: React.FC = () => {
     try {
       const data = await api.getCashFlowForecast({
         days,
-        pay_schedule: paySchedule,
-        expected_paycheck_net: paySchedule !== "NONE" ? expectedPaycheck ?? 0 : 0,
+        pay_cycle: paySchedule,
+        pay_amount: paySchedule !== "NONE" ? expectedPaycheck ?? 0 : 0,
         next_pay_date: paySchedule !== "NONE" ? nextPayDate : undefined,
       });
       setForecast(data);
@@ -73,14 +73,16 @@ export const CashFlowForecastView: React.FC = () => {
     loadForecast();
   }, [days, paySchedule, expectedPaycheck, nextPayDate]);
 
+  const endingCash = forecast?.points.at(-1)?.projected_balance ?? forecast?.starting_balance ?? 0;
+
   // ECharts line chart configuration
   const chartOptions = useMemo(() => {
-    if (!forecast || !forecast.daily_curve || forecast.daily_curve.length === 0) {
+    if (!forecast || forecast.points.length === 0) {
       return {};
     }
 
-    const dates = forecast.daily_curve.map((d) => d.date);
-    const balances = forecast.daily_curve.map((d) => d.cash_balance);
+    const dates = forecast.points.map((d) => d.date);
+    const balances = forecast.points.map((d) => d.projected_balance);
 
     return {
       backgroundColor: "transparent",
@@ -96,26 +98,18 @@ export const CashFlowForecastView: React.FC = () => {
         formatter: (params: any[]) => {
           if (!params || params.length === 0) return "";
           const idx = params[0].dataIndex;
-          const pt = forecast.daily_curve[idx];
+          const pt = forecast.points[idx];
           let html = `<div style="color:${chartTheme.subtleTextColor}">${pt.date}</div>`;
           html += `<div style="margin-top:4px">Balance <span style="font-family:${chartTheme.figureFontFamily};color:${
-            pt.cash_balance >= 0 ? chartTheme.tooltipText : chartTheme.negativeColor
-          }">${formatMoney(pt.cash_balance)}</span></div>`;
-          if (pt.projected_income > 0) {
-            html += `<div>Income <span style="font-family:${chartTheme.figureFontFamily};color:${chartTheme.positiveColor}">${formatMoney(
-              pt.projected_income,
-              { signed: true }
-            )}</span></div>`;
-          }
-          if (pt.projected_expense > 0) {
-            html += `<div>Outflow <span style="font-family:${chartTheme.figureFontFamily}">${formatMoney(
-              -pt.projected_expense
-            )}</span></div>`;
-          }
-          if (pt.events && pt.events.length > 0) {
+            pt.projected_balance >= 0 ? chartTheme.tooltipText : chartTheme.negativeColor
+          }">${formatMoney(pt.projected_balance)}</span></div>`;
+          html += `<div>Day <span style="font-family:${chartTheme.figureFontFamily};color:${
+            pt.daily_net >= 0 ? chartTheme.positiveColor : chartTheme.tooltipText
+          }">${formatMoney(pt.daily_net, { signed: true })}</span></div>`;
+          if (pt.notes.length > 0) {
             html += `<div style="margin-top:6px;padding-top:6px;border-top:1px solid ${chartTheme.gridLineColor};font-size:11px;color:${chartTheme.subtleTextColor}">Scheduled</div>`;
-            pt.events.forEach((ev) => {
-              html += `<div style="font-size:11px">${ev}</div>`;
+            pt.notes.forEach((note) => {
+              html += `<div style="font-size:11px">${note}</div>`;
             });
           }
           return html;
@@ -263,24 +257,22 @@ export const CashFlowForecastView: React.FC = () => {
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-x-6 gap-y-8">
           <div className="min-w-0">
             <div className={labelText}>Starting cash</div>
-            <div className="mt-2 font-display text-2xl md:text-3xl font-medium leading-none">
-              <Money value={forecast.starting_cash} className="text-main" />
+            <div className="mt-2 font-display text-2xl lg:text-3xl font-medium leading-none">
+              <Money value={forecast.starting_balance} className="text-main" />
             </div>
             <div className="mt-2 text-sm text-sub">Chequing and savings today</div>
           </div>
 
           <div className="min-w-0">
             <div className={labelText}>Ending cash after {days} days</div>
-            <div className="mt-2 font-display text-2xl md:text-3xl font-medium leading-none">
-              <Money value={forecast.ending_cash} className="text-main" />
+            <div className="mt-2 font-display text-2xl lg:text-3xl font-medium leading-none">
+              <Money value={endingCash} className="text-main" />
             </div>
             <div className="mt-2 text-sm text-sub">
               <Money
-                value={forecast.ending_cash - forecast.starting_cash}
+                value={endingCash - forecast.starting_balance}
                 signed
-                className={
-                  forecast.ending_cash >= forecast.starting_cash ? "text-positive" : "text-negative"
-                }
+                className={endingCash >= forecast.starting_balance ? "text-positive" : "text-negative"}
               />{" "}
               net change
             </div>
@@ -288,29 +280,29 @@ export const CashFlowForecastView: React.FC = () => {
 
           <div className="min-w-0">
             <div className={labelText}>Lowest projected balance</div>
-            <div className="mt-2 font-display text-2xl md:text-3xl font-medium leading-none">
+            <div className="mt-2 font-display text-2xl lg:text-3xl font-medium leading-none">
               <Money
-                value={forecast.lowest_cash_point}
-                className={forecast.lowest_cash_point >= 0 ? "text-main" : "text-negative"}
+                value={forecast.lowest_projected_balance}
+                className={forecast.lowest_projected_balance >= 0 ? "text-main" : "text-negative"}
               />
             </div>
             <div className="mt-2 text-sm text-sub">
-              On <span className="tabular-nums">{forecast.lowest_cash_date}</span>
+              On <span className="tabular-nums">{forecast.lowest_balance_date}</span>
             </div>
           </div>
         </div>
       )}
 
       {/* Warning if cash dips below zero */}
-      {forecast && forecast.lowest_cash_point < 0 && (
+      {forecast && forecast.is_overdraft_risk && (
         <div className="p-4 rounded-lg bg-negative-subtle text-base text-negative flex items-start gap-3">
           <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" strokeWidth={1.5} />
           <div className="min-w-0">
             <div className="font-semibold">Cash shortfall ahead</div>
             <p className="mt-1">
               Your projected cash drops to{" "}
-              <Money value={forecast.lowest_cash_point} /> on{" "}
-              <span className="tabular-nums">{forecast.lowest_cash_date}</span>. To avoid overdraft
+              <Money value={forecast.lowest_projected_balance} /> on{" "}
+              <span className="tabular-nums">{forecast.lowest_balance_date}</span>. To avoid overdraft
               fees or missed loan and mortgage payments, move funds from an emergency HISA or cut
               discretionary spending before that date.
             </p>
@@ -331,7 +323,7 @@ export const CashFlowForecastView: React.FC = () => {
         </div>
 
         <div className="h-72 w-full">
-          {forecast && forecast.daily_curve.length > 0 ? (
+          {forecast && forecast.points.length > 0 ? (
             <LazyChart option={chartOptions} className="h-full" />
           ) : (
             <div className={`flex items-center justify-center h-full px-4 text-center ${loneText}`}>
@@ -342,19 +334,19 @@ export const CashFlowForecastView: React.FC = () => {
       </section>
 
       {/* Scheduled amortization and payroll events */}
-      {forecast && forecast.scheduled_events.length > 0 && (
+      {forecast && forecast.events.length > 0 && (
         <section className={section}>
           <div className={sectionHeader}>
             <h3 className={sectionTitle}>
               Upcoming scheduled events{" "}
-              <span className="tabular-nums text-base font-normal text-sub">{forecast.scheduled_events.length}</span>
+              <span className="tabular-nums text-base font-normal text-sub">{forecast.events.length}</span>
             </h3>
             <p className={sectionSub}>Loan payments and paydays</p>
           </div>
 
           {/* Mobile list (< md) */}
           <div className="block md:hidden divide-y divide-subtle border-y border-subtle">
-            {forecast.scheduled_events.map((ev, idx) => {
+            {forecast.events.map((ev, idx) => {
               const isIncome = ev.event_type === "INCOME";
               return (
                 <div key={idx} className="py-3 flex items-start justify-between gap-3">
@@ -403,7 +395,7 @@ export const CashFlowForecastView: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-subtle">
-                {forecast.scheduled_events.map((ev, idx) => {
+                {forecast.events.map((ev, idx) => {
                   const isIncome = ev.event_type === "INCOME";
                   return (
                     <tr key={idx} className="bg-surface-hover transition-colors">

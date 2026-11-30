@@ -767,18 +767,15 @@ export const api = {
     }),
   getCashFlowForecast: (params?: {
     days?: number;
-    pay_schedule?: "BI_WEEKLY" | "SEMI_MONTHLY" | "MONTHLY" | "NONE";
-    pay_frequency_days?: number;
+    pay_cycle?: "BI_WEEKLY" | "SEMI_MONTHLY" | "MONTHLY" | "NONE";
     next_pay_date?: string;
-    expected_paycheck_net?: number;
+    pay_amount?: number;
   }) => {
     const q = new URLSearchParams();
     if (params?.days) q.append("days", params.days.toString());
-    if (params?.pay_schedule) q.append("pay_schedule", params.pay_schedule);
-    if (params?.pay_frequency_days) q.append("pay_frequency_days", params.pay_frequency_days.toString());
+    if (params?.pay_cycle) q.append("pay_cycle", params.pay_cycle);
     if (params?.next_pay_date) q.append("next_pay_date", params.next_pay_date);
-    if (params?.expected_paycheck_net !== undefined)
-      q.append("expected_paycheck_net", params.expected_paycheck_net.toString());
+    if (params?.pay_amount) q.append("pay_amount", params.pay_amount.toString());
     const qs = q.toString() ? `?${q.toString()}` : "";
     return request<CashFlowForecastResponse>(`/budgets/forecast/cash-flow${qs}`);
   },

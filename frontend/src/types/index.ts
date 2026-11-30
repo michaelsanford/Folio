@@ -856,22 +856,22 @@ export interface ForecastEvent {
 
 export interface ForecastDataPoint {
   date: string;
-  cash_balance: number;
-  projected_income: number;
-  projected_expense: number;
-  net_change: number;
-  events: string[];
+  projected_balance: number;
+  daily_net: number;
+  /** What is scheduled that day, e.g. "Payroll: +$2,500.00". */
+  notes: string[];
 }
 
 export interface CashFlowForecastResponse {
   start_date: string;
   end_date: string;
-  starting_cash: number;
-  ending_cash: number;
-  lowest_cash_point: number;
-  lowest_cash_date: string;
-  daily_curve: ForecastDataPoint[];
-  scheduled_events: ForecastEvent[];
+  days: number;
+  starting_balance: number;
+  lowest_projected_balance: number;
+  lowest_balance_date: string;
+  is_overdraft_risk: boolean;
+  points: ForecastDataPoint[];
+  events: ForecastEvent[];
 }
 
 /** Number format as stored server side (snake_case mirror of NumberFormatPrefs). */

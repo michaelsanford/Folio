@@ -199,7 +199,7 @@ def populate_budget_actuals(db: Session, budget: Budget) -> BudgetResponse:
 @router.get("/forecast/cash-flow", response_model=CashFlowForecastResponse)
 def get_cash_flow_forecast(
     days: int = Query(60, ge=7, le=180, description="Forecast horizon in days"),
-    pay_cycle: str = Query("BI_WEEKLY", pattern="^(BI_WEEKLY|SEMI_MONTHLY|MONTHLY)$"),
+    pay_cycle: str = Query("BI_WEEKLY", pattern="^(BI_WEEKLY|SEMI_MONTHLY|MONTHLY|NONE)$"),
     pay_amount: float | None = Query(None, description="Optional manual pay amount override"),
     next_pay_date: date | None = Query(None, description="Next pay date (default upcoming Friday)"),
     db: Session = Depends(get_db),

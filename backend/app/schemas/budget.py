@@ -65,6 +65,16 @@ class CashFlowForecastPoint(BaseModel):
     notes: list[str] = []
 
 
+class CashFlowForecastEvent(BaseModel):
+    """A dated payment or payday inside the forecast window."""
+
+    date: str
+    description: str
+    amount: float  # always positive; event_type says which way the cash moves
+    event_type: str  # INCOME, MORTGAGE or LOAN
+    account_name: str | None = None
+
+
 class CashFlowForecastResponse(BaseModel):
     start_date: str
     end_date: str
@@ -74,3 +84,4 @@ class CashFlowForecastResponse(BaseModel):
     lowest_balance_date: str
     is_overdraft_risk: bool
     points: list[CashFlowForecastPoint]
+    events: list[CashFlowForecastEvent] = []

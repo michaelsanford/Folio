@@ -39,6 +39,25 @@ def test_cash_flow_forecast_endpoint(client: TestClient, db_session: Session):
     assert "is_overdraft_risk" in data
     assert not data["is_overdraft_risk"]  # should not be overdraft with $5k and bi-weekly pay
 
+    events = data["events"]
+    assert any(e["event_type"] == "INCOME" and e["amount"] == 2500.0 for e in events)
+    mortgage_events = [e for e in events if e["event_type"] == "MORTGAGE"]
+    assert mortgage_events and mortgage_events[0]["account_name"] == "Fixed Mortgage"
+    assert [e["date"] for e in events] == sorted(e["date"] for e in events)
+
+
+def test_cash_flow_forecast_without_a_paycheque(client: TestClient, db_session: Session):
+    db_session.add(
+        Account(name="Chequing", type=AccountType.CHECKING, currency="CAD", current_balance_cents=100000)
+    )
+    db_session.commit()
+
+    resp = client.get("/api/budgets/forecast/cash-flow?days=30&pay_cycle=NONE")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert not any(e["event_type"] == "INCOME" for e in data["events"])
+    assert not any(n.startswith("Payroll") for p in data["points"] for n in p["notes"])
+
 
 def test_cash_flow_forecast_includes_line_of_credit_minimum(client: TestClient, db_session: Session):
     checking = Account(
