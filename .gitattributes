@@ -1,0 +1,18 @@
+# Normalise line endings: LF in the repository and in working trees on every OS.
+* text=auto eol=lf
+
+# Binary files: never touch them.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.webp binary
+*.woff binary
+*.woff2 binary
+*.db binary
+*.zst binary
+*.pdf binary
+
+# Lockfiles: do not show them in diffs or merge them textually.
+package-lock.json -diff
+uv.lock -diff
