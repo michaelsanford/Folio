@@ -1,12 +1,14 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { X, Plus, Trash2, Edit2, Check, Shield, Mail, MoreHorizontal } from "lucide-react";
+import { X, Plus, Trash2, Edit2, Check, Mail, MoreHorizontal } from "lucide-react";
 import type { HouseholdMember, Person, PersonRole, Relationship } from "../../types";
 import { api } from "../../services/api";
 import { useSession } from "../../hooks/useSession";
 import { PeoplePanel, ROLE_HINTS, ROLE_LABELS } from "./PeoplePanel";
 import { useIsPhone } from "../../hooks/useMediaQuery";
 import { ActionSheet, type SheetAction } from "../common/ActionSheet";
+import { InfoTip } from "../common/InfoTip";
 import { MemberAvatar } from "../common/MemberName";
+import { CRA_URLS } from "../../constants/canadianAccountTypes";
 import {
   compactSelectClass,
   dangerIconButton,
@@ -231,12 +233,16 @@ export const HouseholdModal: React.FC<HouseholdModalProps> = ({
     <div className={modalOverlay}>
       <div className="relative w-full md:max-w-2xl bg-surface elevation-3 rounded-t-2xl md:rounded-2xl overflow-hidden flex flex-col max-h-[92dvh] md:max-h-[90vh] pb-[env(safe-area-inset-bottom)] animate-in sheet-enter">
         {/* Header */}
-        <div className="flex items-start justify-between gap-3 px-6 pt-6 pb-2 md:px-8 md:pt-8">
-          <div className="min-w-0">
+        <div className="flex items-center justify-between gap-3 px-6 pt-6 pb-2 md:px-8 md:pt-8">
+          <div className="flex items-center gap-1.5 min-w-0">
             <h2 className="font-display text-xl md:text-2xl font-semibold text-main">Household</h2>
-            <p className="text-sm text-sub mt-1">
-              Members for CRA limits, account ownership and spending attribution, and who can sign in
-            </p>
+            <InfoTip
+              label="CRA registered account rules"
+              title="Registered accounts"
+              description="The CRA mandates that registered accounts (TFSA, RRSP, FHSA, RESP) are legally held by an individual person. Joint ownership applies to Chequing, Savings, and Mortgages."
+              href={CRA_URLS.registeredPlans}
+              linkLabel="CRA registered plans (Canada.ca)"
+            />
           </div>
           <button
             onClick={onClose}
@@ -245,15 +251,6 @@ export const HouseholdModal: React.FC<HouseholdModalProps> = ({
           >
             <X className="w-5 h-5" strokeWidth={1.75} />
           </button>
-        </div>
-
-        {/* Canadian Legal Notice */}
-        <div className="mx-6 md:mx-8 mt-4 p-4 rounded-lg bg-surface-subtle text-sm text-sub flex items-start gap-3">
-          <Shield className="w-5 h-5 text-sub shrink-0" strokeWidth={1.5} />
-          <div className="min-w-0 break-words">
-            <span className="font-medium text-main">Registered accounts: </span>
-            The CRA mandates that registered accounts (TFSA, RRSP, FHSA, RESP) are legally held by an individual person. Joint ownership applies to Chequing, Savings, and Mortgages.
-          </div>
         </div>
 
         {error && (
@@ -275,7 +272,7 @@ export const HouseholdModal: React.FC<HouseholdModalProps> = ({
             </h3>
             {members.length === 0 ? (
               <div className={`py-8 text-center ${loneText}`}>
-                No household members yet. Add members below to separate account ownership and track individual CRA room.
+                No household members yet. Add someone below.
               </div>
             ) : (
               <div className="border-y border-subtle divide-y divide-subtle">
