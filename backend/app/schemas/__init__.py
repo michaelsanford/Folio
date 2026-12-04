@@ -25,7 +25,6 @@ from app.schemas.category import (
     CategoryCreate,
     CategoryUpdate,
     CategoryResponse,
-    CategoryTreeResponse,
 )
 from app.schemas.transaction import (
     TransactionBase,
@@ -93,7 +92,6 @@ __all__ = [
     "CategoryCreate",
     "CategoryUpdate",
     "CategoryResponse",
-    "CategoryTreeResponse",
     "TransactionBase",
     "TransactionCreate",
     "TransactionUpdate",

@@ -4,65 +4,52 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.models.category import Category, CategoryType
-from app.schemas.category import (
-    CategoryCreate,
-    CategoryUpdate,
-    CategoryResponse,
-    CategoryTreeResponse,
-)
+from app.schemas.category import CategoryCreate, CategoryUpdate, CategoryResponse
 
 router = APIRouter(prefix="/categories", tags=["Categories"])
 
+# Flat: categories have no subcategories. Each has one colour and one icon
+# (core/category_style.py). Seeding matches on slug, so renaming a default here
+# never renames a household's existing category.
+_E, _I, _T = CategoryType.EXPENSE, CategoryType.INCOME, CategoryType.TRANSFER
 DEFAULT_CATEGORIES = [
     # Income
-    {"name": "Income", "slug": "income", "icon": "wallet", "color": "#10B981", "type": CategoryType.INCOME, "children": [
-        {"name": "Salary / Paycheck", "slug": "salary", "icon": "briefcase", "color": "#10B981", "type": CategoryType.INCOME},
-        {"name": "Investment Dividends", "slug": "investments", "icon": "trending-up", "color": "#10B981", "type": CategoryType.INCOME},
-        {"name": "Government Benefits (CRA/CCB/CPP)", "slug": "government-benefits", "icon": "landmark", "color": "#059669", "type": CategoryType.INCOME},
-        {"name": "Other Income", "slug": "other-income", "icon": "plus-circle", "color": "#10B981", "type": CategoryType.INCOME},
-    ]},
-    # Housing & Utilities
-    {"name": "Housing", "slug": "housing", "icon": "home", "color": "#6366F1", "type": CategoryType.EXPENSE, "children": [
-        {"name": "Mortgage Principal", "slug": "mortgage-principal", "icon": "shield-check", "color": "#6366F1", "type": CategoryType.EXPENSE},
-        {"name": "Mortgage Interest", "slug": "mortgage-interest", "icon": "percent", "color": "#EF4444", "type": CategoryType.EXPENSE},
-        {"name": "Property Tax & Insurance (Escrow)", "slug": "escrow", "icon": "file-text", "color": "#8B5CF6", "type": CategoryType.EXPENSE},
-        {"name": "Utilities (Electric/Water/Gas)", "slug": "utilities", "icon": "zap", "color": "#F59E0B", "type": CategoryType.EXPENSE},
-        {"name": "Internet & Mobile Phone", "slug": "telecom", "icon": "phone", "color": "#0284C7", "type": CategoryType.EXPENSE},
-        {"name": "Home Maintenance & Repairs", "slug": "home-maintenance", "icon": "wrench", "color": "#6B7280", "type": CategoryType.EXPENSE, "is_rollover": True},
-    ]},
-    # Transportation & Auto
-    {"name": "Transportation", "slug": "transportation", "icon": "car", "color": "#3B82F6", "type": CategoryType.EXPENSE, "children": [
-        {"name": "Vehicle Loan Principal", "slug": "vehicle-loan-principal", "icon": "shield-check", "color": "#3B82F6", "type": CategoryType.EXPENSE},
-        {"name": "Vehicle Loan Interest", "slug": "vehicle-loan-interest", "icon": "percent", "color": "#EF4444", "type": CategoryType.EXPENSE},
-        {"name": "Gas / Fuel", "slug": "fuel", "icon": "fuel", "color": "#EC4899", "type": CategoryType.EXPENSE},
-        {"name": "Public Transit & Rideshare", "slug": "transportation", "icon": "bus", "color": "#06B6D4", "type": CategoryType.EXPENSE},
-        {"name": "Auto Insurance", "slug": "auto-insurance", "icon": "shield", "color": "#06B6D4", "type": CategoryType.EXPENSE},
-        {"name": "Auto Maintenance & Service", "slug": "auto-maintenance", "icon": "tool", "color": "#64748B", "type": CategoryType.EXPENSE, "is_rollover": True},
-    ]},
-    # Food & Dining
-    {"name": "Food & Dining", "slug": "food-dining", "icon": "utensils", "color": "#F97316", "type": CategoryType.EXPENSE, "children": [
-        {"name": "Groceries", "slug": "groceries", "icon": "shopping-bag", "color": "#F97316", "type": CategoryType.EXPENSE},
-        {"name": "Restaurants & Takeout", "slug": "restaurants", "icon": "coffee", "color": "#FB923C", "type": CategoryType.EXPENSE, "is_rollover": True},
-        {"name": "Coffee Shops", "slug": "coffee-shops", "icon": "coffee", "color": "#D97706", "type": CategoryType.EXPENSE},
-        {"name": "Fast Food", "slug": "fast-food", "icon": "utensils", "color": "#F59E0B", "type": CategoryType.EXPENSE},
-        {"name": "Beer, Wine & Liquor", "slug": "alcohol-bars", "icon": "wine", "color": "#7C3AED", "type": CategoryType.EXPENSE},
-    ]},
-    # Lifestyle & Personal
-    {"name": "Personal & Lifestyle", "slug": "personal", "icon": "user", "color": "#8B5CF6", "type": CategoryType.EXPENSE, "children": [
-        {"name": "Shopping & General Merchandise", "slug": "shopping", "icon": "shopping-cart", "color": "#8B5CF6", "type": CategoryType.EXPENSE, "is_rollover": True},
-        {"name": "Subscriptions & Streaming", "slug": "subscriptions", "icon": "tv", "color": "#A855F7", "type": CategoryType.EXPENSE},
-        {"name": "Health & Medical", "slug": "health-medical", "icon": "activity", "color": "#14B8A6", "type": CategoryType.EXPENSE},
-        {"name": "Childcare & Daycare", "slug": "childcare", "icon": "users", "color": "#F43F5E", "type": CategoryType.EXPENSE, "is_rollover": True},
-        {"name": "Education & Tuition", "slug": "education", "icon": "book-open", "color": "#8B5CF6", "type": CategoryType.EXPENSE},
-        {"name": "Pets & Veterinary", "slug": "pets", "icon": "heart", "color": "#EC4899", "type": CategoryType.EXPENSE, "is_rollover": True},
-        {"name": "Travel & Vacation", "slug": "travel", "icon": "plane", "color": "#0EA5E9", "type": CategoryType.EXPENSE, "is_rollover": True},
-        {"name": "Bank Fees & Charges", "slug": "bank-fees", "icon": "alert-circle", "color": "#94A3B8", "type": CategoryType.EXPENSE},
-    ]},
+    {"name": "Salary and paycheques", "slug": "salary", "color": "green", "icon": "banknote", "type": _I},
+    {"name": "Investment dividends", "slug": "investments", "color": "green", "icon": "trending-up", "type": _I},
+    {"name": "Government benefits (CRA, CCB, CPP)", "slug": "government-benefits", "color": "teal", "icon": "landmark", "type": _I},
+    {"name": "Other income", "slug": "other-income", "color": "green", "icon": "piggy-bank", "type": _I},
+    # Housing and utilities
+    {"name": "Mortgage principal", "slug": "mortgage-principal", "color": "indigo", "icon": "house", "type": _E},
+    {"name": "Mortgage interest", "slug": "mortgage-interest", "color": "indigo", "icon": "percent", "type": _E},
+    {"name": "Property tax and insurance", "slug": "escrow", "color": "indigo", "icon": "building-2", "type": _E},
+    {"name": "Utilities", "slug": "utilities", "color": "sky", "icon": "zap", "type": _E},
+    {"name": "Internet and mobile phone", "slug": "telecom", "color": "cyan", "icon": "wifi", "type": _E},
+    {"name": "Home maintenance and repairs", "slug": "home-maintenance", "color": "brown", "icon": "wrench", "type": _E, "is_rollover": True},
+    # Transportation
+    {"name": "Vehicle loan principal", "slug": "vehicle-loan-principal", "color": "blue", "icon": "car", "type": _E},
+    {"name": "Vehicle loan interest", "slug": "vehicle-loan-interest", "color": "blue", "icon": "percent", "type": _E},
+    {"name": "Gas and fuel", "slug": "fuel", "color": "blue", "icon": "fuel", "type": _E},
+    {"name": "Transit, tolls and rideshare", "slug": "transportation", "color": "blue", "icon": "bus", "type": _E},
+    {"name": "Auto insurance", "slug": "auto-insurance", "color": "blue", "icon": "shield", "type": _E},
+    {"name": "Auto maintenance and service", "slug": "auto-maintenance", "color": "blue", "icon": "wrench", "type": _E, "is_rollover": True},
+    # Food and dining
+    {"name": "Groceries", "slug": "groceries", "color": "olive", "icon": "shopping-cart", "type": _E},
+    {"name": "Restaurants and takeout", "slug": "restaurants", "color": "magenta", "icon": "utensils", "type": _E, "is_rollover": True},
+    {"name": "Coffee shops", "slug": "coffee-shops", "color": "brown", "icon": "coffee", "type": _E},
+    {"name": "Fast food", "slug": "fast-food", "color": "magenta", "icon": "utensils", "type": _E},
+    {"name": "Beer, wine and liquor", "slug": "alcohol-bars", "color": "plum", "icon": "party-popper", "type": _E},
+    # Personal and lifestyle
+    {"name": "Shopping", "slug": "shopping", "color": "violet", "icon": "shopping-bag", "type": _E, "is_rollover": True},
+    {"name": "Subscriptions and streaming", "slug": "subscriptions", "color": "violet", "icon": "tv", "type": _E},
+    {"name": "Health and medical", "slug": "health-medical", "color": "teal", "icon": "heart-pulse", "type": _E},
+    {"name": "Childcare and daycare", "slug": "childcare", "color": "sky", "icon": "baby", "type": _E, "is_rollover": True},
+    {"name": "Education and tuition", "slug": "education", "color": "indigo", "icon": "graduation-cap", "type": _E},
+    {"name": "Pets and vet", "slug": "pets", "color": "brown", "icon": "paw-print", "type": _E, "is_rollover": True},
+    {"name": "Travel and vacation", "slug": "travel", "color": "cyan", "icon": "plane", "type": _E, "is_rollover": True},
+    {"name": "Bank fees and charges", "slug": "bank-fees", "color": "slate", "icon": "receipt-text", "type": _E},
     # Transfers
-    {"name": "Transfers", "slug": "transfers", "icon": "arrow-left-right", "color": "#64748B", "type": CategoryType.TRANSFER, "children": [
-        {"name": "Credit Card Payment", "slug": "cc-payment", "icon": "credit-card", "color": "#64748B", "type": CategoryType.TRANSFER},
-        {"name": "Account Transfer", "slug": "internal-transfer", "icon": "repeat", "color": "#64748B", "type": CategoryType.TRANSFER},
-    ]},
+    {"name": "Credit card payment", "slug": "cc-payment", "color": "slate", "icon": "credit-card", "type": _T},
+    {"name": "Account transfer", "slug": "internal-transfer", "color": "slate", "icon": "repeat", "type": _T},
 ]
 
 
@@ -75,43 +62,23 @@ def default_category_id(slug: str) -> str:
 
 
 def seed_default_categories(db: Session):
-    """Populates default categories idempotently, creating missing parents and children."""
-    existing = db.query(Category).all()
-    existing_by_slug = {c.slug: c for c in existing}
-
-    for parent_def in DEFAULT_CATEGORIES:
-        parent = existing_by_slug.get(parent_def["slug"])
-        if not parent:
-            parent = Category(
-                id=default_category_id(parent_def["slug"]),
-                name=parent_def["name"],
-                slug=parent_def["slug"],
-                icon=parent_def["icon"],
-                color=parent_def["color"],
-                type=parent_def["type"],
-                parent_id=None,
+    """Adds any default category that is missing (by slug). Idempotent."""
+    existing_slugs = {slug for (slug,) in db.query(Category.slug).all()}
+    for definition in DEFAULT_CATEGORIES:
+        if definition["slug"] in existing_slugs:
+            continue
+        db.add(
+            Category(
+                id=default_category_id(definition["slug"]),
+                name=definition["name"],
+                slug=definition["slug"],
+                icon=definition["icon"],
+                color=definition["color"],
+                type=definition["type"],
+                is_rollover=definition.get("is_rollover", False),
             )
-            db.add(parent)
-            db.flush()
-            existing_by_slug[parent.slug] = parent
-
-        for child_def in parent_def.get("children", []):
-            child = existing_by_slug.get(child_def["slug"])
-            if not child:
-                child = Category(
-                    id=default_category_id(child_def["slug"]),
-                    name=child_def["name"],
-                    slug=child_def["slug"],
-                    icon=child_def["icon"],
-                    color=child_def["color"],
-                    type=child_def["type"],
-                    is_rollover=child_def.get("is_rollover", False),
-                    parent_id=parent.id,
-                )
-                db.add(child)
-                db.flush()
-                existing_by_slug[child.slug] = child
-
+        )
+        existing_slugs.add(definition["slug"])
     db.commit()
 
 
@@ -126,37 +93,6 @@ def list_categories(db: Session = Depends(get_db)):
     return db.query(Category).order_by(Category.sort_order.asc(), Category.name.asc()).all()
 
 
-@router.get("/tree", response_model=list[CategoryTreeResponse])
-def get_category_tree(db: Session = Depends(get_db)):
-    all_cats = db.query(Category).all()
-    parent_map: dict[str | None, list[Category]] = {}
-
-    for cat in all_cats:
-        parent_map.setdefault(cat.parent_id, []).append(cat)
-
-    def build_tree(parent_id: str | None) -> list[CategoryTreeResponse]:
-        items: list[CategoryTreeResponse] = []
-        for cat in parent_map.get(parent_id, []):
-            node = CategoryTreeResponse(
-                id=cat.id,
-                name=cat.name,
-                slug=cat.slug,
-                parent_id=cat.parent_id,
-                icon=cat.icon,
-                color=cat.color,
-                type=cat.type,
-                is_budgeted=cat.is_budgeted,
-                sort_order=cat.sort_order,
-                created_at=cat.created_at,
-                updated_at=cat.updated_at,
-                children=build_tree(cat.id),
-            )
-            items.append(node)
-        return items
-
-    return build_tree(None)
-
-
 @router.post("", response_model=CategoryResponse, status_code=status.HTTP_201_CREATED)
 def create_category(cat_in: CategoryCreate, db: Session = Depends(get_db)):
     slug = cat_in.slug or slugify(cat_in.name)
@@ -167,11 +103,11 @@ def create_category(cat_in: CategoryCreate, db: Session = Depends(get_db)):
     cat = Category(
         name=cat_in.name,
         slug=slug,
-        parent_id=cat_in.parent_id,
         icon=cat_in.icon,
         color=cat_in.color,
         type=cat_in.type,
         is_budgeted=cat_in.is_budgeted,
+        is_rollover=cat_in.is_rollover,
         sort_order=cat_in.sort_order,
     )
     db.add(cat)

@@ -89,3 +89,28 @@ def test_account_owners_are_carried_over_from_the_single_owner_column(scratch_db
     command.downgrade(cfg, "0001")
     with engine.connect() as conn:
         assert conn.execute(text("SELECT owner_member_id FROM accounts WHERE id = 'a1'")).scalar() == "m1"
+
+
+def test_categories_are_flattened_and_reset_to_the_default_style(scratch_db):
+    url, engine = scratch_db
+    cfg = migrations.alembic_config(url)
+    command.upgrade(cfg, "0002")
+    with engine.begin() as conn:
+        conn.execute(text(
+            "INSERT INTO categories (id, parent_id, name, slug, icon, color, type, is_budgeted, is_rollover, "
+            "sort_order, created_at, updated_at) VALUES "
+            "('p', NULL, 'Food', 'food', 'utensils', '#F97316', 'EXPENSE', true, false, 0, now(), now()), "
+            "('c', 'p', 'Groceries', 'groceries', 'shopping-bag', '#FB923C', 'EXPENSE', true, false, 0, now(), now())"
+        ))
+    command.upgrade(cfg, "0003")
+    with engine.connect() as conn:
+        rows = conn.execute(text("SELECT id, color, icon FROM categories ORDER BY id")).all()
+        columns = conn.execute(text(
+            "SELECT column_name FROM information_schema.columns WHERE table_name = 'categories'"
+        )).scalars().all()
+    # Nothing is deleted: the former parent is an ordinary category now.
+    assert rows == [("c", "slate", "receipt-text"), ("p", "slate", "receipt-text")]
+    assert "parent_id" not in columns
+    command.downgrade(cfg, "0002")
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM categories WHERE parent_id IS NULL")).scalar() == 2

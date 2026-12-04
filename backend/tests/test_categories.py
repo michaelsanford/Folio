@@ -1,81 +1,68 @@
-from app.models.category import CategoryType
+from app.core.category_style import CATEGORY_COLORS, CATEGORY_ICONS
+from app.models.category import Category, CategoryType
 
 
-def test_list_and_seed_categories(client):
+def test_seeded_categories_are_flat_with_a_known_style(client):
     resp = client.get("/api/categories")
     assert resp.status_code == 200
     categories = resp.json()
-    assert len(categories) > 0
+    slugs = {c["slug"] for c in categories}
+    assert {"groceries", "mortgage-principal", "salary", "transportation"} <= slugs
+    for cat in categories:
+        assert "parent_id" not in cat
+        assert cat["color"] in CATEGORY_COLORS
+        assert cat["icon"] in CATEGORY_ICONS
+    # Every slug a seeded rule points at exists (it was once a duplicate).
+    assert len(slugs) == len(categories)
 
-    # Ensure default essential categories exist
-    slugs = [c["slug"] for c in categories]
-    assert "income" in slugs
-    assert "groceries" in slugs
-    assert "housing" in slugs
-    assert "mortgage-principal" in slugs
+
+def test_category_tree_endpoint_is_gone(client):
+    assert client.get("/api/categories/tree").status_code in (404, 405)
 
 
-def test_create_parent_and_child_categories(client):
-    # 1. Create Parent Category
-    parent_resp = client.post(
+def test_new_category_defaults_to_slate_and_receipt(client):
+    resp = client.post("/api/categories", json={"name": "Personal care", "type": CategoryType.EXPENSE.value})
+    assert resp.status_code == 201
+    body = resp.json()
+    assert body["slug"] == "personal-care"
+    assert body["color"] == "slate"
+    assert body["icon"] == "receipt-text"
+
+
+def test_create_takes_a_colour_icon_and_rollover(client):
+    resp = client.post(
         "/api/categories",
-        json={
-            "name": "Personal Care",
-            "type": CategoryType.EXPENSE.value,
-            "color": "#ec4899",
-            "icon": "Sparkles",
-        },
+        json={"name": "Haircuts", "type": "EXPENSE", "color": "plum", "icon": "scissors", "is_rollover": True},
     )
-    assert parent_resp.status_code == 201
-    parent = parent_resp.json()
-    assert parent["name"] == "Personal Care"
-    assert parent["slug"] == "personal-care"
-
-    # 2. Create Child Category
-    child_resp = client.post(
-        "/api/categories",
-        json={
-            "name": "Haircuts",
-            "type": CategoryType.EXPENSE.value,
-            "parent_id": parent["id"],
-            "color": "#f472b6",
-        },
-    )
-    assert child_resp.status_code == 201
-    child = child_resp.json()
-    assert child["parent_id"] == parent["id"]
-
-    # 3. Retrieve Hierarchical Tree
-    tree_resp = client.get("/api/categories/tree")
-    assert tree_resp.status_code == 200
-    tree = tree_resp.json()
-    found_parent = next((node for node in tree if node["id"] == parent["id"]), None)
-    assert found_parent is not None
-    assert len(found_parent["children"]) == 1
-    assert found_parent["children"][0]["name"] == "Haircuts"
+    assert resp.status_code == 201
+    body = resp.json()
+    assert (body["color"], body["icon"], body["is_rollover"]) == ("plum", "scissors", True)
 
 
-def test_update_and_delete_category(client):
-    # Create category
-    create_resp = client.post(
-        "/api/categories",
-        json={
-            "name": "Gym & Fitness",
-            "type": CategoryType.EXPENSE.value,
-            "color": "#10b981",
-        },
-    )
-    cat_id = create_resp.json()["id"]
+def test_parent_id_is_refused_or_ignored(client):
+    resp = client.post("/api/categories", json={"name": "Child", "parent_id": "x"})
+    assert resp.status_code == 201
+    assert "parent_id" not in resp.json()
 
-    # Update
-    update_resp = client.put(
-        f"/api/categories/{cat_id}",
-        json={"name": "Health & Fitness", "color": "#059669"},
-    )
-    assert update_resp.status_code == 200
-    assert update_resp.json()["name"] == "Health & Fitness"
-    assert update_resp.json()["color"] == "#059669"
 
-    # Delete
-    del_resp = client.delete(f"/api/categories/{cat_id}")
-    assert del_resp.status_code == 204
+def test_colour_and_icon_must_come_from_the_design_system(client):
+    assert client.post("/api/categories", json={"name": "Hex", "color": "#ec4899"}).status_code == 422
+    assert client.post("/api/categories", json={"name": "Odd", "icon": "Sparkles"}).status_code == 422
+    cat_id = client.post("/api/categories", json={"name": "Gym"}).json()["id"]
+    assert client.put(f"/api/categories/{cat_id}", json={"color": "red"}).status_code == 422
+
+
+def test_update_style_and_delete(client):
+    cat_id = client.post("/api/categories", json={"name": "Gym and fitness"}).json()["id"]
+    resp = client.put(f"/api/categories/{cat_id}", json={"name": "Health and fitness", "color": "teal", "icon": "dumbbell"})
+    assert resp.status_code == 200
+    assert (resp.json()["name"], resp.json()["color"], resp.json()["icon"]) == ("Health and fitness", "teal", "dumbbell")
+    assert client.delete(f"/api/categories/{cat_id}").status_code == 204
+
+
+def test_a_legacy_hex_colour_reads_as_the_default(client, db_session):
+    cat = Category(name="Legacy", slug="legacy", color="#6366F1", icon="tag", type=CategoryType.EXPENSE)
+    db_session.add(cat)
+    db_session.commit()
+    legacy = next(c for c in client.get("/api/categories").json() if c["slug"] == "legacy")
+    assert (legacy["color"], legacy["icon"]) == ("slate", "receipt-text")

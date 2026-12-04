@@ -8,6 +8,7 @@ from app.models.category import Category
 from app.core.money import from_cents
 from app.services.analytics.classification import split_kind_case
 from app.services.snapshots.balance_history import net_worth_series
+from app.core.category_style import DEFAULT_COLOR, DEFAULT_ICON
 from app.schemas.analytics import (
     NetWorthPoint,
     CategorySpendPoint,
@@ -189,8 +190,8 @@ def get_dashboard_analytics(
             {
                 "id": cat_id,
                 "name": row.category_name or "Uncategorized",
-                "color": row.category_color or "#9CA3AF",
-                "icon": row.category_icon or "tag",
+                "color": row.category_color or DEFAULT_COLOR,
+                "icon": row.category_icon or DEFAULT_ICON,
                 "cents": 0,
             },
         )

@@ -73,10 +73,7 @@ def seeding_needed(db: Session) -> bool:
     except ImportError:
         return True
 
-    expected_slugs = set()
-    for parent in DEFAULT_CATEGORIES:
-        expected_slugs.add(parent["slug"])
-        expected_slugs.update(child["slug"] for child in parent.get("children", []))
+    expected_slugs = {definition["slug"] for definition in DEFAULT_CATEGORIES}
     existing_slugs = set(db.scalars(select(Category.slug)))
     if not expected_slugs <= existing_slugs:
         return True

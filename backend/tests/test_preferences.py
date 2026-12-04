@@ -84,6 +84,19 @@ def test_dashboard_hidden_accounts_are_bounded(client):
     assert client.put(URL, json={"dashboard_hidden_account_ids": ["x" * 65]}).status_code == 422
 
 
+def test_table_columns_round_trip(client):
+    body = {"table_columns": {"ledger": ["member", "category", "bank"]}}
+    assert client.put(URL, json=body).status_code == 200
+    assert client.get(URL).json()["preferences"] == body
+
+
+def test_table_columns_are_bounded(client):
+    assert client.put(URL, json={"table_columns": {"budget": ["notes"]}}).status_code == 422
+    assert client.put(URL, json={"table_columns": {"ledger": ["x"] * 13}}).status_code == 422
+    assert client.put(URL, json={"table_columns": {"ledger": ["Not An Id"]}}).status_code == 422
+    assert client.put(URL, json={"table_columns": {"ledger": []}}).status_code == 200
+
+
 def test_cognito_users_get_separate_rows(client, db_session):
     _as_claims({"sub": "11111111-aaaa", "token_use": "access", "client_id": "c"})
     assert client.put(URL, json={"theme": "dracula"}).status_code == 200
@@ -132,7 +145,7 @@ def test_malformed_json_is_422(client):
 
 
 def test_oversized_body_is_413(client):
-    big = json.dumps({"theme": "nord", "pad": "x" * 5000})
+    big = json.dumps({"theme": "nord", "pad": "x" * 9000})
     resp = client.put(URL, content=big, headers={"Content-Type": "application/json"})
     assert resp.status_code == 413
 
