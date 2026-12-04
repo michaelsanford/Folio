@@ -43,6 +43,7 @@ describe("AppLayout Collapsible Sidebar", () => {
   const renderLayout = (props?: {
     onTabChange?: (tab: any) => void;
     onManageHousehold?: () => void;
+    onSignOut?: () => void;
     householdMembers?: HouseholdMember[];
   }) =>
     render(
@@ -53,13 +54,14 @@ describe("AppLayout Collapsible Sidebar", () => {
           accounts={mockAccounts}
           householdMembers={props?.householdMembers ?? mockMembers}
           onManageHousehold={props?.onManageHousehold ?? vi.fn()}
+          onSignOut={props?.onSignOut}
         >
           <div>Main View</div>
         </AppLayout>
       </ThemeProvider>
     );
 
-  it("renders expanded by default with icons+labels, net worth snapshot, and enlarged icons", () => {
+  it("renders expanded by default with icons and labels, the net worth figures and 20px icons", () => {
     renderLayout();
 
     const sidebar = screen.getByTestId("desktop-sidebar");
@@ -74,8 +76,37 @@ describe("AppLayout Collapsible Sidebar", () => {
 
     const ledgerBtn = inside.getByRole("button", { name: "Ledger" });
     const ledgerSvg = ledgerBtn.querySelector("svg");
-    expect(ledgerSvg?.getAttribute("class")).toContain("w-[22px]");
-    expect(ledgerSvg?.getAttribute("class")).toContain("h-[22px]");
+    expect(ledgerSvg?.getAttribute("class")).toContain("w-5");
+    expect(ledgerSvg?.getAttribute("class")).toContain("h-5");
+  });
+
+  it("shows net worth, assets and debt as one decimal-aligned stack, debt as a positive amount", () => {
+    renderLayout();
+    const figures = screen.getByTestId("sidebar-figures");
+    expect(figures.querySelector("dl")!.className).toContain("money-stack");
+    const labels = [...figures.querySelectorAll("dt")].map((dt) => dt.textContent);
+    expect(labels).toEqual(["Net worth", "Assets", "Debt"]);
+    // Whole dollars on every row: the stack never mixes cents.
+    expect(figures.querySelectorAll(".money-cents")).toHaveLength(0);
+    const debt = figures.querySelectorAll<HTMLElement>(".money")[2];
+    expect(debt.dataset.tone).toBe("plain");
+    expect(debt.textContent!.startsWith("−")).toBe(false);
+  });
+
+  it("puts Household, Appearance, then you and Sign out in the foot, with no palette name, swatch or mode toggle", () => {
+    const onManageHousehold = vi.fn();
+    const onSignOut = vi.fn();
+    renderLayout({ onManageHousehold, onSignOut });
+    const foot = within(screen.getByTestId("sidebar-foot"));
+    const names = foot.getAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent);
+    expect(names[0]).toMatch(/household/i);
+    expect(names[1]).toBe("Appearance");
+    expect(names[names.length - 1]).toBe("Sign out");
+    const sidebar = within(screen.getByTestId("desktop-sidebar"));
+    expect(sidebar.queryByRole("button", { name: "Toggle colour mode" })).toBeNull();
+    expect(sidebar.queryByText("Folio Emerald")).toBeNull();
+    fireEvent.click(foot.getByRole("button", { name: /household/i }));
+    expect(onManageHousehold).toHaveBeenCalledTimes(1);
   });
 
   it("collapses to icon-only mode, enlarges icons to w-6 h-6, persists state, and expands back", () => {
@@ -124,15 +155,15 @@ describe("AppLayout Collapsible Sidebar", () => {
     expect(sidebar.getAttribute("data-collapsed")).toBe("true");
     const inside = within(sidebar);
 
-    // Household button clickable in collapsed mode
-    const householdBtn = inside.getByRole("button", { name: "Manage household" });
+    // Household button clickable in collapsed mode, with a tooltip
+    const householdBtn = inside.getByRole("button", { name: /household/i });
+    expect(householdBtn.getAttribute("title")).toBe(householdBtn.getAttribute("aria-label"));
     fireEvent.click(householdBtn);
     expect(onManageHousehold).toHaveBeenCalledTimes(1);
 
-    // Colour mode toggle clickable in collapsed mode
-    const modeBtn = inside.getByRole("button", { name: "Toggle colour mode" });
-    fireEvent.click(modeBtn);
-    expect(["light", "dark"]).toContain(localStorage.getItem("folio-color-mode"));
+    // The rail keeps your avatar, labelled
+    expect(inside.getByRole("button", { name: "Your profile" })).toBeDefined();
+    expect(inside.queryByRole("button", { name: "Toggle colour mode" })).toBeNull();
 
     // Appearance button opens theme modal from collapsed mode
     const appearanceBtn = inside.getByRole("button", { name: "Appearance" });
