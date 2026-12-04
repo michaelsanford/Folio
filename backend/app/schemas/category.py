@@ -1,13 +1,20 @@
 from datetime import datetime
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, field_validator
+from app.core.category_style import (
+    CATEGORY_COLORS,
+    CATEGORY_ICONS,
+    DEFAULT_COLOR,
+    DEFAULT_ICON,
+    CategoryColor,
+    CategoryIcon,
+)
 from app.models.category import CategoryType
 
 
 class CategoryBase(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
-    parent_id: str | None = None
-    icon: str | None = "tag"
-    color: str | None = "#6366F1"
+    icon: CategoryIcon = DEFAULT_ICON
+    color: CategoryColor = DEFAULT_COLOR
     type: CategoryType = CategoryType.EXPENSE
     is_budgeted: bool = True
     is_rollover: bool = False
@@ -19,11 +26,10 @@ class CategoryCreate(CategoryBase):
 
 
 class CategoryUpdate(BaseModel):
-    name: str | None = None
-    parent_id: str | None = None
+    name: str | None = Field(default=None, min_length=1, max_length=100)
     slug: str | None = None
-    icon: str | None = None
-    color: str | None = None
+    icon: CategoryIcon | None = None
+    color: CategoryColor | None = None
     type: CategoryType | None = None
     is_budgeted: bool | None = None
     is_rollover: bool | None = None
@@ -38,6 +44,15 @@ class CategoryResponse(CategoryBase):
 
     model_config = ConfigDict(from_attributes=True)
 
+    # A stored value outside the design system's lists (written before
+    # migration 0003, or by hand) reads as the default rather than failing.
+    @field_validator("color", mode="before")
+    @classmethod
+    def _known_color(cls, value: object) -> object:
+        return value if value in CATEGORY_COLORS else DEFAULT_COLOR
 
-class CategoryTreeResponse(CategoryResponse):
-    children: list["CategoryTreeResponse"] = []
+    @field_validator("icon", mode="before")
+    @classmethod
+    def _known_icon(cls, value: object) -> object:
+        return value if value in CATEGORY_ICONS else DEFAULT_ICON
+

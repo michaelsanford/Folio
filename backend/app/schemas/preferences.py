@@ -49,6 +49,15 @@ class UiPreferences(BaseModel):
         None, max_length=100
     )
     avatar: AvatarPreferences | None = None
+    # Optional table columns and details the person has switched on, per table
+    # (the "Show" chips). Absent: the table's defaults.
+    table_columns: dict[
+        Literal["ledger"],
+        Annotated[
+            list[Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_-]{0,31}$")]],
+            Field(max_length=12),
+        ],
+    ] | None = None
 
 
 class PreferencesResponse(BaseModel):

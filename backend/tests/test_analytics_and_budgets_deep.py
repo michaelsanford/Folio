@@ -30,7 +30,7 @@ def test_dashboard_analytics_breakdown(client, sample_checking_account, sample_m
     cat_resp = client.get("/api/categories")
     categories = cat_resp.json()
     groceries = next(c for c in categories if c["slug"] == "groceries")
-    income_cat = next(c for c in categories if c["slug"] == "income")
+    income_cat = next(c for c in categories if c["slug"] == "salary")
 
     # Add Income
     client.post(

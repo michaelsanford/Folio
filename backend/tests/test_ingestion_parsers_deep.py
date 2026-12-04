@@ -44,14 +44,14 @@ def test_rbc_and_canadian_bank_csv_parsing(db_session, sample_checking_account):
     assert result.items[0].raw_payee == "BOUSTAN GREENFIELD PARK GREENFIELD PA"
     assert result.items[0].normalized_payee == "Boustan"
     assert result.items[0].amount == -19.47
-    assert result.items[0].suggested_category_name == "Restaurants & Takeout"
+    assert result.items[0].suggested_category_name == "Restaurants and takeout"
 
     # 2nd row (USD$)
     assert result.items[1].transaction_date == "2026-06-28"
     assert result.items[1].raw_payee == "JEAN COUTU #142"
     assert result.items[1].normalized_payee == "Jean Coutu"
     assert result.items[1].amount == -25.50
-    assert result.items[1].suggested_category_name == "Health & Medical"
+    assert result.items[1].suggested_category_name == "Health and medical"
 
 
 def test_csv_statement_parsing(db_session, sample_checking_account):

@@ -17,7 +17,7 @@ logger = logging.getLogger("folio.preferences")
 
 router = APIRouter(prefix="/me", tags=["Preferences"])
 
-MAX_PREFERENCES_BODY_BYTES = 4096
+MAX_PREFERENCES_BODY_BYTES = 8192
 
 
 def _load_preferences(row: UserPreference, user_key: str) -> UiPreferences:

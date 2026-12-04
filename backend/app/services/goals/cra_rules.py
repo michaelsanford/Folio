@@ -6,6 +6,7 @@ from app.models.account import Account, AccountType
 from app.models.category import Category, CategoryType
 from app.models.household import HouseholdMember
 from app.models.transaction import Transaction, TransactionSplit
+from app.core.category_style import DEFAULT_COLOR
 from app.schemas.goal import (
     CraLimitInfo,
     CraSummaryResponse,
@@ -92,7 +93,7 @@ def calculate_emergency_fund(
             EmergencyFundCategoryBreakdown(
                 category_id=cat_id or "uncategorized",
                 category_name=cat_name or "Uncategorized Expenses",
-                category_color=cat_color or "#94A3B8",
+                category_color=cat_color or DEFAULT_COLOR,
                 total_spent=spent_dollars,
                 monthly_average=monthly_avg,
                 is_excluded=is_excl,

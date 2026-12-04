@@ -271,7 +271,7 @@ def test_classify_batch_optimization(db_session, sample_checking_account, monkey
 
         # Item 1: Tier 3
         assert results[1].tier == ClassificationTier.HEURISTIC
-        assert results[1].category_name == "Salary / Paycheck"
+        assert results[1].category_name == "Salary and paycheques"
 
         # Item 2: Tier 4 Bedrock
         assert results[2].tier == ClassificationTier.BEDROCK_AI
@@ -296,7 +296,7 @@ def test_api_evaluate_endpoint(client, sample_checking_account):
     assert resp.status_code == 200
     data = resp.json()
     assert data["matched"] is True
-    assert data["category_name"] == "Coffee Shops"
+    assert data["category_name"] == "Coffee shops"
     assert data["tier"] == "HEURISTIC"
 
 

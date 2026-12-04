@@ -160,7 +160,6 @@ def _clear_seeded_defaults(db: Session) -> None:
         raise RuntimeError("This database already has transactions; import only into a fresh install.")
     db.query(CategorizationRule).delete(synchronize_session=False)
     db.commit()
-    db.query(Category).filter(Category.parent_id.isnot(None)).delete(synchronize_session=False)
     db.query(Category).delete(synchronize_session=False)
     db.commit()
 
