@@ -11,6 +11,7 @@ import type {
 } from "../../types";
 import { api } from "../../services/api";
 import { NumberField } from "../common/NumberField";
+import { useIsPhone } from "../../hooks/useMediaQuery";
 import {
   checkboxClass,
   chipTab,
@@ -59,7 +60,9 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
 
   // Rules list state
   const [rules, setRules] = useState<CategorizationRule[]>([]);
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
+  // Only one layout is mounted: a feed on phones, the table from `md` up.
+  const isPhone = useIsPhone();
   const [isModalOpen, setIsModalOpen] = useState(false);
   // Phones: a rule row opens this sheet with its details and Delete.
   const [sheetRuleId, setSheetRuleId] = useState<string | null>(null);
@@ -419,7 +422,8 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
           {/* Rules Container */}
           <section className={section}>
             {/* Phone rules feed (< md): read-only; a tap opens the rule's sheet */}
-            <div className="block md:hidden border-y border-subtle divide-y divide-[var(--border-subtle)]">
+            {isPhone ? (
+            <div className="border-y border-subtle divide-y divide-[var(--border-subtle)]">
               {isLoading ? (
                 <div role="status" className={`px-4 py-12 text-center ${loneText}`}>Loading rules…</div>
               ) : rules.length === 0 ? (
@@ -459,8 +463,9 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
               )}
             </div>
 
-            {/* Rules table (tablet and desktop, >= md) */}
-            <div className="hidden md:block border-b border-subtle">
+            ) : (
+            /* Rules table (tablet and desktop, >= md) */
+            <div className="border-b border-subtle">
               <table className="w-full table-fixed text-left text-sm">
                 <thead className="border-y border-subtle">
                   <tr className="h-10 text-sm text-sub">
@@ -533,6 +538,7 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
                 </tbody>
               </table>
             </div>
+            )}
           </section>
         </div>
       )}

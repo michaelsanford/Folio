@@ -89,7 +89,8 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>("");
   const [selectedMemberId, setSelectedMemberId] = useState<string>("");
   const [searchQuery, setSearchQuery] = useState("");
-  const [isLoading, setIsLoading] = useState(false);
+  // True from the start: the first paint says loading, never "No transactions".
+  const [isLoading, setIsLoading] = useState(true);
   const [totalCount, setTotalCount] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isSeedingDemo, setIsSeedingDemo] = useState(false);
@@ -623,8 +624,9 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
     </div>
   ) : null;
 
+  // Shown only before the first rows arrive; tall enough that they don't push the footer.
   const emptyState = isLoading ? (
-    <div role="status" className={loneText}>
+    <div role="status" className={`min-h-[60vh] flex flex-col items-center justify-center ${loneText}`}>
       {spinner}
       Loading…
     </div>
@@ -642,7 +644,10 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
     <span className={loneText}>No transactions match these filters</span>
   );
 
-  const rows = isLoading ? [] : transactions;
+  // A reload (page, filter, search) keeps the current rows on screen, dimmed,
+  // until the new ones arrive, so the table never collapses and regrows.
+  const rows = transactions;
+  const isRefreshing = isLoading && rows.length > 0;
 
   return (
     <div className={`max-w-7xl mx-auto ${pageStack}`}>
@@ -773,7 +778,10 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
       </div>
 
       {/* Transactions */}
-      <section className={section}>
+      <section
+        className={`${section} transition-opacity ${isRefreshing ? "opacity-60" : ""}`}
+        aria-busy={isLoading}
+      >
         {/* Phone feed (< md): read-only rows; a tap opens the details sheet */}
         {isPhone && (
           <>
@@ -887,7 +895,9 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3 pt-3">
           <div className="text-sm text-sub tabular-nums">
             {totalCount === 0
-              ? "No transactions"
+              ? isLoading
+                ? "Loading…"
+                : "No transactions"
               : `${(page - 1) * PAGE_SIZE + 1}–${Math.min(page * PAGE_SIZE, totalCount)} of ${formatNumber(totalCount)}`}
           </div>
           <div className="flex items-center gap-2">

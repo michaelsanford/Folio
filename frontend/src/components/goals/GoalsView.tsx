@@ -200,7 +200,10 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
   const [goals, setGoals] = useState<Goal[]>([]);
   const [selectedMemberId, setSelectedMemberId] = useState<string>("ALL");
   const [typeFilter, setTypeFilter] = useState<string>("ALL");
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
+  // Until goals and CRA room have both answered once, one loading state holds
+  // the page so the room cards and tabs don't push in afterwards.
+  const [ready, setReady] = useState(false);
   const isPhone = useIsPhone();
   const [sheetGoal, setSheetGoal] = useState<Goal | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -269,8 +272,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
   };
 
   useEffect(() => {
-    loadGoals();
-    loadCraLimits();
+    void Promise.allSettled([loadGoals(), loadCraLimits()]).then(() => setReady(true));
   }, [selectedMemberId, typeFilter]);
 
   // Fetch Emergency Fund Calculation
@@ -465,6 +467,13 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
         </div>
       )}
 
+      {!ready ? (
+        <div role="status" className={`min-h-[60vh] flex items-center justify-center gap-3 ${loneText}`}>
+          <div className="animate-spin rounded-full h-5 w-5 border-2 border-subtle border-t-[var(--accent-primary)]"></div>
+          Loading goals…
+        </div>
+      ) : (
+      <>
       {/* CRA statutory room */}
       {craSummary && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-12 lg:gap-16">
@@ -654,6 +663,8 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
             );
           })}
         </div>
+      )}
+      </>
       )}
 
       {/* Emergency fund calculator modal */}
