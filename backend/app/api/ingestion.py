@@ -12,15 +12,18 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, s
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
+from app.api.accounts import default_owners
 from app.api.categories import seed_default_categories
 from app.api.rules import auto_learn_rules_bulk, seed_default_rules
 from app.api.transactions import recalculate_account_balances
+from app.core.actor import Actor, authorize
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.db_retry import is_write_conflict, retry_on_conflict
 from app.core.period_lock import locked_before
 from app.models.account import Account, AccountType, LoanCompounding
 from app.models.category import Category
+from app.models.household import HouseholdMember
 from app.models.rule import CategorizationRule
 from app.models.statement_file import StatementFile
 from app.models.transaction import Transaction, TransactionSplit, TransactionStatus
@@ -364,8 +367,8 @@ def _resolve_category(
     return cat.id if cat else None
 
 
-def _create_account(db: Session, res: IngestionAccountResolution) -> Account:
-    """A new account from an import's account resolution (flushed, not committed)."""
+def _create_account(db: Session, res: IngestionAccountResolution, owners: list[HouseholdMember]) -> Account:
+    """A new account from an import's account resolution, owned by `owners` (flushed, not committed)."""
     icon, color = get_account_type_defaults(res.type)
     compounding = LoanCompounding.SEMI_ANNUAL if res.type == AccountType.MORTGAGE else LoanCompounding.MONTHLY
     account = Account(
@@ -378,6 +381,7 @@ def _create_account(db: Session, res: IngestionAccountResolution) -> Account:
         currency=(res.currency or settings.DEFAULT_CURRENCY).upper(),
         compounding=compounding,
     )
+    account.owners = list(owners)
     db.add(account)
     db.flush()
     return account
@@ -390,7 +394,12 @@ TRANSACTION_ROW_BUDGET = 2500
 
 
 @router.post("/commit", response_model=IngestionCommitResponse)
-def commit_ingestion_batch(req: IngestionCommitRequest, db: Session = Depends(get_db)):
+def commit_ingestion_batch(
+    req: IngestionCommitRequest,
+    actor: Actor = Depends(authorize),
+    db: Session = Depends(get_db),
+):
+    new_account_owners: list[HouseholdMember] | None = None
     top_level_account: Account | None = None
     if req.account_id and req.account_id.strip():
         top_level_account = db.query(Account).filter(Account.id == req.account_id.strip()).first()
@@ -465,7 +474,9 @@ def commit_ingestion_batch(req: IngestionCommitRequest, db: Session = Depends(ge
                 resolved_by_key[key] = existing
                 _track_account(existing)
             else:
-                new_acc = _create_account(db, res)
+                if new_account_owners is None:
+                    new_account_owners = default_owners(db, actor)
+                new_acc = _create_account(db, res, new_account_owners)
                 account_cache[new_acc.id] = new_acc
                 resolved_by_key[key] = new_acc
                 created_account_ids.add(new_acc.id)
@@ -702,7 +713,11 @@ def compare_holdings_import(req: HoldingsCompareRequest, db: Session = Depends(g
 
 
 @router.post("/holdings/commit", response_model=HoldingsCommitResponse)
-def commit_holdings_import(req: HoldingsCommitRequest, db: Session = Depends(get_db)):
+def commit_holdings_import(
+    req: HoldingsCommitRequest,
+    actor: Actor = Depends(authorize),
+    db: Session = Depends(get_db),
+):
     """Make an investment account hold what a broker holdings export says."""
     created = False
     try:
@@ -714,7 +729,7 @@ def commit_holdings_import(req: HoldingsCommitRequest, db: Session = Depends(get
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="Holdings can only go into an investment or registered account.",
                 )
-            account = _create_account(db, req.account)
+            account = _create_account(db, req.account, default_owners(db, actor))
             created = True
 
         result = apply_holdings(
