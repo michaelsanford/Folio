@@ -45,7 +45,7 @@ export const raised = "bg-surface elevation-2";
 
 /** Modal backdrop: a bottom sheet on phones, a centred dialog from `md` up. */
 export const modalOverlay =
-  "fixed inset-0 z-50 flex items-end md:items-center justify-center md:p-4 bg-black/60 animate-in fade-in";
+  "fixed inset-0 z-50 flex items-end md:items-center justify-center md:p-4 bg-scrim animate-in fade-in";
 
 /** Modal panel; add a `md:max-w-*` width. Scrolls inside on short screens. */
 export const modalPanel =
@@ -67,16 +67,16 @@ export const secondaryButton =
 
 /** Material filled field: a tinted well with an underline that turns accent on focus. */
 export const inputClass =
-  "w-full h-11 md:h-10 px-3 rounded-t-lg rounded-b-none border-0 border-b-2 border-default bg-surface-subtle text-base md:text-sm text-main placeholder:text-sub focus:outline-none focus:border-[var(--accent-primary)]";
+  "w-full h-11 md:h-10 px-3 rounded-t-lg rounded-b-none border-0 border-b-2 border-control bg-surface-subtle text-base md:text-sm text-main placeholder:text-sub focus:outline-none focus:border-[var(--accent-primary)]";
 
 export const selectClass = inputClass;
 
 /** A smaller select for table cells; still 44px and 16px on phones. */
 export const compactSelectClass =
-  "h-11 md:h-9 px-2 rounded-t-lg rounded-b-none border-0 border-b-2 border-default bg-surface-subtle text-base md:text-sm text-main focus:outline-none focus:border-[var(--accent-primary)]";
+  "h-11 md:h-9 px-2 rounded-t-lg rounded-b-none border-0 border-b-2 border-control bg-surface-subtle text-base md:text-sm text-main focus:outline-none focus:border-[var(--accent-primary)]";
 
-export const checkboxClass =
-  "size-5 md:size-4 rounded border-default bg-input text-accent-main focus:ring-accent-main";
+/** Native checkbox in the accent colour; keyboard focus uses the global focus ring. */
+export const checkboxClass = "size-5 md:size-4 rounded-sm accent-[var(--accent-primary)] cursor-pointer";
 
 /** Material tabs: a row on a hairline, the active one underlined in the accent colour. */
 export const segmentTrack = "flex flex-wrap items-end gap-x-1 border-b border-subtle";
