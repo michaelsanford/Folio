@@ -2,6 +2,8 @@ import React from "react";
 import { LazyChart } from "../common/LazyChart";
 import { AccountIcon } from "../common/AccountIcon";
 import { Money } from "../common/Money";
+import { Figures } from "../common/Figures";
+import { Stat, Stats } from "../common/Stat";
 import { AccountFilterBar } from "./AccountFilterBar";
 import { CreditUsage } from "../accounts/CreditUsage";
 import { isAssetAccount } from "../../constants/canadianAccountTypes";
@@ -10,7 +12,6 @@ import { useIsPhone } from "../../hooks/useMediaQuery";
 import { formatMoney, formatMoneyCompact, getDateLocale } from "../../utils/format";
 import type { Account, DashboardAnalyticsResponse } from "../../types";
 import {
-  labelText,
   loneText,
   scrollList,
   pageStack,
@@ -40,19 +41,6 @@ function measureText(text: string, size: number, family: string): number {
   ctx.font = `${size}px ${family}`;
   return ctx.measureText(text).width;
 }
-
-/** One figure of the month, set straight on the page: label, figure, note. */
-const Figure: React.FC<{ label: string; children: React.ReactNode; meta: React.ReactNode }> = ({
-  label,
-  children,
-  meta,
-}) => (
-  <div className="min-w-0">
-    <div className={labelText}>{label}</div>
-    <div className="mt-2 font-display text-2xl md:text-3xl font-medium leading-none">{children}</div>
-    <div className="mt-2 text-sm text-sub">{meta}</div>
-  </div>
-);
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
   analytics,
@@ -255,26 +243,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             )}
           </p>
         </div>
-        <div className="sm:text-right">
+        <div className="min-w-0 text-main">
           <div className="text-sm text-sub">Net worth</div>
-          <Money
-            value={analytics.current_net_worth}
-            className={`block mt-1 text-4xl leading-none font-medium ${
-              analytics.current_net_worth < 0 ? "text-negative" : "text-main"
-            }`}
+          <Money value={analytics.current_net_worth} size="hero" className="block mt-1" />
+          {monthChange !== null && (
+            <div className="mt-2 text-sm text-sub">
+              <Money value={monthChange} signed cents={false} /> vs last month
+            </div>
+          )}
+          <Figures
+            className="mt-2"
+            cents={false}
+            items={[
+              { label: "Assets", value: analytics.total_assets },
+              { label: "Debt", value: analytics.total_liabilities, tone: "plain" },
+            ]}
           />
-          <div className="mt-2 text-sm tabular-nums text-sub">
-            {monthChange !== null && (
-              <span className={monthChange >= 0 ? "text-positive" : "text-negative"}>
-                {formatMoney(monthChange, { signed: true, cents: false })}
-              </span>
-            )}
-            {monthChange !== null && <span> vs last month · </span>}
-            <span>
-              Assets {formatMoney(analytics.total_assets, { cents: false })} · Debt{" "}
-              {formatMoney(analytics.total_liabilities, { cents: false })}
-            </span>
-          </div>
         </div>
       </header>
 
@@ -304,24 +288,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       {/* This month */}
       <section className={section} aria-labelledby="this-month">
         <h2 id="this-month" className={`${sectionTitle} ${sectionHeader}`}>This month</h2>
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-6 gap-y-8">
-        <Figure label="Income" meta="Everything that came in">
-          <Money value={monthly_cash_flow.total_income} className="text-main" />
-        </Figure>
-        <Figure label="Expenses" meta="Fixed and variable">
-          <Money value={monthly_cash_flow.total_expenses} className="text-main" />
-        </Figure>
-        <Figure
-          label="Net savings"
-          meta={<span className="tabular-nums">{monthly_cash_flow.savings_rate}% of income</span>}
-        >
-          <Money
+        <Stats className="text-main">
+          <Stat label="Income" value={monthly_cash_flow.total_income} caption="Everything that came in" />
+          <Stat label="Expenses" value={monthly_cash_flow.total_expenses} caption="Fixed and variable" />
+          <Stat
+            label="Net savings"
             value={monthly_cash_flow.net_savings}
             signed
-            className={monthly_cash_flow.net_savings >= 0 ? "text-positive" : "text-negative"}
+            caption={<span className="tabular-nums">{monthly_cash_flow.savings_rate}% of income</span>}
           />
-        </Figure>
-        </div>
+        </Stats>
       </section>
 
       {/* Cash flow + categories */}
@@ -351,7 +327,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <h2 className={sectionTitle}>Top categories</h2>
             <p className={sectionSub}>Spending this month</p>
           </div>
-          <div className={`flex-1 flex flex-col gap-5 md:overflow-y-auto md:max-h-72 ${scrollList}`}>
+          <div className={`money-stack flex-1 flex flex-col gap-5 md:overflow-y-auto md:max-h-72 ${scrollList}`}>
             {category_spending.length > 0 ? (
               category_spending.map((cat) => (
                 <div key={cat.category_id}>
@@ -402,14 +378,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             View all
           </button>
         </div>
-        <ul className={`border-y border-subtle divide-y divide-[var(--border-subtle)] md:max-h-96 md:overflow-y-auto ${scrollList}`}>
+        <ul className={`money-stack border-y border-subtle divide-y divide-[var(--border-subtle)] md:max-h-96 md:overflow-y-auto ${scrollList}`}>
           {accounts.map((acc) => {
             const isLiability = !isAssetAccount(acc.type);
             const isHidden = hidden.has(acc.id);
+            // A liability below zero is money the lender owes back, not debt.
+            const inCredit = isLiability && acc.current_balance < 0;
             return (
               <li
                 key={acc.id}
-                className={`flex items-center justify-between gap-4 min-h-16 py-3 transition-opacity ${
+                className={`flex items-center justify-between gap-4 min-h-16 py-3 text-main transition-opacity ${
                   isHidden ? "opacity-50" : ""
                 }`}
                 title={isHidden ? "Not counted on the dashboard" : undefined}
@@ -418,10 +396,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   <AccountIcon type={acc.type} icon={acc.icon} color={acc.color} size="md" />
                   <div className="min-w-0">
                     <div className={`text-base text-main ${wrapOnPhone}`}>{acc.name}</div>
-                    {(acc.institution || acc.account_number_mask) && (
+                    {(isLiability || acc.institution || acc.account_number_mask) && (
                       <div className={`text-sm text-sub ${wrapOnPhone}`}>
-                        {acc.institution}
-                        {acc.account_number_mask ? ` ··${acc.account_number_mask}` : ""}
+                        {[
+                          isLiability ? (inCredit ? "In credit" : "Debt") : "",
+                          [acc.institution, acc.account_number_mask ? `··${acc.account_number_mask}` : ""]
+                            .filter(Boolean)
+                            .join(" "),
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
                       </div>
                     )}
                     {(acc.interest_rate || acc.credit_limit) ? (
@@ -436,8 +420,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   </div>
                 </div>
                 <Money
-                  value={isLiability ? -acc.current_balance : acc.current_balance}
-                  className={`text-base shrink-0 ${isLiability ? "text-sub" : "text-main"}`}
+                  value={isLiability ? Math.abs(acc.current_balance) : acc.current_balance}
+                  tone={isLiability ? "plain" : "auto"}
+                  className="text-base text-right shrink-0"
                 />
               </li>
             );

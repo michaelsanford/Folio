@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { LazyChart } from "../common/LazyChart";
+import { Money } from "../common/Money";
 import { NumberField } from "../common/NumberField";
+import { Stat, Stats } from "../common/Stat";
 import { useChartTheme } from "../../hooks/useChartTheme";
 import { api } from "../../services/api";
 import { formatMoney, formatMoneyCompact, getDateLocale } from "../../utils/format";
@@ -236,24 +238,19 @@ export const ProjectionPanel: React.FC<ProjectionPanelProps> = ({ accountId, cur
 
       {option && <LazyChart option={option} className="h-72" />}
 
-      <dl className="grid grid-cols-1 sm:grid-cols-3 gap-x-6 gap-y-6">
-        <div>
-          <dt className={labelText}>Median in {years} years</dt>
-          <dd className="mt-1 text-xl md:text-2xl font-medium text-main tabular-nums">{formatMoney(end.p50, { currency, cents: false })}</dd>
-        </div>
-        <div>
-          <dt className={labelText}>80% of outcomes</dt>
-          <dd className="mt-1 text-xl md:text-2xl font-medium text-main tabular-nums">
+      <Stats>
+        <Stat label={`Median in ${years} years`}>
+          <Money value={end.p50} currency={currency} size="l" cents={false} />
+        </Stat>
+        <Stat label="80% of outcomes">
+          <span className="money-l tabular-nums text-main break-words">
             {formatMoneyCompact(end.p10, currency)} – {formatMoneyCompact(end.p90, currency)}
-          </dd>
-        </div>
-        <div>
-          <dt className={labelText}>You'd add</dt>
-          <dd className="mt-1 text-xl md:text-2xl font-medium text-main tabular-nums">
-            {formatMoney(projection.totalContributed, { currency, cents: false })}
-          </dd>
-        </div>
-      </dl>
+          </span>
+        </Stat>
+        <Stat label="You'd add">
+          <Money value={projection.totalContributed} currency={currency} size="l" cents={false} />
+        </Stat>
+      </Stats>
 
       <p className="text-sm text-sub">
         Past returns don't predict future results. The shaded bands hold the middle 50% and 80% of {PATHS.toLocaleString()}{" "}

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, ChevronDown, MoreHorizontal, Plus, RefreshCw, Trash2, UploadCloud } from "lucide-react";
 import { LazyChart } from "../common/LazyChart";
 import { Money } from "../common/Money";
+import { Stat, Stats } from "../common/Stat";
 import { ProjectionPanel } from "./ProjectionPanel";
 import { QuoteBadge, formatQuoteTime } from "./QuoteBadge";
 import { QuoteTicker } from "./QuoteTicker";
@@ -721,16 +722,16 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
             onClick={() => void refreshQuotes()}
             disabled={isFetchingQuotes}
             className={`${btnSecondary} disabled:opacity-50 disabled:cursor-not-allowed`}
-            title="Fetch delayed quotes (Yahoo Finance, with TMX Money for TSX/TSX-V) and the Bank of Canada USD/CAD rate. Listings outside their trading hours are skipped once their close is recorded."
+            title="Fetch delayed prices (Yahoo Finance, with TMX Money for TSX/TSX-V) and the Bank of Canada USD/CAD rate. Listings outside their trading hours are skipped once their close is recorded."
           >
             <RefreshCw
               className={`w-4 h-4 text-sub ${isFetchingQuotes ? "animate-spin" : ""}`}
               strokeWidth={1.5}
             />
-            Refresh quotes
+            Refresh prices
           </button>
           <button onClick={() => setIsPriceOpen(true)} className={btnSecondary}>
-            Update prices
+            Enter prices…
           </button>
           {onImportHoldings && (
             <button onClick={onImportHoldings} className={btnSecondary}>
@@ -763,55 +764,27 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
 
       {/* KPI row */}
       {performance && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-6 gap-y-8">
-          <div className="min-w-0">
-            <div className={labelText}>Market value</div>
-            <Money
-              value={performance.market_value}
-              currency={currency}
-              className="block mt-2 font-display text-2xl md:text-3xl font-medium leading-none text-main break-words"
-            />
-            <div className="mt-2 text-sm text-sub">
-              Cost <span className="tabular-nums">{formatMoney(performance.cost_basis, { currency })}</span>
-            </div>
-          </div>
-
-          <div className="min-w-0">
-            <div className={labelText}>Unrealized gain</div>
-            <Money
-              value={performance.unrealized_gain}
-              currency={currency}
-              signed
-              className={`block mt-2 text-2xl md:text-3xl font-medium leading-none break-words ${
-                performance.unrealized_gain >= 0 ? "text-positive" : "text-negative"
-              }`}
-            />
-            <div className="mt-2 text-sm text-sub">Against cost basis</div>
-          </div>
-
-          <div className="min-w-0">
-            <div className={labelText}>Money you added</div>
-            <Money
-              value={performance.net_invested}
-              currency={currency}
-              className="block mt-2 font-display text-2xl md:text-3xl font-medium leading-none text-main break-words"
-            />
-            <div className="mt-2 text-sm text-sub">Contributions less withdrawals</div>
-          </div>
-
-          <div className="min-w-0">
-            <div className={labelText}>Market growth</div>
-            <Money
-              value={performance.market_growth}
-              currency={currency}
-              signed
-              className={`block mt-2 text-2xl md:text-3xl font-medium leading-none break-words ${
-                performance.market_growth >= 0 ? "text-positive" : "text-negative"
-              }`}
-            />
-            <div className="mt-2 text-sm text-sub">Value beyond what you put in</div>
-          </div>
-        </div>
+        <Stats>
+          <Stat
+            label="Market value"
+            caption={
+              <>
+                Cost <Money value={performance.cost_basis} currency={currency} />
+              </>
+            }
+          >
+            <Money value={performance.market_value} currency={currency} size="l" />
+          </Stat>
+          <Stat label="Unrealized gain" caption="Against cost basis">
+            <Money value={performance.unrealized_gain} currency={currency} size="l" signed />
+          </Stat>
+          <Stat label="Money you added" caption="Contributions less withdrawals">
+            <Money value={performance.net_invested} currency={currency} size="l" />
+          </Stat>
+          <Stat label="Market growth" caption="Value beyond what you put in">
+            <Money value={performance.market_growth} currency={currency} size="l" signed />
+          </Stat>
+        </Stats>
       )}
 
       {/* Holdings table */}
@@ -821,7 +794,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
         </div>
 
         {/* Phone rows (< md): read-only; details and Remove are in a sheet */}
-        <div className="block md:hidden border-y border-subtle divide-y divide-subtle" data-testid="holdings-phone-list">
+        <div className="money-stack block md:hidden border-y border-subtle divide-y divide-subtle" data-testid="holdings-phone-list">
           {isLoading ? (
             <div className={`py-10 px-4 text-center ${loneText}`}>Loading positions…</div>
           ) : (performance?.holdings.length ?? 0) === 0 ? (
@@ -844,16 +817,13 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     <div className="text-right">
-                      <Money value={h.market_value} currency={currency} className="text-base text-main" />
-                      <div className="text-sm tabular-nums">
-                        <Money
-                          value={h.unrealized_gain}
-                          currency={currency}
-                          signed
-                          className={h.unrealized_gain >= 0 ? "text-positive" : "text-negative"}
-                        />{" "}
-                        <span className="text-sub">({percent(h.unrealized_gain_pct)})</span>
+                      <div>
+                        <Money value={h.market_value} currency={currency} className="text-base text-main" />
                       </div>
+                      <div className="text-sm">
+                        <Money value={h.unrealized_gain} currency={currency} signed />
+                      </div>
+                      <div className="text-sm tabular-nums text-sub">{percent(h.unrealized_gain_pct)}</div>
                     </div>
                     <button
                       type="button"
@@ -892,7 +862,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
 
         {/* Holdings table (tablet and desktop); cost basis and weight from lg */}
         <div className="hidden md:block border-b border-subtle">
-          <table className="w-full table-fixed text-sm lg:text-base">
+          <table className="money-stack w-full table-fixed text-sm lg:text-base">
             <thead>
               <tr className="text-sm text-sub border-y border-subtle">
                 <th className="text-left font-normal h-10 px-3 w-[20%]">Symbol</th>
@@ -961,7 +931,6 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
                         value={h.unrealized_gain}
                         currency={currency}
                         signed
-                        className={h.unrealized_gain >= 0 ? "text-positive" : "text-negative"}
                       />
                       <div className="text-sm tabular-nums text-sub">
                         {percent(h.unrealized_gain_pct)}
@@ -1298,7 +1267,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
             className={`${modalPanel} md:max-w-md flex flex-col gap-4`}
           >
             <div>
-              <h3 className={sectionTitle}>Update prices</h3>
+              <h3 className={sectionTitle}>Enter prices</h3>
               <p className={sectionSub}>
                 Manual quote overrides. Folio also fetches automated quotes for TSX/TSX-V (
                 <span className="font-mono text-sub">.TO</span>, <span className="font-mono text-sub">.V</span>), US
@@ -1367,7 +1336,6 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
                     value={sheetHolding.unrealized_gain}
                     currency={currency}
                     signed
-                    className={sheetHolding.unrealized_gain >= 0 ? "text-positive" : "text-negative"}
                   />{" "}
                   <span className="text-sub">({percent(sheetHolding.unrealized_gain_pct)})</span>
                 </>,

@@ -18,8 +18,8 @@ describe("creditUsage", () => {
 
 describe("CreditUsage", () => {
   it("shows what is left of the limit as a meter", () => {
-    render(<CreditUsage balance={3200} limit={15000} />);
-    expect(screen.getByText(/\$11,800 available/)).toBeDefined();
+    const { container } = render(<CreditUsage balance={3200} limit={15000} />);
+    expect(container.textContent).toMatch(/\$11,800 available/);
     expect(screen.getByText(/21% used/)).toBeDefined();
     const meter = screen.getByRole("meter", { name: "Credit used" });
     expect(meter.getAttribute("aria-valuenow")).toBe("3200");
@@ -27,19 +27,19 @@ describe("CreditUsage", () => {
   });
 
   it("says how far over the limit a card is", () => {
-    render(<CreditUsage balance={1120} limit={1000} />);
-    expect(screen.getByText(/\$120 over limit/)).toBeDefined();
+    const { container } = render(<CreditUsage balance={1120} limit={1000} />);
+    expect(container.textContent).toMatch(/\$120 over limit/);
     expect(screen.getByRole("meter").getAttribute("aria-valuenow")).toBe("1000");
   });
 
   it("shows a credit balance", () => {
-    render(<CreditUsage balance={-45} limit={1000} />);
-    expect(screen.getByText(/\$1,045 available/)).toBeDefined();
-    expect(screen.getByText(/\$45 credit/)).toBeDefined();
+    const { container } = render(<CreditUsage balance={-45} limit={1000} />);
+    expect(container.textContent).toMatch(/\$1,045 available/);
+    expect(container.textContent).toMatch(/\$45 credit/);
   });
 
   it("has a compact form for lists", () => {
-    render(<CreditUsage compact balance={200} limit={1000} />);
-    expect(screen.getByText("$800 left")).toBeDefined();
+    const { container } = render(<CreditUsage compact balance={200} limit={1000} />);
+    expect(container.textContent).toBe("$800 left");
   });
 });

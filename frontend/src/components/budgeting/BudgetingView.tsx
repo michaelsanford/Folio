@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { LazyChart } from "../common/LazyChart";
 import { Money } from "../common/Money";
+import { Stat, Stats } from "../common/Stat";
 import { NumberField } from "../common/NumberField";
 import { useChartTheme } from "../../hooks/useChartTheme";
 import { formatMoney, formatMoneyCompact, getDateLocale } from "../../utils/format";
@@ -30,7 +31,6 @@ import {
   chipTab,
   hairline,
   iconButton,
-  labelText,
   loneText,
   pageStack,
   section,
@@ -719,9 +719,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
             </div>
             <div className="flex flex-wrap items-center justify-between gap-x-3">
               <span className="text-sub">Daily allowance</span>
-              <span className="text-main">
-                <Money value={dailySafeSpend} /> <span className="text-sub">per day</span>
-              </span>
+              <Money value={dailySafeSpend} suffix="per-day" className="text-main" />
             </div>
           </div>
         </section>
@@ -753,40 +751,19 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
       </div>
 
       {/* Key figures, set straight on the page */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-x-6 gap-y-8">
-        <div className="min-w-0">
-          <div className={labelText}>Planned</div>
-          <div className="mt-2 font-display text-2xl md:text-3xl font-medium leading-none">
-            <Money value={totalPlannedExpenses} className="text-main" />
-          </div>
-          <div className="mt-2 text-sm text-sub">Sum of all category targets</div>
-        </div>
-
-        <div className="min-w-0">
-          <div className={labelText}>Spent so far</div>
-          <div className="mt-2 font-display text-2xl md:text-3xl font-medium leading-none">
-            <Money value={totalActualExpenses} className="text-main" />
-          </div>
-          <div className="mt-2 text-sm text-sub">
-            {totalPlannedExpenses > 0
-              ? `${overallPercentSpent}% of planned`
-              : "No target set"}
-          </div>
-        </div>
-
-        <div className="min-w-0">
-          <div className={labelText}>Remaining</div>
-          <div className="mt-2 font-display text-2xl md:text-3xl font-medium leading-none">
-            <Money
-              value={remainingBudget}
-              className={remainingBudget >= 0 ? "text-main" : "text-negative"}
-            />
-          </div>
-          <div className="mt-2 text-sm text-sub">
-            {remainingBudget >= 0 ? "Within budget" : "Over the planned total"}
-          </div>
-        </div>
-      </div>
+      <Stats className="text-main">
+        <Stat label="Planned" value={totalPlannedExpenses} caption="Sum of all category targets" />
+        <Stat
+          label="Spent so far"
+          value={totalActualExpenses}
+          caption={totalPlannedExpenses > 0 ? `${overallPercentSpent}% of planned` : "No target set"}
+        />
+        <Stat
+          label="Remaining"
+          value={remainingBudget}
+          caption={remainingBudget >= 0 ? "Within budget" : "Over the planned total"}
+        />
+      </Stats>
 
       {/* Main budget ledger section */}
       <section className={section}>
@@ -869,7 +846,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
           </div>
         ) : isPhone ? (
           /* Phone: one read-only envelope per row; tap for details and actions */
-          <ul className="border-y border-subtle divide-y divide-subtle" data-testid="budget-phone-list">
+          <ul className="money-stack border-y border-subtle divide-y divide-subtle" data-testid="budget-phone-list">
             {filteredAndSortedItems.map((item) => {
               const cat = item.category;
               if (!cat) return null;
@@ -896,7 +873,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                         {statusLabel(item)}
                       </span>
                     </div>
-                    <dl className="grid grid-cols-3 gap-2 text-sm w-full">
+                    <dl className="grid grid-cols-3 gap-2 text-sm w-full text-right">
                       <div>
                         <dt className="text-sub">Target</dt>
                         <dd className="text-main">
@@ -906,17 +883,14 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                       <div>
                         <dt className="text-sub">Spent</dt>
                         <dd className="text-main">
-                          <Money value={item.actual_amount} />{" "}
-                          <span className="text-sub tabular-nums">{item.usedLabel}</span>
+                          <Money value={item.actual_amount} />
+                          <div className="text-sub tabular-nums">{item.usedLabel}</div>
                         </dd>
                       </div>
-                      <div className="text-right">
+                      <div>
                         <dt className="text-sub">Remaining</dt>
-                        <dd>
-                          <Money
-                            value={item.remaining_amount}
-                            className={item.remaining_amount >= 0 ? "text-main" : "text-negative"}
-                          />
+                        <dd className="text-main">
+                          <Money value={item.remaining_amount} />
                         </dd>
                       </div>
                     </dl>
@@ -925,11 +899,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                       <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-sub">
                         {item.rollover_amount !== undefined && item.rollover_amount !== 0 && (
                           <span>
-                            <Money
-                              value={item.rollover_amount}
-                              signed
-                              className={item.rollover_amount > 0 ? "text-positive" : "text-negative"}
-                            />{" "}
+                            <Money value={item.rollover_amount} signed />{" "}
                             rolled over
                           </span>
                         )}
@@ -954,7 +924,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
         ) : viewMode === "table" ? (
           /* Tabular ledger for tablet and desktop */
           <div className="border-b border-subtle">
-            <table className="w-full table-fixed text-left text-sm border-collapse">
+            <table className="money-stack w-full table-fixed text-left text-sm border-collapse">
               <thead>
                 <tr className="border-y border-subtle text-sm text-sub">
                   {sortHeader("NAME", "Category", "ASC")}
@@ -1073,17 +1043,12 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                               <Money value={item.planned_amount} className="text-main" />
                             </div>
                             {item.rollover_amount !== undefined && item.rollover_amount !== 0 && (
-                              <div className="text-sm text-sub mt-0.5 truncate">
-                                <Money
-                                  value={item.rollover_amount}
-                                  signed
-                                  className={item.rollover_amount > 0 ? "text-positive" : "text-negative"}
-                                />{" "}
-                                rollover
+                              <div className="text-sm text-sub mt-0.5">
+                                <Money value={item.rollover_amount} signed /> rollover
                               </div>
                             )}
                             {item.available_amount !== undefined && item.available_amount !== item.planned_amount && (
-                              <div className="text-sm text-sub mt-0.5 truncate">
+                              <div className="text-sm text-sub mt-0.5">
                                 Available <Money value={item.available_amount} />
                               </div>
                             )}
@@ -1098,11 +1063,8 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                       </td>
 
                       {/* Remaining */}
-                      <td className="hidden sm:table-cell py-3 px-2 sm:px-3 text-right whitespace-nowrap">
-                        <Money
-                          value={item.remaining_amount}
-                          className={item.remaining_amount >= 0 ? "text-main" : "text-negative"}
-                        />
+                      <td className="hidden sm:table-cell py-3 px-2 sm:px-3 text-right text-main whitespace-nowrap">
+                        <Money value={item.remaining_amount} />
                       </td>
 
                       {/* Progress meter */}
@@ -1201,7 +1163,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                   </div>
 
                   {/* Figures */}
-                  <div className="space-y-2 text-sm">
+                  <div className="money-stack space-y-2 text-sm text-main">
                     <div className="flex items-center justify-between">
                       <span className="text-sub">Spent</span>
                       <Money value={item.actual_amount} className="text-main" />
@@ -1234,8 +1196,8 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                           }}
                           className="text-main hover:text-accent-subtle flex items-center gap-1 cursor-pointer transition-colors"
                         >
-                          <Money value={item.planned_amount} />
                           <Edit2 className="w-4 h-4 text-sub" strokeWidth={1.5} />
+                          <Money value={item.planned_amount} />
                         </button>
                       )}
                     </div>
@@ -1243,11 +1205,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                     {item.rollover_amount !== undefined && item.rollover_amount !== 0 && (
                       <div className="flex items-center justify-between">
                         <span className="text-sub">Rollover balance</span>
-                        <Money
-                          value={item.rollover_amount}
-                          signed
-                          className={item.rollover_amount > 0 ? "text-positive" : "text-negative"}
-                        />
+                        <Money value={item.rollover_amount} signed />
                       </div>
                     )}
                     {item.available_amount !== undefined && item.available_amount !== item.planned_amount && (
@@ -1258,10 +1216,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                     )}
                     <div className="flex items-center justify-between pt-2">
                       <span className="text-sub font-semibold">Remaining</span>
-                      <Money
-                        value={item.remaining_amount}
-                        className={item.remaining_amount >= 0 ? "text-main" : "text-negative"}
-                      />
+                      <Money value={item.remaining_amount} />
                     </div>
                   </div>
 
@@ -1362,25 +1317,18 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                 [
                   "Spent",
                   <>
-                    <Money value={sheetItem.actual_amount} />{" "}
-                    <span className="text-sub tabular-nums">{sheetItem.usedLabel}</span>
+                    <Money value={sheetItem.actual_amount} />
+                    <div className="text-sm text-sub tabular-nums">{sheetItem.usedLabel}</div>
                   </>,
                 ],
                 [
                   "Remaining",
-                  <Money
-                    value={sheetItem.remaining_amount}
-                    className={sheetItem.remaining_amount >= 0 ? "text-main" : "text-negative"}
-                  />,
+                  <Money value={sheetItem.remaining_amount} />,
                 ],
                 sheetItem.rollover_amount !== undefined &&
                   sheetItem.rollover_amount !== 0 && [
                     "Rolled over",
-                    <Money
-                      value={sheetItem.rollover_amount}
-                      signed
-                      className={sheetItem.rollover_amount > 0 ? "text-positive" : "text-negative"}
-                    />,
+                    <Money value={sheetItem.rollover_amount} signed />,
                   ],
                 sheetItem.available_amount !== undefined &&
                   sheetItem.available_amount !== sheetItem.planned_amount && [
@@ -1642,7 +1590,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                     <span className="tabular-nums">{drilldownTransactions.length}</span>{" "}
                     {drilldownTransactions.length === 1 ? "transaction" : "transactions"}
                   </div>
-                  <ul className="divide-y divide-subtle">
+                  <ul className="money-stack divide-y divide-subtle">
                     {drilldownTransactions.map((t) => (
                       <li key={t.id} className="min-h-14 py-2 flex items-center justify-between gap-4">
                         <div className="min-w-0">

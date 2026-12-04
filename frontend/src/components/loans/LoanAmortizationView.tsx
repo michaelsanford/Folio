@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { LazyChart } from "../common/LazyChart";
 import { Money } from "../common/Money";
+import { Stat, Stats } from "../common/Stat";
 import { isLoanAccount } from "../../constants/canadianAccountTypes";
 import { useChartTheme } from "../../hooks/useChartTheme";
 import { formatMoney, formatMoneyCompact } from "../../utils/format";
@@ -8,7 +9,6 @@ import type { Account, AmortizationScheduleResponse } from "../../types";
 import { api } from "../../services/api";
 import {
   chipTab,
-  labelText,
   loneText,
   pageStack,
   section,
@@ -193,78 +193,63 @@ export const LoanAmortizationView: React.FC<LoanAmortizationViewProps> = ({ acco
       ) : scheduleData ? (
         <>
           {/* Key loan figures, set straight on the page */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-6 gap-y-8">
-            <div className="min-w-0">
-              <div className={labelText}>Current balance</div>
-              <Money
-                value={scheduleData.current_balance ?? 0}
-                className="block mt-2 font-display text-2xl md:text-3xl font-medium leading-none text-main"
-              />
-              <div className="mt-2 text-sm text-sub">
-                {isRevolving ? (
+          <Stats>
+            <Stat
+              label="Balance owing"
+              caption={
+                isRevolving ? (
                   "Revolving, so it goes up and down as you draw and repay"
                 ) : (
                   <>
                     Original principal{" "}
                     <span className="tabular-nums">{formatMoney(scheduleData.original_principal ?? 0)}</span>
                   </>
-                )}
-              </div>
-            </div>
+                )
+              }
+            >
+              <Money value={scheduleData.current_balance ?? 0} size="l" tone="plain" className="text-main" />
+            </Stat>
 
-            <div className="min-w-0">
-              <div className={labelText}>Interest rate (APR)</div>
-              <div className="mt-2 font-display text-2xl md:text-3xl font-medium leading-none tabular-nums text-main">
-                {scheduleData.interest_rate ?? 0}%
-              </div>
-              <div className="mt-2 text-sm text-sub">
-                {isRevolving ? "Interest, next 12 months " : "Total interest "}
-                <span className="tabular-nums">
-                  {formatMoney(scheduleData.total_interest ?? 0, { cents: false })}
-                </span>
-              </div>
-            </div>
+            <Stat
+              label="Interest rate (APR)"
+              caption={
+                <>
+                  {isRevolving ? "Interest, next 12 months " : "Total interest "}
+                  <span className="tabular-nums">{formatMoney(scheduleData.total_interest ?? 0, { cents: false })}</span>
+                </>
+              }
+            >
+              <span className="money-l tabular-nums text-main">{scheduleData.interest_rate ?? 0}%</span>
+            </Stat>
 
-            <div className="min-w-0">
-              <div className={labelText}>{isRevolving ? "Minimum payment" : "Monthly payment"}</div>
-              <Money
-                value={scheduleData.monthly_payment ?? 0}
-                className="block mt-2 font-display text-2xl md:text-3xl font-medium leading-none text-main"
-              />
-              <div className="mt-2 text-sm text-sub">
-                {isRevolving
+            <Stat
+              label={isRevolving ? "Minimum payment" : "Monthly payment"}
+              caption={
+                isRevolving
                   ? minimumPct
                     ? `${minimumPct}% of the balance, at least the interest`
                     : "Interest only"
                   : (scheduleData.escrow_payment ?? 0) > 0
                     ? `Includes ${formatMoney(scheduleData.escrow_payment, { cents: false })} escrow and taxes`
-                    : "Principal and interest"}
-              </div>
-            </div>
+                    : "Principal and interest"
+              }
+            >
+              <Money value={scheduleData.monthly_payment ?? 0} size="l" className="text-main" />
+            </Stat>
 
             {isRevolving ? (
-              <div className="min-w-0">
-                <div className={labelText}>Balance in 12 months</div>
-                <Money
-                  value={projectedBalance ?? 0}
-                  className="block mt-2 font-display text-2xl md:text-3xl font-medium leading-none text-main"
-                />
-                <div className="mt-2 text-sm text-sub">
-                  No fixed maturity. Assumes minimum payments and no new draws
-                </div>
-              </div>
+              <Stat label="Balance in 12 months" caption="No fixed maturity. Assumes minimum payments and no new draws">
+                <Money value={projectedBalance ?? 0} size="l" tone="plain" className="text-main" />
+              </Stat>
             ) : (
-              <div className="min-w-0">
-                <div className={labelText}>Projected payoff</div>
-                <div className="mt-2 font-display text-2xl md:text-3xl font-medium leading-none tabular-nums text-main break-words">
-                  {scheduleData.payoff_date || "—"}
-                </div>
-                <div className="mt-2 text-sm text-sub">
-                  {scheduleData.loan_term_months || scheduleData.schedule?.length || 0} total payments
-                </div>
-              </div>
+              <Stat
+                label="Projected payoff"
+                caption={`${scheduleData.loan_term_months || scheduleData.schedule?.length || 0} total payments`}
+              >
+                <span className="money-l tabular-nums text-main break-words">{scheduleData.payoff_date || "—"}</span>
+              </Stat>
             )}
-          </div>
+          </Stats>
 
           {/* Payment breakdown chart */}
           <section className={section}>
@@ -290,7 +275,7 @@ export const LoanAmortizationView: React.FC<LoanAmortizationViewProps> = ({ acco
             </div>
 
             {/* Phone schedule feed (< md); the page scrolls, not an inner box */}
-            <div className="block md:hidden border-y border-subtle divide-y divide-subtle text-base">
+            <div className="money-stack block md:hidden border-y border-subtle divide-y divide-subtle text-base">
               {scheduleData.schedule.map((row) => (
                 <div key={row.period} className="py-3 flex flex-col gap-2">
                   <div className="flex items-center justify-between gap-3">
@@ -300,17 +285,17 @@ export const LoanAmortizationView: React.FC<LoanAmortizationViewProps> = ({ acco
                     <Money value={row.total_payment} className="text-main" />
                   </div>
                   <div className="grid grid-cols-3 gap-2 text-sm">
-                    <div className="min-w-0">
+                    <div className="min-w-0 text-right">
                       <span className="block text-sm text-sub">Principal</span>
                       <Money value={row.principal} className="text-sub" />
                     </div>
-                    <div className="min-w-0">
+                    <div className="min-w-0 text-right">
                       <span className="block text-sm text-sub">Interest</span>
                       <Money value={row.interest} className="text-sub" />
                     </div>
-                    <div className="min-w-0">
+                    <div className="min-w-0 text-right">
                       <span className="block text-sm text-sub">Balance</span>
-                      <Money value={row.remaining_balance} className="text-main" />
+                      <Money value={row.remaining_balance} tone="plain" className="text-main" />
                     </div>
                   </div>
                   {row.escrow > 0 && (
@@ -325,7 +310,7 @@ export const LoanAmortizationView: React.FC<LoanAmortizationViewProps> = ({ acco
             {/* Tablet and desktop schedule table (>= md). Period and escrow fold
                 into the date and total cells below lg, so the table always fits. */}
             <div className="hidden md:block max-h-96 overflow-y-auto border-b border-subtle">
-              <table className="w-full table-fixed text-sm">
+              <table className="money-stack w-full table-fixed text-sm">
                 <thead className="bg-[var(--bg-canvas)] sticky top-0 border-b border-subtle">
                   <tr className="text-sm text-sub">
                     <th className="hidden lg:table-cell h-10 px-2.5 xl:px-4 w-16 text-left font-normal">Period</th>
@@ -363,7 +348,7 @@ export const LoanAmortizationView: React.FC<LoanAmortizationViewProps> = ({ acco
                         <Money value={row.escrow} />
                       </td>
                       <td className="px-2.5 xl:px-4 text-right whitespace-nowrap">
-                        <Money value={row.remaining_balance} className="text-main" />
+                        <Money value={row.remaining_balance} tone="plain" className="text-main" />
                       </td>
                     </tr>
                   ))}

@@ -15,9 +15,9 @@ import { AccountIconPickerModal } from "./AccountIconPickerModal";
 import { CanadianRulesModal } from "./CanadianRulesModal";
 import { InstitutionAutocomplete } from "./InstitutionAutocomplete";
 import { Money } from "../common/Money";
+import { Stat, Stats } from "../common/Stat";
 import { NumberField } from "../common/NumberField";
 import { CreditUsage } from "./CreditUsage";
-import { formatMoney } from "../../utils/format";
 import { useCanEdit, useSession } from "../../hooks/useSession";
 import { useIsPhone } from "../../hooks/useMediaQuery";
 import { ActionSheet, type SheetAction } from "../common/ActionSheet";
@@ -26,7 +26,6 @@ import {
   iconButton,
   infoChip,
   inputClass,
-  labelText,
   loneText,
   modalOverlay,
   modalPanel,
@@ -38,8 +37,8 @@ import {
 
 const fieldLabel = "block text-sm text-sub mb-2";
 
-/** An account's balance: the biggest thing on its card. */
-const balanceFigure = "font-display text-3xl md:text-4xl font-medium leading-none tabular-nums text-main";
+/** An account's balance: the biggest thing on its card. Colour comes from the card. */
+const balanceFigure = "font-display text-3xl md:text-4xl font-medium leading-none";
 
 /** Number fields are `null` while blank, so a cleared field stays cleared. */
 interface AccountForm {
@@ -447,25 +446,11 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
       </header>
 
       {/* Totals, set straight on the page */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-6 gap-y-8">
-        <div className="min-w-0">
-          <div className={labelText}>Assets</div>
-          <Money value={totalAssets} className="block mt-2 font-display text-2xl md:text-3xl font-medium leading-none text-main" />
-        </div>
-        <div className="min-w-0">
-          <div className={labelText}>Liabilities and debt</div>
-          <Money value={totalLiabilities} className="block mt-2 font-display text-2xl md:text-3xl font-medium leading-none text-main" />
-        </div>
-        <div className="min-w-0">
-          <div className={labelText}>Net position</div>
-          <Money
-            value={totalAssets - totalLiabilities}
-            className={`block mt-2 font-display text-2xl md:text-3xl font-medium leading-none ${
-              totalAssets - totalLiabilities >= 0 ? "text-main" : "text-negative"
-            }`}
-          />
-        </div>
-      </div>
+      <Stats className="text-main">
+        <Stat label="Assets" value={totalAssets} />
+        <Stat label="Debt" value={totalLiabilities} tone="plain" />
+        <Stat label="Net position" value={totalAssets - totalLiabilities} />
+      </Stats>
 
       <section className={section}>
       {/* Filter Category Tabs */}
@@ -488,7 +473,7 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
 
       {/* Accounts, as a ruled grid of open items */}
       {displayedAccounts.length > 0 ? (
-        <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-10">
+        <div className="money-stack mt-2 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-10">
           {displayedAccounts.map((acc) => {
             const meta = getAccountTypeMeta(acc.type);
             const isAsset = isAssetAccount(acc.type);
@@ -507,12 +492,15 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
                       </p>
                     </div>
                   </div>
-                  <div className="mt-6 flex flex-col items-end">
+                  <div className="mt-6 flex flex-col items-end text-right text-main">
+                    {!isAsset && (
+                      <span className="mb-1 text-sm text-sub">{acc.current_balance < 0 ? "In credit" : "Debt"}</span>
+                    )}
                     <Money
                       value={isAsset ? acc.current_balance : Math.abs(acc.current_balance)}
+                      tone={isAsset ? "auto" : "plain"}
                       className={balanceFigure}
                     />
-                    {!isAsset && <span className="mt-1 text-sm text-sub">owed</span>}
                   </div>
                 </div>
               );
@@ -600,14 +588,15 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
 
                 {/* Balance & Financial Details */}
                 <div className="mt-6 space-y-2">
-                  <div className="flex flex-col items-end">
+                  <div className="flex flex-col items-end text-right text-main">
+                    {!isAsset && (
+                      <span className="mb-1 text-sm text-sub">{acc.current_balance < 0 ? "In credit" : "Debt"}</span>
+                    )}
                     <Money
                       value={isAsset ? acc.current_balance : Math.abs(acc.current_balance)}
-                      className={`${balanceFigure} ${isAsset && acc.current_balance < 0 ? "text-negative" : "text-main"}`}
+                      tone={isAsset ? "auto" : "plain"}
+                      className={balanceFigure}
                     />
-                    {!isAsset && (
-                      <span className="mt-1 text-sm text-sub">{acc.current_balance < 0 ? "in credit" : "owed"}</span>
-                    )}
                   </div>
 
                   {acc.type === "CREDIT_CARD" && !acc.credit_limit && (
@@ -899,8 +888,7 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
                       {estimatedMinimum > 0 && (
                         <>
                           {" "}At today&apos;s balance the minimum is about{" "}
-                          <span className="tabular-nums text-main">{formatMoney(estimatedMinimum)}</span>{" "}
-                          a month.
+                          <Money value={estimatedMinimum} suffix="per-month" className="text-main" />.
                         </>
                       )}
                     </p>

@@ -152,15 +152,66 @@ export interface MoneyFormatOptions {
   currency?: string;
 }
 
-/** Formats a major-unit amount, e.g. 48210.4 → "$48,210.40", "48 210,40 $" or "($48,210.40)". */
-export const formatMoney = (value: number, opts: MoneyFormatOptions = {}, prefs: NumberFormatPrefs = current): string => {
+/**
+ * A money amount split into the pieces a figure is drawn from, so the cents
+ * can be styled and decimals lined up: `lead` + `whole` + `fraction` + `trail`
+ * is the formatted string.
+ *
+ *   en-CA       −$48,210.40  → lead "−$", whole "48,210", fraction ".40", trail ""
+ *   fr-CA       48 210,40 $  → lead "",   whole "48 210", fraction ",40", trail " $"
+ *   accounting  ($48,210.40) → lead "($", whole "48,210", fraction ".40", trail ")"
+ */
+export interface MoneyParts {
+  lead: string;
+  whole: string;
+  /** Decimal separator and cents, or "" when cents are hidden. */
+  fraction: string;
+  trail: string;
+  /** Shown as a negative (after rounding: −0.004 is not negative). */
+  negative: boolean;
+  /** Shown as a positive (after rounding). */
+  positive: boolean;
+  /** Negatives are wrapped in brackets, so other figures in a stack need a hidden ")" to line up. */
+  bracketed: boolean;
+}
+
+export const moneyParts = (value: number, opts: MoneyFormatOptions = {}, prefs: NumberFormatPrefs = current): MoneyParts => {
   const { cents = true, signed = false, currency = "CAD" } = opts;
   const v = safe(value);
   const digits = cents ? 2 : 0;
-  const body = withSymbol(formatDigits(Math.abs(v), digits, digits, prefs), currencySymbol(currency), prefs);
   // Rounding to zero should never show a sign.
   const rounded = Number(Math.abs(v).toFixed(digits));
-  return withSign(body, v < 0 && rounded !== 0, signed, v > 0 && rounded !== 0, prefs);
+  const negative = v < 0 && rounded !== 0;
+  const positive = v > 0 && rounded !== 0;
+  const bracketed = prefs.negativeStyle === "parentheses";
+
+  const digitsText = formatDigits(Math.abs(v), digits, digits, prefs);
+  const sep = cents ? digitsText.lastIndexOf(prefs.decimalSeparator) : -1;
+  const whole = sep === -1 ? digitsText : digitsText.slice(0, sep);
+  const fraction = sep === -1 ? "" : digitsText.slice(sep);
+
+  const symbol = currencySymbol(currency);
+  const gap = prefs.symbolSpace ? " " : "";
+  let lead = prefs.symbolPosition === "before" ? `${symbol}${gap}` : "";
+  let trail = prefs.symbolPosition === "after" ? `${gap}${symbol}` : "";
+
+  if (negative) {
+    if (bracketed) {
+      lead = `(${lead}`;
+      trail = `${trail})`;
+    } else {
+      lead = `${MINUS}${lead}`;
+    }
+  } else if (signed && positive && !bracketed) {
+    lead = `+${lead}`;
+  }
+  return { lead, whole, fraction, trail, negative, positive, bracketed };
+};
+
+/** Formats a major-unit amount, e.g. 48210.4 → "$48,210.40", "48 210,40 $" or "($48,210.40)". */
+export const formatMoney = (value: number, opts: MoneyFormatOptions = {}, prefs: NumberFormatPrefs = current): string => {
+  const p = moneyParts(value, opts, prefs);
+  return `${p.lead}${p.whole}${p.fraction}${p.trail}`;
 };
 
 /** Compact axis label, e.g. 48210 → "$48k". */
