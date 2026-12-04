@@ -57,7 +57,8 @@ def test_update_style_and_delete(client):
     resp = client.put(f"/api/categories/{cat_id}", json={"name": "Health and fitness", "color": "teal", "icon": "dumbbell"})
     assert resp.status_code == 200
     assert (resp.json()["name"], resp.json()["color"], resp.json()["icon"]) == ("Health and fitness", "teal", "dumbbell")
-    assert client.delete(f"/api/categories/{cat_id}").status_code == 204
+    deleted = client.delete(f"/api/categories/{cat_id}")
+    assert deleted.status_code == 204
 
 
 def test_a_legacy_hex_colour_reads_as_the_default(client, db_session):

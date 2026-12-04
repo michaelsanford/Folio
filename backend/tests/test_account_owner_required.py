@@ -59,7 +59,8 @@ def test_a_member_who_is_an_accounts_only_owner_cannot_be_removed(client, db_ses
     assert res.json()["detail"]["message"] == "Alex is the only owner of 1 account. Give them another owner first."
 
     # Blair only co-owns: removing them leaves Alex owning the joint account.
-    assert client.delete(f"/api/household/members/{blair.id}").status_code == 204
+    removed = client.delete(f"/api/household/members/{blair.id}")
+    assert removed.status_code == 204
     assert client.get(f"/api/accounts/{joint_id}").json()["owner_member_ids"] == [alex.id]
 
 
