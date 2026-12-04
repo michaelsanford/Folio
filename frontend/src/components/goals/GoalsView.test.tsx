@@ -51,6 +51,16 @@ describe("GoalsView", () => {
       expect(api.goals.getGoals).toHaveBeenCalled();
     });
   });
+
+  it("holds one loading state until goals and contribution room have both answered", async () => {
+    render(<GoalsView accounts={[]} categories={[]} householdMembers={[]} onDataModified={vi.fn()} />);
+    expect(screen.getByRole("status").textContent).toContain("Loading goals");
+    expect(screen.queryByText("No goals yet")).toBeNull();
+    expect(screen.queryByText(/TFSA contribution room/)).toBeNull();
+
+    expect(await screen.findByText("No goals yet")).toBeDefined();
+    expect(screen.getByText(/TFSA contribution room/)).toBeDefined();
+  });
 });
 
 const longNotes = "Save for the down payment on a house in the city, including closing costs and land transfer tax";

@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor, within } from "@testing-library/rea
 import React from "react";
 import { RulesManagerView } from "./RulesManagerView";
 import { api } from "../../services/api";
+import { mockViewport } from "../../test/viewport";
 import type { Category, Account, CategorizationRule, ClassificationStatus, ClassificationResult } from "../../types";
 
 const mockCategories: Category[] = [
@@ -209,9 +210,11 @@ describe("RulesManagerView & Auto-Classification Engine", () => {
     const del = vi.spyOn(api, "deleteRule").mockResolvedValue(undefined as never);
     const confirm = vi.fn(() => true);
     vi.stubGlobal("confirm", confirm);
+    mockViewport("phone");
     render(<RulesManagerView categories={mockCategories} accounts={mockAccounts} />);
 
     const row = await screen.findByRole("button", { name: "Rule TIM HORTONS, details and actions" });
+    expect(screen.queryByRole("table")).toBeNull();
     expect(row.querySelector("button")).toBeNull();
 
     fireEvent.click(row);
@@ -220,6 +223,18 @@ describe("RulesManagerView & Auto-Classification Engine", () => {
     fireEvent.click(within(sheet).getByRole("button", { name: "Delete rule" }));
     expect(confirm).toHaveBeenCalled();
     await waitFor(() => expect(del).toHaveBeenCalledWith("rule-1"));
+    vi.unstubAllGlobals();
+  });
+
+  it("mounts only the table on a desktop, and says loading before the rules arrive", async () => {
+    mockViewport("desktop");
+    render(<RulesManagerView categories={mockCategories} accounts={mockAccounts} />);
+    expect(screen.queryByText("No rules yet")).toBeNull();
+    expect(screen.getByRole("status").textContent).toContain("Loading rules");
+
+    const table = await screen.findByRole("table");
+    await within(table).findByText("TIM HORTONS");
+    expect(screen.queryByRole("button", { name: /details and actions/ })).toBeNull();
     vi.unstubAllGlobals();
   });
 

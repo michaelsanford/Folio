@@ -386,6 +386,45 @@ describe("LedgerWorkspace loading and layout", () => {
     expect(container.querySelector("table")).toBeNull();
   });
 
+  it("says loading, never 'No transactions', before the first rows arrive", async () => {
+    mockViewport("desktop");
+    let resolve: (value: { items: Transaction[]; total: number; page: number; page_size: number }) => void = () => {};
+    const list = vi.spyOn(api, "getTransactions").mockImplementation(() => new Promise((r) => (resolve = r)));
+
+    renderLedger();
+    expect(screen.queryByText(/No transactions/)).toBeNull();
+    expect(screen.getAllByText("Loading…").length).toBeGreaterThan(0);
+    await waitFor(() => expect(list).toHaveBeenCalled());
+    expect(screen.queryByText(/No transactions/)).toBeNull();
+
+    resolve({ items: mockTransactions, total: mockTransactions.length, page: 1, page_size: 50 });
+    await waitFor(() => expect(screen.getByText("Loblaws")).toBeDefined());
+  });
+
+  it("keeps the current rows on screen, marked busy, while a filter reloads", async () => {
+    mockViewport("desktop");
+    let call = 0;
+    let resolveSecond: (value: { items: Transaction[]; total: number; page: number; page_size: number }) => void = () => {};
+    vi.spyOn(api, "getTransactions").mockImplementation(() => {
+      call += 1;
+      if (call === 1) return Promise.resolve({ items: mockTransactions, total: mockTransactions.length, page: 1, page_size: 50 });
+      return new Promise((r) => (resolveSecond = r));
+    });
+
+    const { container } = renderLedger();
+    await waitFor(() => expect(screen.getByText("Loblaws")).toBeDefined());
+
+    fireEvent.change(screen.getByLabelText("Search payees, notes and amounts"), { target: { value: "hydro" } });
+    await waitFor(() => expect(call).toBe(2));
+    expect(screen.getByText("Loblaws")).toBeDefined();
+    expect(container.querySelector('section[aria-busy="true"]')).not.toBeNull();
+
+    resolveSecond({ items: [mockTransactions[1]], total: 1, page: 1, page_size: 50 });
+    await waitFor(() => expect(screen.queryByText("Loblaws")).toBeNull());
+    expect(screen.getByText("Hydro One")).toBeDefined();
+    expect(container.querySelector('section[aria-busy="true"]')).toBeNull();
+  });
+
   it("aborts a stale search so its late response cannot overwrite a newer one", async () => {
     mockViewport("desktop");
     const signals: AbortSignal[] = [];
