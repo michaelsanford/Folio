@@ -316,8 +316,8 @@ Folio is an installable Progressive Web App with its own icon (a wallet with car
 
 ### Prerequisites
 
-- **uv** (`winget install astral-sh.uv` — manages Python 3.14 and the backend virtual environment automatically)
-- **Python 3.14** (used in CI, container image, and local development)
+- **uv** (`winget install astral-sh.uv` — manages Python 3.15 and the backend virtual environment automatically)
+- **Python 3.15** (used in CI, container image, and local development)
 - **Node.js 26 LTS** and **npm** (used in CI and the container image)
 - **Docker** (Docker Desktop on Windows): the local database is PostgreSQL 16 in a container
 
@@ -402,7 +402,7 @@ Folio includes automated GitHub Actions workflows. Every third-party action is p
   - Container: builds the Docker image for `linux/arm64` (the Lambda architecture) without pushing it.
 - **CodeQL Security Analysis ([`.github/workflows/codeql.yml`](.github/workflows/codeql.yml))**: Static application security testing (SAST) for Python and TypeScript, on pushes and pull requests to `main` and weekly.
 - **Gitleaks Secret Scanner ([`.github/workflows/secret-scan.yml`](.github/workflows/secret-scan.yml))**: Scans commits for exposed secrets, tokens, or private keys. Reviewed false positives are listed by fingerprint in [`.gitleaksignore`](.gitleaksignore).
-- **Dependabot ([`.github/dependabot.yml`](.github/dependabot.yml))**: Grouped weekly updates for `uv` and `npm`, weekly updates for Dockerfile base images (`docker`), and monthly updates for GitHub Actions. Python minor upgrades of the base image and python-dateutil major upgrades (which botocore rejects) are ignored and taken deliberately.
+- **Dependabot ([`.github/dependabot.yml`](.github/dependabot.yml))**: Grouped weekly updates for `uv` and `npm`, weekly updates for Dockerfile base images (`docker`), and grouped monthly updates for GitHub Actions. Python minor upgrades of the base image and python-dateutil major upgrades (which botocore rejects) are ignored and taken deliberately.
 - **Branch rules**: `main` requires a pull request and five passing checks: Backend Tests, Frontend Tests & Typecheck, Infrastructure Lint, Docker Image Build and Gitleaks. Repository admins can bypass.
 
 ---

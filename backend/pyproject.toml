@@ -2,24 +2,24 @@
 name = "folio-backend"
 version = "0.1.0"
 description = "Folio personal finance tracking, statement ingestion, and household budgeting backend"
-requires-python = ">=3.14,<3.15"
+requires-python = ">=3.15,<3.16"
 dependencies = [
-    "fastapi>=0.165.0",
-    "uvicorn[standard]>=0.54.0",
+    "fastapi>=0.165.1",
+    "uvicorn[standard]>=0.55.0",
     "sqlalchemy>=2.1.9",
     "alembic>=1.20.1",
     "pydantic>=2.14.4",
-    "pydantic-settings>=2.16.3",
+    "pydantic-settings>=2.16.4",
     "python-multipart>=0.0.34",
     "pdfplumber>=0.11.11",
-    "pypdf>=7.1.1",
+    "pypdf>=7.2.0",
     "python-dateutil>=2.9.0.post0",
     "ofxtools>=1.1.2",
-    "httpx>=0.28.1",
+    "httpx>=0.29.0",
     "pyjwt[crypto]>=2.15.1",
-    "bcrypt>=5.0.0",
+    "bcrypt>=5.1.0",
     # S3 database snapshots.
-    "boto3>=1.44.9",
+    "boto3>=1.44.18",
     "segno>=1.6.6",
     "tzdata>=2026.6",
     "psycopg[binary]>=3.3.9",
@@ -51,7 +51,7 @@ asyncio_mode = "auto"
 
 [tool.ruff]
 line-length = 100
-target-version = "py314"
+target-version = "py315"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "S"]
