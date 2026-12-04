@@ -91,6 +91,28 @@ def test_account_owners_are_carried_over_from_the_single_owner_column(scratch_db
         assert conn.execute(text("SELECT owner_member_id FROM accounts WHERE id = 'a1'")).scalar() == "m1"
 
 
+def test_accounts_without_an_owner_go_to_every_member(scratch_db):
+    url, engine = scratch_db
+    cfg = migrations.alembic_config(url)
+    command.upgrade(cfg, "0003")
+    with engine.begin() as conn:
+        conn.execute(text(
+            "INSERT INTO household_members (id, name, color, avatar_icon, created_at, updated_at) VALUES "
+            "('m1', 'Sam', '#000', 'user', now(), now()), ('m2', 'Ari', '#000', 'user', now(), now())"
+        ))
+        conn.execute(text(
+            "INSERT INTO accounts (id, name, type, currency, current_balance_cents, compounding, is_active, "
+            "created_at, updated_at) VALUES "
+            "('joint', 'Joint', 'CHECKING', 'CAD', 0, 'MONTHLY', true, now(), now()), "
+            "('mine', 'Mine', 'TFSA', 'CAD', 0, 'MONTHLY', true, now(), now())"
+        ))
+        conn.execute(text("INSERT INTO account_owners (account_id, member_id) VALUES ('mine', 'm1')"))
+    command.upgrade(cfg, "0004")
+    with engine.connect() as conn:
+        owners = conn.execute(text("SELECT account_id, member_id FROM account_owners ORDER BY 1, 2")).all()
+    assert owners == [("joint", "m1"), ("joint", "m2"), ("mine", "m1")]
+
+
 def test_categories_are_flattened_and_reset_to_the_default_style(scratch_db):
     url, engine = scratch_db
     cfg = migrations.alembic_config(url)

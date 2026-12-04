@@ -20,6 +20,15 @@ from app.services.loans.amortization import generate_amortization_schedule, sugg
 router = APIRouter(prefix="/accounts", tags=["Accounts"])
 
 
+def default_owners(db: Session, actor: Actor) -> list[HouseholdMember]:
+    """Who owns a new account nobody named owners for: you, or everyone if your sign-in isn't a member yet."""
+    if actor.member_id:
+        me = db.query(HouseholdMember).filter(HouseholdMember.id == actor.member_id).first()
+        if me is not None:
+            return [me]
+    return db.query(HouseholdMember).order_by(HouseholdMember.name.asc()).all()
+
+
 def _redacted(account: Account) -> AccountResponse:
     """Someone else's "totals only" account: enough for household totals, no more."""
     names = account.owner_names
@@ -92,6 +101,12 @@ def _check_ownership(
         members = db.query(HouseholdMember).filter(HouseholdMember.id.in_(wanted)).all() if wanted else []
         if len(members) != len(wanted):
             raise HTTPException(status_code=404, detail="Household member not found")
+        # Every account has an owner, once there is anyone to own it.
+        if not members and db.query(HouseholdMember.id).first() is not None:
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "owners_required", "message": "Choose at least one owner."},
+            )
     if actor.local:
         return members, visibility
 
@@ -136,7 +151,7 @@ def create_account(
         data["compounding"] = LoanCompounding.SEMI_ANNUAL
     owner_ids = account_in.owner_member_ids
     if owner_ids is None:
-        owner_ids = [actor.member_id] if actor.member_id else []
+        owner_ids = [m.id for m in default_owners(db, actor)]
     members, visibility = _check_ownership(db, actor, None, owner_ids, account_in.visibility)
     account = Account(**data)
     account.owners = members or []

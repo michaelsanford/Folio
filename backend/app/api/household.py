@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import exists, func, select
 from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.models.account import account_owners
@@ -73,6 +74,27 @@ def delete_household_member(member_id: str, db: Session = Depends(get_db)):
     member = db.query(HouseholdMember).filter(HouseholdMember.id == member_id).first()
     if not member:
         raise HTTPException(status_code=404, detail="Household member not found")
+
+    # Every account keeps an owner: refuse while this member is the only one
+    # of any. account_owners is a plain table, so private accounts count too.
+    other = account_owners.alias("other")
+    sole = db.execute(
+        select(func.count())
+        .select_from(account_owners)
+        .where(account_owners.c.member_id == member_id)
+        .where(
+            ~exists().where(other.c.account_id == account_owners.c.account_id, other.c.member_id != member_id)
+        )
+    ).scalar_one()
+    if sole:
+        noun = "account" if sole == 1 else "accounts"
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "sole_owner",
+                "message": f"{member.name} is the only owner of {sole} {noun}. Give them another owner first.",
+            },
+        )
 
     # Their accounts stay; only the ownership links go (explicitly, rather
     # than relying on the database's ON DELETE actions).

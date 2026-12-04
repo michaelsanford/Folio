@@ -213,7 +213,7 @@ export const HouseholdModal: React.FC<HouseholdModalProps> = ({
   };
 
   const handleDelete = async (id: string, memberName: string) => {
-    if (!confirm(`Delete ${memberName}? Accounts and transactions assigned to them will be unassigned.`)) {
+    if (!confirm(`Delete ${memberName}? Their transactions will be unassigned, and accounts they share keep their other owners.`)) {
       return;
     }
     try {

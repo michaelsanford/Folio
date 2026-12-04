@@ -52,7 +52,7 @@ const mockAccounts: Account[] = [
     type: "CHECKING",
     currency: "CAD",
     current_balance: 8500,
-    owner_member_ids: [],
+    owner_member_ids: ["member-1", "member-2"],
     is_active: true,
     created_at: "2026-01-01T00:00:00Z",
     updated_at: "2026-01-01T00:00:00Z",
@@ -77,7 +77,7 @@ describe("AccountsManagerView Household Features", () => {
     expect(handleManage).toHaveBeenCalledTimes(1);
   });
 
-  it("shows owners on an owned account and Shared on an unassigned one", () => {
+  it("shows each account's owners and never a Shared label", () => {
     render(
       <AccountsManagerView
         accounts={mockAccounts}
@@ -86,11 +86,11 @@ describe("AccountsManagerView Household Features", () => {
       />
     );
 
-    const michael = screen.getByText("Michael");
+    const michael = screen.getAllByText("Michael")[0];
     // A person is their avatar and name as plain text, not a tinted pill.
     expect(michael.parentElement?.querySelector("[data-initials]")?.textContent).toBe("M");
     expect(michael.parentElement?.getAttribute("style")).toBeNull();
-    expect(screen.getByText("Shared")).toBeDefined();
+    expect(screen.queryByText("Shared")).toBeNull();
   });
 
   it("lists every owner of a jointly owned account by name", () => {
@@ -123,13 +123,35 @@ describe("AccountsManagerView Household Features", () => {
     expect(screen.queryByText(/In Canada, registered accounts/i)).toBeNull();
     expect(screen.queryByText(/None selected means shared/i)).toBeNull();
 
-    // One toggle per member; none selected means shared.
+    // One toggle per member.
     const owners = screen.getByRole("group", { name: "Owners" });
     const michael = within(owners).getByRole("button", { name: /Michael/ });
     expect(michael.getAttribute("aria-pressed")).toBe("false");
     fireEvent.click(michael);
     expect(michael.getAttribute("aria-pressed")).toBe("true");
     expect(within(owners).getByRole("button", { name: /Sarah/ })).toBeDefined();
+  });
+
+  it("needs at least one owner before it saves", () => {
+    render(
+      <AccountsManagerView
+        accounts={mockAccounts}
+        householdMembers={mockMembers}
+        onAccountsModified={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getAllByRole("button", { name: "Edit account" })[1]);
+    const owners = screen.getByRole("group", { name: "Owners" });
+    const save = screen.getByRole("button", { name: "Save changes" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(false);
+    expect(screen.queryByText("Choose at least one owner.")).toBeNull();
+
+    fireEvent.click(within(owners).getByRole("button", { name: /Michael/ }));
+    fireEvent.click(within(owners).getByRole("button", { name: /Sarah/ }));
+    expect(screen.getByRole("alert").textContent).toBe("Choose at least one owner.");
+    expect(owners.getAttribute("aria-describedby")).toBe("account-owners-hint");
+    expect(save.disabled).toBe(true);
+    expect(api.updateAccount).not.toHaveBeenCalled();
   });
 });
 

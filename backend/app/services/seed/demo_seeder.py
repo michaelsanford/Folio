@@ -117,6 +117,7 @@ def seed_canadian_demo_dataset(db: Session, force: bool = False) -> dict:
             institution="RBC",
             account_number_mask="*1234",
             currency="CAD",
+            owners=[m_michael, m_sarah],
             current_balance_cents=0,
         )
         db.add(acc)
@@ -130,6 +131,7 @@ def seed_canadian_demo_dataset(db: Session, force: bool = False) -> dict:
             institution="EQ Bank",
             account_number_mask="*7711",
             currency="CAD",
+            owners=[m_michael, m_sarah],
             current_balance_cents=0,
         )
         db.add(acc)
@@ -171,6 +173,7 @@ def seed_canadian_demo_dataset(db: Session, force: bool = False) -> dict:
             institution="RBC",
             account_number_mask="*8888",
             currency="CAD",
+            owners=[m_michael, m_sarah],
             credit_limit_cents=to_cents(15000.0),
             interest_rate=20.99,
             current_balance_cents=0,
@@ -186,6 +189,7 @@ def seed_canadian_demo_dataset(db: Session, force: bool = False) -> dict:
             institution="Desjardins",
             account_number_mask="*4567",
             currency="CAD",
+            owners=[m_michael, m_sarah],
             loan_original_principal_cents=to_cents(400000.0),
             interest_rate=4.79,
             loan_term_months=300,
@@ -205,6 +209,7 @@ def seed_canadian_demo_dataset(db: Session, force: bool = False) -> dict:
             institution="Toyota Financial",
             account_number_mask="*9012",
             currency="CAD",
+            owners=[m_michael, m_sarah],
             loan_original_principal_cents=to_cents(32000.0),
             interest_rate=4.99,
             loan_term_months=60,

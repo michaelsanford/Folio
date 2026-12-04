@@ -64,8 +64,9 @@ export const AccountFilterBar: React.FC<AccountFilterBarProps> = ({
 
   const hiddenCount = accounts.filter((a) => hidden.has(a.id)).length;
 
-  // "Mine": accounts you own (alone or jointly) plus shared ones (no owner),
-  // once you are linked to a member and some accounts belong only to others.
+  // "Mine": accounts you own, alone or jointly, once you are linked to a
+  // member and some accounts belong only to others. (An account with no owner
+  // only exists before the household has members; it counts as yours.)
   const myMemberId = useSession().me?.member_id ?? null;
   const notMine = useMemo(
     () =>
@@ -137,7 +138,7 @@ export const AccountFilterBar: React.FC<AccountFilterBarProps> = ({
         <button
           type="button"
           aria-pressed={mineOnly}
-          title="Your accounts and shared ones without an owner"
+          title="Accounts you own, alone or jointly"
           onClick={() => commit(mineOnly ? new Set() : new Set(notMine.map((a) => a.id)))}
           className={`${pill} ${mineOnly ? pillOn : pillOff}`}
         >

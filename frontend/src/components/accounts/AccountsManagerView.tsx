@@ -112,17 +112,11 @@ function accountOwners(acc: Account, members: HouseholdMember[] | undefined): Me
   });
 }
 
-/** Who owns an account: each owner's avatar and name as plain text; "Shared" when nobody does. */
+/** Who owns an account: each owner's avatar and name as plain text. Joint accounts list everyone. */
 const AccountOwners: React.FC<{ acc: Account; members: HouseholdMember[] | undefined }> = ({ acc, members }) => {
   const owners = accountOwners(acc, members);
-  if (owners.length === 0) {
-    return (
-      <span className="inline-flex items-center gap-1.5 text-sm text-sub">
-        <Users className="w-4 h-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-        Shared
-      </span>
-    );
-  }
+  // Only a household with no members yet has accounts nobody owns.
+  if (owners.length === 0) return null;
   return (
     <span className="inline-flex max-w-full flex-wrap items-center gap-x-3 gap-y-1 text-sm">
       {owners.map((owner, i) => (
@@ -215,6 +209,9 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
     (!!myMemberId && (editingAccount.owner_member_ids ?? []).includes(myMemberId));
   const hidingNeedsMe =
     formData.visibility !== "HOUSEHOLD" && (!myMemberId || !formData.owner_member_ids.includes(myMemberId));
+
+  // Every account has an owner once there is anyone to own it.
+  const needsOwner = (householdMembers?.length ?? 0) > 0 && formData.owner_member_ids.length === 0;
 
   const toggleOwner = (memberId: string) =>
     setFormData((prev) => ({
@@ -672,9 +669,10 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
               </div>
 
               {/* Owners (household members) */}
-              <fieldset>
+              <fieldset aria-describedby={needsOwner ? "account-owners-hint" : undefined}>
                 <legend className={fieldLabel}>Owners</legend>
                 {householdMembers && householdMembers.length > 0 ? (
+                  <>
                   <div className="flex flex-wrap gap-2">
                     {householdMembers.map((m) => {
                       const selected = formData.owner_member_ids.includes(m.id);
@@ -697,6 +695,12 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
                       );
                     })}
                   </div>
+                  {needsOwner && (
+                    <p id="account-owners-hint" role="alert" className="mt-2 text-base md:text-sm text-warning">
+                      Choose at least one owner.
+                    </p>
+                  )}
+                  </>
                 ) : (
                   <p className="text-base md:text-sm text-sub">No household members yet</p>
                 )}
@@ -1020,7 +1024,7 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
               <button
                 type="submit"
                 className={`${primaryButton} disabled:opacity-50 disabled:cursor-default`}
-                disabled={sharedHousehold && canChangeVisibility && hidingNeedsMe}
+                disabled={needsOwner || (sharedHousehold && canChangeVisibility && hidingNeedsMe)}
               >
                 {editingAccount ? "Save changes" : "Create account"}
               </button>
