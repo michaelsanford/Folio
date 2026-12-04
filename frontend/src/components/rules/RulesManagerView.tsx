@@ -31,6 +31,8 @@ import {
   segmentTrack,
 } from "../common/ui";
 import { ActionSheet, DetailList } from "../common/ActionSheet";
+import { CategoryChip } from "../common/CategoryChip";
+import { Picker } from "../common/Picker";
 
 const PATTERN_TYPE_LABELS: Record<RulePatternType, string> = {
   CONTAINS: "Contains",
@@ -394,10 +396,12 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
                     <div className="min-w-0">
                       <div className="font-semibold text-main">Match found</div>
                       <div className="text-sm text-sub mt-1 break-words">
-                        Category{" "}
-                        <span className="text-main">
-                          {categories.find((c) => c.id === testResult.suggested_category_id)?.name ||
-                            "Unknown"}
+                        <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+                          Category{" "}
+                          <CategoryChip
+                            category={categories.find((c) => c.id === testResult.suggested_category_id) ?? null}
+                            emptyLabel="Unknown"
+                          />
                         </span>{" "}
                         · Payee <span className="text-main">{testResult.suggested_payee || testPayee}</span>
                       </div>
@@ -440,13 +444,7 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
                         </div>
                         <div className="font-mono text-base text-main break-all">{rule.pattern}</div>
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-                          <span className="flex items-center gap-2 min-w-0">
-                            <span
-                              className="w-2 h-2 rounded-full shrink-0"
-                              style={{ backgroundColor: cat?.color || "var(--text-muted)" }}
-                            ></span>
-                            <span className="text-sub break-words">{cat?.name || "Unknown"}</span>
-                          </span>
+                          <CategoryChip category={cat ?? null} emptyLabel="Unknown" />
                           {rule.normalized_payee_override && (
                             <span className="text-sub break-words min-w-0">
                               → <span className="text-main">{rule.normalized_payee_override}</span>
@@ -511,15 +509,7 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
                             )}
                           </td>
                           <td className="px-3 min-w-0">
-                            <div className="flex items-center gap-2 min-w-0">
-                              <span
-                                className="w-2 h-2 rounded-full shrink-0"
-                                style={{ backgroundColor: cat?.color || "var(--text-muted)" }}
-                              ></span>
-                              <span className="break-words min-w-0">
-                                {cat?.name || "Unknown"}
-                              </span>
-                            </div>
+                            <CategoryChip category={cat ?? null} emptyLabel="Unknown" />
                           </td>
                           <td className="hidden xl:table-cell px-3 text-sub min-w-0">
                             <div className="break-words">
@@ -705,22 +695,24 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
                   <div className="min-w-0">
                     <span className={labelText}>Result</span>
                     <div className="mt-1 flex items-center gap-2 flex-wrap">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className="w-2 h-2 rounded-full shrink-0"
-                          style={{
-                            backgroundColor:
-                              classificationResult.category_color ||
-                              categories.find((c) => c.id === classificationResult.category_id)?.color ||
-                              "var(--text-muted)",
-                          }}
-                        />
-                        <span className="text-lg font-semibold text-main break-words">
-                          {classificationResult.category_name ||
-                            categories.find((c) => c.id === classificationResult.category_id)?.name ||
-                            (classificationResult.matched ? "Matched" : "Uncategorized")}
-                        </span>
-                      </div>
+                      {(() => {
+                        const known = categories.find((c) => c.id === classificationResult.category_id);
+                        const name = classificationResult.category_name || known?.name;
+                        return (
+                          <CategoryChip
+                            category={
+                              name
+                                ? {
+                                    name,
+                                    color: classificationResult.category_color || known?.color,
+                                    icon: known?.icon,
+                                  }
+                                : null
+                            }
+                            emptyLabel={classificationResult.matched ? "Matched" : "Uncategorized"}
+                          />
+                        );
+                      })()}
                       {getTierBadge(classificationResult.tier)}
                     </div>
                   </div>
@@ -890,7 +882,7 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
               items={[
                 ["Match type", PATTERN_TYPE_LABELS[rule.pattern_type] ?? rule.pattern_type],
                 ["Pattern", <span className="font-mono break-all">{rule.pattern}</span>],
-                ["Category", cat?.name || "Unknown"],
+                ["Category", <CategoryChip category={cat ?? null} emptyLabel="Unknown" />],
                 !!rule.normalized_payee_override && ["Payee becomes", rule.normalized_payee_override],
                 ["Priority", <span className="tabular-nums">{rule.priority}</span>],
               ]}
@@ -964,21 +956,14 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
                 </div>
               </div>
 
-              <div>
-                <label htmlFor="ruleCategory" className={fieldLabel}>Category</label>
-                <select
-                  id="ruleCategory"
-                  value={newRule.category_id}
-                  onChange={(e) => setNewRule({ ...newRule, category_id: e.target.value })}
-                  className={inputClass}
-                >
-                  {categories.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <Picker
+                id="ruleCategory"
+                variant="field"
+                label="Category"
+                value={newRule.category_id}
+                onChange={(v) => setNewRule({ ...newRule, category_id: v })}
+                options={categories.map((c) => ({ value: c.id, category: c }))}
+              />
 
               <div>
                 <label htmlFor="rulePayeeOverride" className={fieldLabel}>Payee override (optional)</label>

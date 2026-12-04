@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import React from "react";
 import { IngestionWorkspace } from "./IngestionWorkspace";
 import { api } from "../../services/api";
@@ -17,6 +17,8 @@ const mockCategories: Category[] = [
     id: "cat-groceries",
     name: "Groceries",
     slug: "groceries",
+    color: "green",
+    icon: "shopping-cart",
     type: "EXPENSE",
     is_budgeted: true,
     is_rollover: false,
@@ -28,6 +30,8 @@ const mockCategories: Category[] = [
     id: "cat-restaurants",
     name: "Restaurants",
     slug: "restaurants",
+    color: "olive",
+    icon: "utensils",
     type: "EXPENSE",
     is_budgeted: true,
     is_rollover: false,
@@ -39,6 +43,8 @@ const mockCategories: Category[] = [
     id: "cat-health",
     name: "Health & Medical",
     slug: "health-medical",
+    color: "teal",
+    icon: "heart-pulse",
     type: "EXPENSE",
     is_budgeted: true,
     is_rollover: false,
@@ -399,23 +405,25 @@ describe("IngestionWorkspace Auto-Account Creation", () => {
     const desktopReview = container.querySelector(
       '[data-testid="ingestion-desktop-review"]'
     ) as HTMLElement;
-    const selects = Array.from(
-      desktopReview.querySelectorAll('select[aria-label="Category"]')
-    ) as HTMLSelectElement[];
-    expect(selects).toHaveLength(5);
+    const pickers = within(desktopReview).getAllByRole("button", { name: /^Category for / });
+    expect(pickers).toHaveLength(5);
+    expect(pickers[0].getAttribute("aria-label")).toBe("Category for Local Bakery");
+    expect(pickers[0].textContent).toBe("Uncategorized");
 
     // Assign Restaurants to the first uncategorized LOCAL BAKERY row -> propagates to 2nd uncategorized row, leaves 3rd categorized row intact
-    fireEvent.change(selects[0], { target: { value: "cat-restaurants" } });
+    fireEvent.click(pickers[0]);
+    fireEvent.click(within(desktopReview).getByRole("option", { name: "Restaurants" }));
 
-    expect(selects[0].value).toBe("cat-restaurants");
-    expect(selects[1].value).toBe("cat-restaurants");
-    expect(selects[2].value).toBe("cat-groceries");
+    expect(pickers[0].textContent).toBe("Restaurants");
+    expect(pickers[1].textContent).toBe("Restaurants");
+    expect(pickers[2].textContent).toBe("Groceries");
     expect(screen.getByText("Applied to 2 matching rows")).toBeDefined();
 
     // Assign Health & Medical to MISC PAYMENT (GYM A) -> must NOT propagate to MISC PAYMENT (GYM B)
-    fireEvent.change(selects[3], { target: { value: "cat-health" } });
-    expect(selects[3].value).toBe("cat-health");
-    expect(selects[4].value).toBe("");
+    fireEvent.keyDown(pickers[3], { key: "ArrowDown" });
+    fireEvent.click(within(desktopReview).getByRole("option", { name: "Health & Medical" }));
+    expect(pickers[3].textContent).toBe("Health & Medical");
+    expect(pickers[4].textContent).toBe("Uncategorized");
   });
 
   it("resolves category by suggested_category_name when suggested_category_id does not match loaded categories", async () => {
@@ -486,10 +494,8 @@ describe("IngestionWorkspace Auto-Account Creation", () => {
     const desktopReview = container.querySelector(
       '[data-testid="ingestion-desktop-review"]'
     ) as HTMLElement;
-    const select = desktopReview.querySelector(
-      'select[aria-label="Category"]'
-    ) as HTMLSelectElement;
-    expect(select.value).toBe("cat-groceries");
+    const picker = within(desktopReview).getByRole("button", { name: "Category for Metro" });
+    expect(picker.textContent).toBe("Groceries");
 
     fireEvent.click(screen.getByRole("button", { name: /Import 1/i }));
 

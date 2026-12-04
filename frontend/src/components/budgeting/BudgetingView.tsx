@@ -13,6 +13,7 @@ import {
   Trash2,
   ArrowUpDown,
   RefreshCw,
+  Pencil,
 } from "lucide-react";
 import { LazyChart } from "../common/LazyChart";
 import { Money } from "../common/Money";
@@ -27,6 +28,17 @@ import { useCanEdit } from "../../hooks/useSession";
 import { useIsPhone } from "../../hooks/useMediaQuery";
 import { budgetLineState } from "./budgetLine";
 import { ActionSheet, DetailList } from "../common/ActionSheet";
+import { CategoryChip } from "../common/CategoryChip";
+import { CategoryStylePicker } from "../common/CategoryStylePicker";
+import { Picker } from "../common/Picker";
+import { CategoryDialog } from "../categories/CategoryDialog";
+import {
+  DEFAULT_CATEGORY_COLOR,
+  DEFAULT_CATEGORY_ICON,
+  resolveCategoryColor,
+  type CategoryColor,
+  type CategoryIcon,
+} from "../../constants/categoryStyle";
 import {
   chipTab,
   hairline,
@@ -50,6 +62,7 @@ import {
 
 interface BudgetingViewProps {
   categories: Category[];
+  /** Reload categories after one is created or changed here. */
   onCategoriesModified?: () => void;
 }
 
@@ -67,20 +80,6 @@ const readCssVar = (name: string, fallback: string): string => {
   const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
   return value || fallback;
 };
-
-const PRESET_COLORS = [
-  "#10B981", // Emerald
-  "#059669", // Dark Emerald
-  "#F59E0B", // Amber
-  "#EF4444", // Rose
-  "#3B82F6", // Blue
-  "#06B6D4", // Cyan
-  "#14B8A6", // Teal
-  "#F97316", // Orange
-  "#64748B", // Slate
-  "#8B5CF6", // Purple
-  "#EC4899", // Pink
-];
 
 export const BudgetingView: React.FC<BudgetingViewProps> = ({
   categories,
@@ -123,10 +122,13 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
 
   // New Category Form
   const [newCatName, setNewCatName] = useState("");
-  const [newCatParentId, setNewCatParentId] = useState<string>("");
-  const [newCatColor, setNewCatColor] = useState(PRESET_COLORS[0]);
+  const [newCatColor, setNewCatColor] = useState<CategoryColor>(DEFAULT_CATEGORY_COLOR);
+  const [newCatIcon, setNewCatIcon] = useState<CategoryIcon>(DEFAULT_CATEGORY_ICON);
   const [newCatTarget, setNewCatTarget] = useState<number | null>(100);
   const [isSubmittingCat, setIsSubmittingCat] = useState(false);
+
+  // Edit Category Dialog
+  const [editingCategory, setEditingCategory] = useState<Category | null>(null);
 
   // Transaction Drilldown Modal
   const [drilldownCategory, setDrilldownCategory] = useState<Category | null>(null);
@@ -224,8 +226,8 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
       const created = await api.createCategory({
         name: newCatName.trim(),
         type: "EXPENSE",
-        parent_id: newCatParentId || null,
         color: newCatColor,
+        icon: newCatIcon,
         is_budgeted: true,
         is_rollover: newCatIsRollover,
       });
@@ -237,7 +239,8 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
 
       setIsAddModalOpen(false);
       setNewCatName("");
-      setNewCatParentId("");
+      setNewCatColor(DEFAULT_CATEGORY_COLOR);
+      setNewCatIcon(DEFAULT_CATEGORY_ICON);
       await loadBudget();
       if (onCategoriesModified) onCategoriesModified();
     } catch (err: any) {
@@ -245,6 +248,13 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
     } finally {
       setIsSubmittingCat(false);
     }
+  };
+
+  // A category's name, colour, icon or rollover changed: reload both lists.
+  const handleCategorySaved = async () => {
+    setEditingCategory(null);
+    if (onCategoriesModified) onCategoriesModified();
+    await loadBudget();
   };
 
   // Delete category from budget
@@ -422,6 +432,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
         const cat = categories.find((c) => c.id === it.category_id);
         return {
           name: cat?.name || "Other",
+          color: cat?.color,
           planned: it.planned_amount,
           actual: it.actual_amount,
           percent: it.planned_amount > 0 ? (it.actual_amount / it.planned_amount) * 100 : 0,
@@ -511,7 +522,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
               if (it && budgetLineState(it.planned, it.actual).isOver) {
                 return chartTheme.negativeColor;
               }
-              return chartTheme.accentColor;
+              return it ? resolveCategoryColor(it.color) : chartTheme.accentColor;
             },
             borderRadius: [0, 2, 2, 0],
           },
@@ -528,10 +539,6 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
       (c) => c.type === "EXPENSE" && (!existingCatIds.has(c.id) || !c.is_budgeted)
     );
   }, [categories, budget?.items]);
-
-  const parentCategories = useMemo(() => {
-    return categories.filter((c) => !c.parent_id);
-  }, [categories]);
 
   const statusCounts = useMemo(() => {
     const list = budget?.items || [];
@@ -850,7 +857,6 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
             {filteredAndSortedItems.map((item) => {
               const cat = item.category;
               if (!cat) return null;
-              const parentCat = categories.find((c) => c.id === cat.parent_id);
               const tone = statusTone(item.isOver, item.percentUsed);
               return (
                 <li key={item.category_id}>
@@ -860,13 +866,8 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                     className="w-full text-left py-4 flex flex-col gap-3 cursor-pointer active:bg-[var(--bg-surface-hover)] transition-colors"
                   >
                     <div className="flex items-start gap-3 w-full">
-                      <span
-                        className="w-2.5 h-2.5 rounded-full shrink-0 mt-2"
-                        style={{ backgroundColor: cat.color || chartTheme.accentColor }}
-                      ></span>
                       <div className="flex-1 min-w-0">
-                        <div className="text-base font-medium text-main break-words">{cat.name}</div>
-                        {parentCat && <div className="text-sm text-sub break-words">{parentCat.name}</div>}
+                        <CategoryChip category={cat} className="text-base" />
                         <span className="sr-only">, details and actions</span>
                       </div>
                       <span className={`shrink-0 rounded-md px-2 py-0.5 text-sm ${chipClass[tone]}`}>
@@ -943,36 +944,19 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                   const cat = item.category;
                   if (!cat) return null;
                   const isEditing = editingTargetId === item.category_id;
-                  const parentCat = categories.find((c) => c.id === cat.parent_id);
                   const tone = statusTone(item.isOver, item.percentUsed);
 
                   return (
                     <tr key={item.category_id} className="bg-surface-hover transition-colors group">
-                      {/* Category name and parent group */}
+                      {/* Category */}
                       <td className="py-3 px-2 sm:px-3 min-w-0">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span
-                            className="w-2 h-2 rounded-full shrink-0"
-                            style={{ backgroundColor: cat.color || chartTheme.accentColor }}
-                          ></span>
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-2 min-w-0">
-                              <span className="text-main truncate" title={cat.name}>
-                                {cat.name}
-                              </span>
-                              {cat.is_rollover && (
-                                <span
-                                  className="rounded-md px-1.5 py-0.5 text-sm bg-surface-subtle text-sub shrink-0"
-                                  title="Envelope rollover enabled"
-                                >
-                                  Rollover
-                                </span>
-                              )}
-                            </div>
-                            {parentCat && (
-                              <div className="text-sm text-sub truncate">{parentCat.name}</div>
-                            )}
-                          </div>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+                          <CategoryChip category={cat} />
+                          {cat.is_rollover && (
+                            <span className="text-sm text-sub" title="Envelope rollover enabled">
+                              Rollover
+                            </span>
+                          )}
                         </div>
                       </td>
 
@@ -1092,6 +1076,16 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                           >
                             <RefreshCw className="w-4 h-4" strokeWidth={1.5} />
                           </button>
+                          {canEdit && (
+                            <button
+                              onClick={() => setEditingCategory(cat)}
+                              className={iconButton}
+                              title="Edit category…"
+                              aria-label="Edit category…"
+                            >
+                              <Pencil className="w-4 h-4" strokeWidth={1.5} />
+                            </button>
+                          )}
                           <button
                             onClick={() => handleOpenDrilldown(cat)}
                             className={iconButton}
@@ -1130,12 +1124,8 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-start gap-2 min-w-0">
-                      <span
-                        className="w-2.5 h-2.5 rounded-full shrink-0 mt-2"
-                        style={{ backgroundColor: cat.color || chartTheme.accentColor }}
-                      ></span>
-                      <div className="min-w-0">
-                        <div className="text-base font-semibold text-main break-words">{cat.name}</div>
+                      <div className="min-w-0 flex flex-col items-start gap-1">
+                        <CategoryChip category={cat} className="text-base" />
                         <span
                           className={`mt-1 inline-block rounded-md px-1.5 py-0.5 text-sm ${chipClass[tone]}`}
                         >
@@ -1144,7 +1134,17 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-1 shrink-0">
+                      {canEdit && (
+                        <button
+                          onClick={() => setEditingCategory(cat)}
+                          className={iconButton}
+                          title="Edit category…"
+                          aria-label="Edit category…"
+                        >
+                          <Pencil className="w-4 h-4" strokeWidth={1.5} />
+                        </button>
+                      )}
                       <button
                         onClick={() => handleOpenDrilldown(cat)}
                         className={iconButton}
@@ -1263,6 +1263,11 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                     keepOpen: true,
                     detail: sheetItem.category.is_rollover ? "On" : "Off",
                     onSelect: () => handleToggleCategoryRollover(sheetItem.category!),
+                  },
+                  {
+                    label: "Edit category…",
+                    icon: Pencil,
+                    onSelect: () => setEditingCategory(sheetItem.category!),
                   },
                 ]
               : []),
@@ -1395,20 +1400,12 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                     </div>
                   ) : (
                     <>
-                      <div>
-                        <label className={fieldLabel}>Category</label>
-                        <select
-                          value={selectedExistingCatId}
-                          onChange={(e) => setSelectedExistingCatId(e.target.value)}
-                          className={inputClass}
-                        >
-                          {unbudgetedCategories.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.name}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
+                      <Picker
+                        label="Category"
+                        value={selectedExistingCatId}
+                        onChange={setSelectedExistingCatId}
+                        options={unbudgetedCategories.map((c) => ({ value: c.id, category: c }))}
+                      />
 
                       <div>
                         <label className={fieldLabel}>Monthly target</label>
@@ -1432,8 +1429,11 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                 /* Tab 2: create a new category */
                 <div className="space-y-4">
                   <div>
-                    <label className={fieldLabel}>Category name</label>
+                    <label htmlFor="newCatName" className={fieldLabel}>
+                      Name
+                    </label>
                     <input
+                      id="newCatName"
                       type="text"
                       placeholder="Pet care"
                       value={newCatName}
@@ -1442,42 +1442,15 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                     />
                   </div>
 
-                  <div>
-                    <label className={fieldLabel}>Parent group (optional)</label>
-                    <select
-                      value={newCatParentId}
-                      onChange={(e) => setNewCatParentId(e.target.value)}
-                      className={inputClass}
-                    >
-                      <option value="">None (top-level category)</option>
-                      {parentCategories.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className={fieldLabel}>Category color</label>
-                    <div className="flex items-center flex-wrap gap-2">
-                      {PRESET_COLORS.map((color) => (
-                        <button
-                          key={color}
-                          type="button"
-                          onClick={() => setNewCatColor(color)}
-                          aria-label={`Color ${color}`}
-                          aria-pressed={newCatColor === color}
-                          className={`size-10 md:size-6 rounded-full transition-opacity cursor-pointer ${
-                            newCatColor === color
-                              ? "ring-2 ring-accent-main ring-offset-2 ring-offset-surface"
-                              : "opacity-70 hover:opacity-100"
-                          }`}
-                          style={{ backgroundColor: color }}
-                        />
-                      ))}
-                    </div>
-                  </div>
+                  <CategoryStylePicker
+                    name={newCatName}
+                    color={newCatColor}
+                    icon={newCatIcon}
+                    onChange={(style) => {
+                      setNewCatColor(style.color);
+                      setNewCatIcon(style.icon);
+                    }}
+                  />
 
                   <div className="flex items-start gap-3 py-2">
                     <input
@@ -1552,17 +1525,12 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
           <div className={`${sectionedPanel} md:max-w-2xl`}>
             {/* Header */}
             <div className="p-5 border-b border-subtle flex items-start justify-between gap-4">
-              <div className="flex items-start gap-3">
-                <span
-                  className="w-2 h-2 rounded-full mt-2 shrink-0"
-                  style={{ backgroundColor: drilldownCategory.color || chartTheme.accentColor }}
-                ></span>
-                <div>
-                  <h3 className={`${sectionTitle} break-words`}>
-                    {drilldownCategory.name} transactions
-                  </h3>
-                  <p className={sectionSub}>Charges in {monthName}</p>
-                </div>
+              <div className="min-w-0">
+                <h3 className={`${sectionTitle} break-words`}>
+                  <CategoryChip category={drilldownCategory} className="text-base align-middle" />{" "}
+                  transactions
+                </h3>
+                <p className={sectionSub}>Charges in {monthName}</p>
               </div>
               <button
                 onClick={() => setDrilldownCategory(null)}
@@ -1618,6 +1586,13 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
           </div>
         </div>
       )}
+
+      <CategoryDialog
+        open={editingCategory !== null}
+        category={editingCategory}
+        onClose={() => setEditingCategory(null)}
+        onSaved={handleCategorySaved}
+      />
     </div>
   );
 };

@@ -1,7 +1,6 @@
 import type {
   Account,
   Category,
-  CategoryTree,
   Transaction,
   TransactionListResponse,
   CategorizationRule,
@@ -429,10 +428,7 @@ export const api = {
   },
 
   // Categories
-  getCategories: (tree = false) => {
-    const query = tree ? "?tree=true" : "";
-    return request<Category[] | CategoryTree[]>(`/categories${query}`);
-  },
+  getCategories: () => request<Category[]>("/categories"),
   createCategory: (category: Partial<Category>) =>
     request<Category>("/categories", {
       method: "POST",

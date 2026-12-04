@@ -10,7 +10,8 @@ const mockCategories: Category[] = [
     id: "cat-dining",
     name: "Dining & Coffee",
     slug: "dining",
-    color: "#F59E0B",
+    color: "olive",
+    icon: "coffee",
     type: "EXPENSE",
     is_budgeted: true,
     is_rollover: false,
@@ -22,7 +23,8 @@ const mockCategories: Category[] = [
     id: "cat-groceries",
     name: "Groceries",
     slug: "groceries",
-    color: "#10B981",
+    color: "green",
+    icon: "shopping-cart",
     type: "EXPENSE",
     is_budgeted: true,
     is_rollover: false,
@@ -72,7 +74,7 @@ const mockEvaluationResult: ClassificationResult = {
   matched: true,
   category_id: "cat-dining",
   category_name: "Dining & Coffee",
-  category_color: "#F59E0B",
+  category_color: "olive",
   normalized_payee: "Tim Hortons",
   confidence: 0.95,
   tier: "HEURISTIC",
@@ -219,5 +221,24 @@ describe("RulesManagerView & Auto-Classification Engine", () => {
     expect(confirm).toHaveBeenCalled();
     await waitFor(() => expect(del).toHaveBeenCalledWith("rule-1"));
     vi.unstubAllGlobals();
+  });
+
+  it("shows rule categories as chips and picks the new rule's category from a picker", async () => {
+    const create = vi.spyOn(api, "createRule").mockResolvedValue(mockRules[0]);
+    render(<RulesManagerView categories={mockCategories} accounts={mockAccounts} />);
+
+    await waitFor(() => expect(document.querySelectorAll(".category-chip").length).toBeGreaterThan(0));
+    expect(screen.getAllByText("Dining & Coffee").length).toBeGreaterThan(0);
+
+    fireEvent.click(screen.getByRole("button", { name: /New rule/i }));
+    fireEvent.change(screen.getByLabelText(/Pattern/i), { target: { value: "LOBLAWS" } });
+    const picker = screen.getByRole("button", { name: /Category/i, expanded: false });
+    fireEvent.click(picker);
+    fireEvent.click(screen.getByRole("option", { name: /Groceries/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Save rule" }));
+
+    await waitFor(() =>
+      expect(create).toHaveBeenCalledWith(expect.objectContaining({ pattern: "LOBLAWS", category_id: "cat-groceries" })),
+    );
   });
 });

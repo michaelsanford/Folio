@@ -3,6 +3,8 @@ import { RotateCw, UserX, UserCheck, Trash2 } from "lucide-react";
 import type { HouseholdMember, Me, Person, PersonRole } from "../../types";
 import { api } from "../../services/api";
 import { compactSelectClass, iconButton, sectionHeader, sectionSub } from "../common/ui";
+import { Picker, type PickerOption } from "../common/Picker";
+import { MemberName } from "../common/MemberName";
 
 interface PeoplePanelProps {
   me: Me | null;
@@ -82,16 +84,16 @@ export const PeoplePanel: React.FC<PeoplePanelProps> = ({ me, members, onChanged
   const linkedTo = (memberId: string, exceptKey: string) =>
     people.find((p) => p.member_id === memberId && p.user_key !== exceptKey && p.status !== "DISABLED");
 
-  const memberOptions = (exceptKey: string) =>
-    members.map((m) => {
-      const taken = linkedTo(m.id, exceptKey);
-      return (
-        <option key={m.id} value={m.id} disabled={!!taken}>
-          {m.name}
-          {taken ? ` (${taken.display_name || taken.email || "linked"})` : ""}
-        </option>
-      );
-    });
+  /**
+   * The members a sign-in can be linked to: an empty choice first, then every
+   * member nobody else already is (the current link always stays listed).
+   */
+  const memberOptions = (exceptKey: string, current: string | null | undefined, emptyLabel: string): PickerOption[] => [
+    { value: "", label: emptyLabel },
+    ...members
+      .filter((m) => m.id === current || !linkedTo(m.id, exceptKey))
+      .map((m) => ({ value: m.id, member: m })),
+  ];
 
   const visible = canManage ? people : people.filter((p) => p.status !== "DISABLED");
 
@@ -126,21 +128,21 @@ export const PeoplePanel: React.FC<PeoplePanelProps> = ({ me, members, onChanged
             {me ? ` · ${ROLE_LABELS[me.role]}` : ""}
           </div>
         </div>
-        <label className="flex flex-wrap items-center gap-2 text-sm text-sub">
+        <div className="flex flex-wrap items-center gap-2 text-sm text-sub">
           <span>You are</span>
-          <select
-            aria-label="Which household member you are"
-            className={inputClass}
+          <Picker
+            variant="inline"
+            ariaLabel="Which household member you are"
             value={me?.member_id ?? ""}
             disabled={busy === "me" || members.length === 0}
-            onChange={(e) =>
-              void run("me", () => api.people.updateMe({ member_id: e.target.value || null }))
-            }
-          >
-            <option value="">{members.length === 0 ? "Add a member first" : "Not linked"}</option>
-            {memberOptions(me?.user_key ?? "")}
-          </select>
-        </label>
+            onChange={(v) => void run("me", () => api.people.updateMe({ member_id: v || null }))}
+            options={memberOptions(
+              me?.user_key ?? "",
+              me?.member_id,
+              members.length === 0 ? "Add a member first" : "Not linked"
+            )}
+          />
+        </div>
       </div>
 
       {visible.filter((p) => !p.is_me).length > 0 && (
@@ -197,20 +199,16 @@ export const PeoplePanel: React.FC<PeoplePanelProps> = ({ me, members, onChanged
                           </option>
                         ))}
                       </select>
-                      <select
-                        aria-label={`Household member for ${name}`}
-                        className={inputClass}
+                      <Picker
+                        variant="inline"
+                        ariaLabel={`Household member for ${name}`}
                         value={p.member_id ?? ""}
                         disabled={isBusy || p.status === "DISABLED"}
-                        onChange={(e) =>
-                          void run(p.user_key, () =>
-                            api.people.update(p.user_key, { member_id: e.target.value || null })
-                          )
+                        onChange={(v) =>
+                          void run(p.user_key, () => api.people.update(p.user_key, { member_id: v || null }))
                         }
-                      >
-                        <option value="">No member</option>
-                        {memberOptions(p.user_key)}
-                      </select>
+                        options={memberOptions(p.user_key, p.member_id, "No member")}
+                      />
                       {p.status === "INVITED" && (
                         <button
                           type="button"
@@ -268,9 +266,18 @@ export const PeoplePanel: React.FC<PeoplePanelProps> = ({ me, members, onChanged
                       </button>
                     </div>
                   ) : (
-                    <div className="text-sm text-sub break-words">
-                      {ROLE_LABELS[p.role]}
-                      {p.member_name ? ` · ${p.member_name}` : ""}
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-sub break-words">
+                      <span>{ROLE_LABELS[p.role]}</span>
+                      {p.member_name && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <MemberName
+                            member={
+                              members.find((m) => m.id === p.member_id) ?? { id: p.member_id, name: p.member_name }
+                            }
+                          />
+                        </>
+                      )}
                     </div>
                   )}
                 </li>
