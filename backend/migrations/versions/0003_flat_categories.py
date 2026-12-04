@@ -22,6 +22,9 @@ down_revision: Union[str, Sequence[str], None] = "0002"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
+# Read by Alembic, not by this module.
+__all__ = ["revision", "down_revision", "branch_labels", "depends_on", "upgrade", "downgrade"]
+
 
 def _commit_data_on_serverless() -> None:
     """The serverless database refuses DDL in a transaction that changed rows:
