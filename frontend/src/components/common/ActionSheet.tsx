@@ -85,7 +85,7 @@ export const ActionSheet: React.FC<ActionSheetProps> = ({ open, onClose, title, 
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-end md:items-center justify-center md:p-4 bg-black/60 animate-in fade-in"
+      className="fixed inset-0 z-50 flex items-end md:items-center justify-center md:p-4 bg-scrim animate-in fade-in"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}

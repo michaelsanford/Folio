@@ -73,7 +73,7 @@ export const AccountIconPickerModal: React.FC<AccountIconPickerModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-[120] flex items-end md:items-center justify-center md:p-4 bg-black/60 animate-in fade-in">
+    <div className="fixed inset-0 z-[120] flex items-end md:items-center justify-center md:p-4 bg-scrim animate-in fade-in">
       <div className="w-full md:max-w-xl rounded-t-2xl md:rounded-2xl bg-surface elevation-3 overflow-hidden flex flex-col max-h-[92dvh] md:max-h-[90vh] pb-[env(safe-area-inset-bottom)] animate-in sheet-enter">
         {/* Header */}
         <div className="px-6 pt-6 pb-2 md:px-8 md:pt-8 flex items-start justify-between gap-4">
