@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor, within } from "@testing-library/rea
 import React from "react";
 import { HouseholdModal } from "./HouseholdModal";
 import { WelcomeDialog } from "./WelcomeDialog";
+import { CRA_URLS } from "../../constants/canadianAccountTypes";
 import { api } from "../../services/api";
 import { clearSession, setSession } from "../../utils/session";
 import type { HouseholdMember, Me } from "../../types";
@@ -107,6 +108,20 @@ describe("HouseholdModal: adding someone", () => {
     renderModal();
     expect(screen.queryByText(/Can sign in/)).toBeNull();
     expect(screen.getByRole("heading", { name: "Add member" })).toBeDefined();
+  });
+
+  it("hides the CRA subtitle and banner, moving registered account rules into a subtle tooltip with a Canada.ca link", () => {
+    renderModal();
+    expect(screen.queryByText(/Members for CRA limits/i)).toBeNull();
+    expect(screen.queryByText(/The CRA mandates that registered accounts/i)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "CRA registered account rules" }));
+    expect(screen.getByText(/The CRA mandates that registered accounts/i)).toBeDefined();
+
+    const link = screen.getByRole("link", { name: /CRA registered plans/i });
+    expect(link.getAttribute("href")).toBe(CRA_URLS.registeredPlans);
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
   });
 });
 

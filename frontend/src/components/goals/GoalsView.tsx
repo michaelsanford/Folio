@@ -4,7 +4,6 @@ import {
   Trash2,
   Edit2,
   Calculator,
-  AlertTriangle,
   Calendar,
   Check,
   CheckCircle2,
@@ -22,6 +21,8 @@ import type {
   EmergencyFundCalcResponse,
 } from "../../types";
 import { api } from "../../services/api";
+import { CRA_URLS } from "../../constants/canadianAccountTypes";
+import { InfoTip } from "../common/InfoTip";
 import { Money } from "../common/Money";
 import { Figures } from "../common/Figures";
 import { NumberField } from "../common/NumberField";
@@ -102,11 +103,18 @@ const segment = segmentButton;
 interface CraRoomCardProps {
   title: string;
   tag: string;
+  infoLabel: string;
+  infoDescription: string;
+  infoUrl: string;
+  infoLinkLabel: string;
   contributed: number;
   limit: number;
   remainingRaw: number | undefined;
   defaultLimit: number;
   warning: string;
+  warningLabel: string;
+  warningUrl: string;
+  warningLinkLabel: string;
   footnote: string;
   onTrack: () => void;
 }
@@ -115,11 +123,18 @@ interface CraRoomCardProps {
 const CraRoomCard: React.FC<CraRoomCardProps> = ({
   title,
   tag,
+  infoLabel,
+  infoDescription,
+  infoUrl,
+  infoLinkLabel,
   contributed,
   limit,
   remainingRaw,
   defaultLimit,
   warning,
+  warningLabel,
+  warningUrl,
+  warningLinkLabel,
   footnote,
   onTrack,
 }) => {
@@ -131,7 +146,16 @@ const CraRoomCard: React.FC<CraRoomCardProps> = ({
     <section className={`${section} flex flex-col justify-between`}>
       <div>
         <div className={sectionHeader}>
-          <h2 className={sectionTitle}>{title}</h2>
+          <div className="flex items-center gap-1.5">
+            <h2 className={sectionTitle}>{title}</h2>
+            <InfoTip
+              label={infoLabel}
+              title={title}
+              description={infoDescription}
+              href={infoUrl}
+              linkLabel={infoLinkLabel}
+            />
+          </div>
           <p className={sectionSub}>{tag}</p>
         </div>
 
@@ -142,8 +166,21 @@ const CraRoomCard: React.FC<CraRoomCardProps> = ({
               of <Money value={limit ?? defaultLimit} cents={false} /> limit
             </span>
           </div>
-          <span className={`text-sm ${isOver ? "text-negative" : "text-sub"}`}>
-            <Money value={remainingAbs} cents={false} tone={isOver ? "neg" : "auto"} /> {isOver ? "over limit" : "remaining"}
+          <span className={`inline-flex items-center gap-1 text-sm ${isOver ? "text-negative" : "text-sub"}`}>
+            <span>
+              <Money value={remainingAbs} cents={false} tone={isOver ? "neg" : "auto"} />{" "}
+              {isOver ? "over limit" : "remaining"}
+            </span>
+            {exceeded && (
+              <InfoTip
+                tone="negative"
+                label={warningLabel}
+                title="CRA excess warning"
+                description={warning}
+                href={warningUrl}
+                linkLabel={warningLinkLabel}
+              />
+            )}
           </span>
         </div>
 
@@ -158,15 +195,6 @@ const CraRoomCard: React.FC<CraRoomCardProps> = ({
             }}
           />
         </div>
-
-        {exceeded && (
-          <div className="mt-4 p-3 rounded-lg bg-negative-subtle text-sm text-negative flex items-start gap-2">
-            <AlertTriangle className="w-4 h-4 shrink-0" strokeWidth={1.5} />
-            <span>
-              <span className="font-medium">CRA excess warning:</span> {warning}
-            </span>
-          </div>
-        )}
       </div>
 
       <div className={`mt-5 pt-3 ${hairline} flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-sm text-sub`}>
@@ -480,22 +508,36 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
           <CraRoomCard
             title={`TFSA contribution room (${craSummary.tax_year})`}
             tag="Statutory individual room"
+            infoLabel="TFSA CRA contribution room rules"
+            infoDescription="Statutory individual room indexed to inflation. Unused room carries forward indefinitely; withdrawals are re-added on January 1 of the following year."
+            infoUrl={CRA_URLS.tfsaContributing}
+            infoLinkLabel="CRA TFSA contribution rules (Canada.ca)"
             contributed={craSummary.tfsa_contributed}
             limit={craSummary.tfsa_annual_limit}
             remainingRaw={craSummary.tfsa_remaining_room}
             defaultLimit={7000}
             warning="You have exceeded the annual TFSA dollar limit. The CRA levies a 1% per month penalty tax on the excess amount until withdrawn."
+            warningLabel="TFSA CRA excess contribution warning"
+            warningUrl={CRA_URLS.tfsaOvercontribute}
+            warningLinkLabel="CRA TFSA excess rules (Canada.ca)"
             footnote="Federal annual limit indexed to inflation"
             onTrack={() => handleOpenCreateGoal("TFSA_ANNUAL")}
           />
           <CraRoomCard
             title={`FHSA contribution room (${craSummary.tax_year})`}
             tag="Tax-deductible and tax-free"
+            infoLabel="FHSA CRA contribution room rules"
+            infoDescription="Tax-deductible contributions and tax-free qualifying withdrawals, up to $8,000 per year ($40,000 lifetime ceiling). Up to $8,000 of unused room carries forward."
+            infoUrl={CRA_URLS.fhsaContributing}
+            infoLinkLabel="CRA FHSA contribution rules (Canada.ca)"
             contributed={craSummary.fhsa_contributed}
             limit={craSummary.fhsa_annual_limit}
             remainingRaw={craSummary.fhsa_remaining_room}
             defaultLimit={8000}
             warning="FHSA contributions exceed the $8,000 annual statutory allowance. A 1% per month tax penalty applies on the excess."
+            warningLabel="FHSA CRA excess contribution warning"
+            warningUrl={CRA_URLS.fhsaOvercontribute}
+            warningLinkLabel="CRA FHSA excess rules (Canada.ca)"
             footnote="$40,000 lifetime statutory ceiling"
             onTrack={() => handleOpenCreateGoal("FHSA_ANNUAL")}
           />

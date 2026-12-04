@@ -2,6 +2,7 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { render, screen, waitFor, fireEvent, within } from "@testing-library/react";
 import React from "react";
 import { GoalsView } from "./GoalsView";
+import { CRA_URLS } from "../../constants/canadianAccountTypes";
 import { api } from "../../services/api";
 import { mockViewport } from "../../test/viewport";
 import type { Goal } from "../../types";
@@ -60,6 +61,60 @@ describe("GoalsView", () => {
 
     expect(await screen.findByText("No goals yet")).toBeDefined();
     expect(screen.getByText(/TFSA contribution room/)).toBeDefined();
+  });
+
+  it("shows subtle CRA rule icons on TFSA and FHSA room cards that link to Canada.ca in a new tab", async () => {
+    render(<GoalsView accounts={[]} categories={[]} householdMembers={[]} onDataModified={vi.fn()} />);
+
+    const tfsaTrigger = await screen.findByRole("button", { name: "TFSA CRA contribution room rules" });
+    fireEvent.click(tfsaTrigger);
+    const tfsaLink = screen.getByRole("link", { name: /CRA TFSA contribution rules/i });
+    expect(tfsaLink.getAttribute("href")).toBe(CRA_URLS.tfsaContributing);
+    expect(tfsaLink.getAttribute("target")).toBe("_blank");
+    expect(tfsaLink.getAttribute("rel")).toBe("noopener noreferrer");
+
+    const fhsaTrigger = screen.getByRole("button", { name: "FHSA CRA contribution room rules" });
+    fireEvent.click(fhsaTrigger);
+    const fhsaLink = screen.getByRole("link", { name: /CRA FHSA contribution rules/i });
+    expect(fhsaLink.getAttribute("href")).toBe(CRA_URLS.fhsaContributing);
+    expect(fhsaLink.getAttribute("target")).toBe("_blank");
+    expect(fhsaLink.getAttribute("rel")).toBe("noopener noreferrer");
+  });
+
+  it("replaces inline CRA excess warning banners with subtle warning icon tooltips", async () => {
+    vi.mocked(api.goals.getCraLimits).mockResolvedValueOnce({
+      tax_year: 2026,
+      tfsa_annual_limit: 7000,
+      fhsa_annual_limit: 8000,
+      fhsa_lifetime_limit: 40000,
+      tfsa_contributed: 8500,
+      tfsa_remaining_room: -1500,
+      fhsa_contributed: 9500,
+      fhsa_remaining_room: -1500,
+      notes: "",
+    });
+
+    render(<GoalsView accounts={[]} categories={[]} householdMembers={[]} onDataModified={vi.fn()} />);
+
+    const tfsaWarn = await screen.findByRole("button", { name: "TFSA CRA excess contribution warning" });
+    const fhsaWarn = screen.getByRole("button", { name: "FHSA CRA excess contribution warning" });
+
+    expect(screen.queryByText(/CRA excess warning:/i)).toBeNull();
+    expect(screen.queryByText(/1% per month penalty tax/i)).toBeNull();
+
+    fireEvent.click(tfsaWarn);
+    expect(screen.getByText(/1% per month penalty tax/i)).toBeDefined();
+    const tfsaExcessLink = screen.getByRole("link", { name: /CRA TFSA excess rules/i });
+    expect(tfsaExcessLink.getAttribute("href")).toBe(CRA_URLS.tfsaOvercontribute);
+    expect(tfsaExcessLink.getAttribute("target")).toBe("_blank");
+    expect(tfsaExcessLink.getAttribute("rel")).toBe("noopener noreferrer");
+
+    fireEvent.click(fhsaWarn);
+    expect(screen.getByText(/1% per month tax penalty applies/i)).toBeDefined();
+    const fhsaExcessLink = screen.getByRole("link", { name: /CRA FHSA excess rules/i });
+    expect(fhsaExcessLink.getAttribute("href")).toBe(CRA_URLS.fhsaOvercontribute);
+    expect(fhsaExcessLink.getAttribute("target")).toBe("_blank");
+    expect(fhsaExcessLink.getAttribute("rel")).toBe("noopener noreferrer");
   });
 });
 

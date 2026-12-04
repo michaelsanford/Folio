@@ -23,6 +23,21 @@ export interface CanadianAccountTypeMeta {
   supportsInvestments?: boolean;
 }
 
+/** Official Government of Canada (CRA) documentation links. */
+export const CRA_URLS = {
+  registeredPlans: "https://www.canada.ca/en/services/taxes/savings-and-pension-plans.html",
+  tfsa: "https://www.canada.ca/en/revenue-agency/services/tax/individuals/topics/tax-free-savings-account.html",
+  tfsaContributing:
+    "https://www.canada.ca/en/revenue-agency/services/tax/individuals/topics/tax-free-savings-account/contributing.html",
+  tfsaOvercontribute:
+    "https://www.canada.ca/en/revenue-agency/services/tax/individuals/topics/tax-free-savings-account/contributing/overcontribute.html",
+  fhsa: "https://www.canada.ca/en/revenue-agency/services/tax/individuals/topics/first-home-savings-account.html",
+  fhsaContributing:
+    "https://www.canada.ca/en/revenue-agency/services/tax/individuals/topics/first-home-savings-account/contributing-your-fhsa.html",
+  fhsaOvercontribute:
+    "https://www.canada.ca/en/revenue-agency/services/tax/individuals/topics/first-home-savings-account/what-happens-contribute-transfer-too-much.html",
+} as const;
+
 export const CANADIAN_ACCOUNT_TYPES: Record<AccountType, CanadianAccountTypeMeta> = {
   // ------------------------------------------------------------- Cash & Banking
   CHECKING: {
@@ -111,7 +126,7 @@ export const CANADIAN_ACCOUNT_TYPES: Record<AccountType, CanadianAccountTypeMeta
       "Unused contribution room carries forward indefinitely for Canadian residents aged 18+.",
       "Over-contributions are subject to a 1% per month CRA penalty tax on the excess amount.",
     ],
-    craUrl: "https://www.canada.ca/en/revenue-agency/services/tax/individuals/topics/tax-free-savings-account-tfsa.html",
+    craUrl: CRA_URLS.tfsa,
     supportsInvestments: true,
   },
   RRSP: {
@@ -152,7 +167,7 @@ export const CANADIAN_ACCOUNT_TYPES: Record<AccountType, CanadianAccountTypeMeta
       "Up to $8,000 in unused contribution room can carry forward to subsequent years (max $16,000 contribution in a single year).",
       "Account can stay open for up to 15 years or until December 31 of the year you turn 71; unused balances can transfer tax-free into an RRSP/RRIF without affecting RRSP room.",
     ],
-    craUrl: "https://www.canada.ca/en/revenue-agency/services/tax/individuals/topics/first-home-savings-account.html",
+    craUrl: CRA_URLS.fhsa,
     supportsInvestments: true,
   },
   RESP: {
