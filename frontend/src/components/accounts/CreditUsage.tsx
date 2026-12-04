@@ -1,5 +1,5 @@
 import React from "react";
-import { formatMoney } from "../../utils/format";
+import { Money } from "../common/Money";
 
 interface CreditUsageProps {
   /** Amount owed (positive), or a credit when negative. */
@@ -30,20 +30,21 @@ const BAR_COLOR = {
 /** How much of a card's limit is left, as a bar and a line of text. */
 export const CreditUsage: React.FC<CreditUsageProps> = ({ balance, limit, compact = false }) => {
   const { available, ratio, level } = creditUsage(balance, limit);
-  const money = (v: number) => formatMoney(v, { cents: false });
+  const money = (v: number, tone: "plain" | "warn" = "plain") => <Money value={v} cents={false} tone={tone} />;
 
+  // Over the limit is a utilisation warning, not a loss: warning colour.
   const headline =
     available < 0 ? (
-      <span className="text-negative">{money(-available)} over limit</span>
+      <span className="text-warning">{money(-available, "warn")} over limit</span>
     ) : (
       <span className="text-main">{money(available)} available</span>
     );
 
   if (compact) {
     return available < 0 ? (
-      <span className="text-negative tabular-nums">{money(-available)} over limit</span>
+      <span className="text-warning">{money(-available, "warn")} over limit</span>
     ) : (
-      <span className="tabular-nums">{money(available)} left</span>
+      <span>{money(available)} left</span>
     );
   }
 
@@ -51,9 +52,9 @@ export const CreditUsage: React.FC<CreditUsageProps> = ({ balance, limit, compac
   return (
     <div className="space-y-1.5">
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-sm">
-        <span className="tabular-nums font-medium">{headline}</span>
+        <span className="font-medium">{headline}</span>
         <span className="text-sub tabular-nums">
-          {balance < 0 ? `${money(-balance)} credit · ` : `${percentUsed}% used · `}
+          {balance < 0 ? <>{money(-balance)} credit · </> : `${percentUsed}% used · `}
           {money(limit)} limit
         </span>
       </div>

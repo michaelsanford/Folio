@@ -136,7 +136,7 @@ describe("InvestmentsView quotes", () => {
     );
     const onDataModified = vi.fn();
     renderWithTheme(<InvestmentsView accounts={[mockAccount]} onDataModified={onDataModified} />);
-    fireEvent.click(screen.getByRole("button", { name: /Refresh quotes/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Refresh prices/i }));
 
     expect(
       await screen.findByText("Updated 2 (Yahoo 1, TMX 1) · Market closed: 1 · Couldn't quote: XYZ (not found)")
@@ -148,7 +148,7 @@ describe("InvestmentsView quotes", () => {
     sessionStorage.setItem("folio.quotes.autoRefreshed", "1");
     vi.mocked(api.fetchAutomatedQuotes).mockRejectedValueOnce(new Error("Network connection failure"));
     renderWithTheme(<InvestmentsView accounts={[mockAccount]} onDataModified={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: /Refresh quotes/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Refresh prices/i }));
     expect(await screen.findByText(/Network connection failure/i)).toBeDefined();
   });
 });

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from "react";
 import { AlertTriangle, RefreshCw } from "lucide-react";
 import { LazyChart } from "../common/LazyChart";
 import { Money } from "../common/Money";
+import { Stat, Stats } from "../common/Stat";
 import { NumberField } from "../common/NumberField";
 import { useChartTheme } from "../../hooks/useChartTheme";
 import { formatMoney, formatMoneyCompact } from "../../utils/format";
@@ -254,43 +255,27 @@ export const CashFlowForecastView: React.FC = () => {
 
       {/* Key figures, set straight on the page */}
       {forecast && (
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-x-6 gap-y-8">
-          <div className="min-w-0">
-            <div className={labelText}>Starting cash</div>
-            <div className="mt-2 font-display text-2xl lg:text-3xl font-medium leading-none">
-              <Money value={forecast.starting_balance} className="text-main" />
-            </div>
-            <div className="mt-2 text-sm text-sub">Chequing and savings today</div>
-          </div>
-
-          <div className="min-w-0">
-            <div className={labelText}>Ending cash after {days} days</div>
-            <div className="mt-2 font-display text-2xl lg:text-3xl font-medium leading-none">
-              <Money value={endingCash} className="text-main" />
-            </div>
-            <div className="mt-2 text-sm text-sub">
-              <Money
-                value={endingCash - forecast.starting_balance}
-                signed
-                className={endingCash >= forecast.starting_balance ? "text-positive" : "text-negative"}
-              />{" "}
-              net change
-            </div>
-          </div>
-
-          <div className="min-w-0">
-            <div className={labelText}>Lowest projected balance</div>
-            <div className="mt-2 font-display text-2xl lg:text-3xl font-medium leading-none">
-              <Money
-                value={forecast.lowest_projected_balance}
-                className={forecast.lowest_projected_balance >= 0 ? "text-main" : "text-negative"}
-              />
-            </div>
-            <div className="mt-2 text-sm text-sub">
-              On <span className="tabular-nums">{forecast.lowest_balance_date}</span>
-            </div>
-          </div>
-        </div>
+        <Stats className="text-main">
+          <Stat label="Starting cash" value={forecast.starting_balance} caption="Chequing and savings today" />
+          <Stat
+            label={`Ending cash after ${days} days`}
+            value={endingCash}
+            caption={
+              <>
+                <Money value={endingCash - forecast.starting_balance} signed /> net change
+              </>
+            }
+          />
+          <Stat
+            label="Lowest projected balance"
+            value={forecast.lowest_projected_balance}
+            caption={
+              <>
+                On <span className="tabular-nums">{forecast.lowest_balance_date}</span>
+              </>
+            }
+          />
+        </Stats>
       )}
 
       {/* Warning if cash dips below zero */}
@@ -345,7 +330,7 @@ export const CashFlowForecastView: React.FC = () => {
           </div>
 
           {/* Mobile list (< md) */}
-          <div className="block md:hidden divide-y divide-subtle border-y border-subtle">
+          <div className="money-stack block md:hidden divide-y divide-subtle border-y border-subtle">
             {forecast.events.map((ev, idx) => {
               const isIncome = ev.event_type === "INCOME";
               return (
@@ -375,7 +360,8 @@ export const CashFlowForecastView: React.FC = () => {
                   <Money
                     value={isIncome ? ev.amount : -ev.amount}
                     signed
-                    className={`text-base shrink-0 ${isIncome ? "text-positive" : "text-main"}`}
+                    tone={isIncome ? "pos" : "neutral"}
+                    className="text-base shrink-0"
                   />
                 </div>
               );
@@ -384,7 +370,7 @@ export const CashFlowForecastView: React.FC = () => {
 
           {/* Desktop table (>= md) */}
           <div className="hidden md:block border-b border-subtle">
-            <table className="w-full table-fixed text-left text-sm border-collapse">
+            <table className="money-stack w-full table-fixed text-left text-sm border-collapse">
               <thead>
                 <tr className="border-y border-subtle text-sm text-sub">
                   <th className="h-10 pr-3 w-28 font-normal">Date</th>
@@ -428,7 +414,7 @@ export const CashFlowForecastView: React.FC = () => {
                         <Money
                           value={isIncome ? ev.amount : -ev.amount}
                           signed
-                          className={isIncome ? "text-positive" : "text-main"}
+                          tone={isIncome ? "pos" : "neutral"}
                         />
                       </td>
                     </tr>

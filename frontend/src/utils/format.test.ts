@@ -3,6 +3,7 @@ import {
   DEFAULT_FORMAT_PREFS,
   FORMAT_PRESETS,
   formatMoney,
+  moneyParts,
   formatMoneyCompact,
   formatNumber,
   formatPercent,
@@ -104,5 +105,60 @@ describe("preference store", () => {
     expect(JSON.parse(localStorage.getItem("folio-number-format")!).decimalSeparator).toBe(",");
     expect(formatMoney(1)).toBe(`1,00${NBSP}$`);
     unsubscribe();
+  });
+});
+
+describe("moneyParts", () => {
+  it("splits en-CA into lead, whole, fraction and trail", () => {
+    expect(moneyParts(-48210.4, {}, enCA)).toMatchObject({
+      lead: `${MINUS}$`,
+      whole: "48,210",
+      fraction: ".40",
+      trail: "",
+      negative: true,
+      positive: false,
+      bracketed: false,
+    });
+  });
+
+  it("puts the fr-CA symbol in the trail, after the cents", () => {
+    expect(moneyParts(1234.56, {}, frCA)).toMatchObject({
+      lead: "",
+      whole: `1${NBSP}234`,
+      fraction: ",56",
+      trail: `${NBSP}$`,
+    });
+  });
+
+  it("brackets accounting negatives and flags the style for alignment", () => {
+    expect(moneyParts(-5, {}, accounting)).toMatchObject({ lead: "($", trail: ")", bracketed: true, negative: true });
+    expect(moneyParts(5, {}, accounting)).toMatchObject({ lead: "$", trail: "", bracketed: true, negative: false });
+  });
+
+  it("hides cents entirely, rounding the whole dollars", () => {
+    expect(moneyParts(1234.56, { cents: false }, enCA)).toMatchObject({ whole: "1,235", fraction: "" });
+    expect(moneyParts(1234.56, { cents: false }, frCA)).toMatchObject({ whole: `1${NBSP}235`, fraction: "" });
+  });
+
+  it("marks only signed positives with a plus", () => {
+    expect(moneyParts(12.5, { signed: true }, enCA).lead).toBe("+$");
+    expect(moneyParts(12.5, {}, enCA).lead).toBe("$");
+    expect(moneyParts(0, { signed: true }, enCA).lead).toBe("$");
+  });
+
+  it("never signs an amount that rounds to zero", () => {
+    expect(moneyParts(-0.004, {}, enCA)).toMatchObject({ lead: "$", negative: false, positive: false });
+    expect(moneyParts(-0.4, { cents: false }, enCA)).toMatchObject({ lead: "$", whole: "0", negative: false });
+  });
+
+  it("joins back into exactly what formatMoney prints", () => {
+    for (const prefs of [enCA, frCA, accounting]) {
+      for (const v of [0, 0.5, -0.5, 1234.567, -98765.4321, 1e7]) {
+        for (const cents of [true, false]) {
+          const p = moneyParts(v, { cents, signed: true }, prefs);
+          expect(`${p.lead}${p.whole}${p.fraction}${p.trail}`).toBe(formatMoney(v, { cents, signed: true }, prefs));
+        }
+      }
+    }
   });
 });

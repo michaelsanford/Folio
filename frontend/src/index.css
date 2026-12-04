@@ -1243,39 +1243,37 @@ summary,
   white-space: nowrap;
   font-variant-numeric: tabular-nums lining-nums;
 }
-/* Plain figures: cents at 75% of the figure's colour, same size. */
-.money-cents-faded {
-  color: color-mix(in oklab, currentColor 75%, transparent);
+.money-row { font-size: var(--text-sm); line-height: var(--text-sm--line-height); font-weight: 500; }
+.money-l { font-size: 1.875rem; line-height: 2.25rem; font-weight: 600; letter-spacing: -0.01em; }
+.money-hero { font-size: 2.25rem; line-height: 2.5rem; font-weight: 600; letter-spacing: -0.015em; }
+/* Plain figures: cents the same size, at 75% of the figure's colour. */
+.money:not([data-toned]) .money-cents {
+  color: color-mix(in srgb, currentColor 75%, transparent);
 }
-/* Coloured figures: semibold dollars over regular cents, both full colour. */
-.money[data-tone="pos"] .money-whole,
-.money[data-tone="neg"] .money-whole,
-.money[data-tone="warn"] .money-whole {
-  font-weight: 600;
-}
-.money[data-tone="pos"] .money-cents,
-.money[data-tone="neg"] .money-cents,
-.money[data-tone="warn"] .money-cents {
+/* Coloured figures (gain, loss, warning): those colours have no contrast to
+   spare, so the cents keep the full colour and the dollars go semibold. */
+.money[data-toned] .money-whole { font-weight: 600; }
+.money[data-toned] .money-cents { font-weight: 400; }
+/* Rate suffix (per day, per month): inline after a lone figure... */
+.money-suffix {
+  display: inline-flex;
+  vertical-align: -3px;
+  margin-left: 0.25rem;
+  color: var(--text-secondary);
   font-weight: 400;
 }
-/* Rate suffix icons hang past the right edge. */
-.money-suffix {
+/* ...and hung past the right edge inside a stack, so decimals stay in one
+   column. The stack reserves the room only when a suffix is present. */
+.money-stack .money-suffix {
   position: absolute;
   left: 100%;
   top: 50%;
   transform: translateY(-50%);
-  margin-left: 0.25rem;
-  display: inline-flex;
-  color: var(--text-secondary);
+  vertical-align: baseline;
 }
-/* Invisible ")" so positives line up with accounting negatives. */
-.money-pad {
-  visibility: hidden;
-}
-/* A stack that holds a suffix reserves the room on its right. */
-.money-stack-suffixed {
-  padding-right: 1.5rem;
-}
+.money-stack:has(.money-suffix) { padding-right: 1.5rem; }
+/* Hidden ")" so figures line up with bracketed (accounting) negatives. */
+.money-pad { visibility: hidden; }
 
 /* Stat tiles: auto-fit grid, straight on the page. Tiles right-align as a
    whole so figures that wrap onto a second row share a decimal column. */
@@ -1285,7 +1283,11 @@ summary,
   gap: 1.5rem 2rem;
 }
 .stats > * {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
   text-align: right;
+  min-width: 0;
 }
 
 /* =========================================================

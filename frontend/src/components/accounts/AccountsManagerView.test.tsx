@@ -206,13 +206,15 @@ describe("AccountsManagerView credit cards", () => {
     ...overrides,
   });
 
-  it("shows what is owed and how much credit is left", () => {
-    render(
+  it("shows the balance as debt and how much credit is left", () => {
+    const { container } = render(
       <AccountsManagerView accounts={[card({ credit_limit: 15000 })]} householdMembers={[]} onAccountsModified={vi.fn()} />
     );
-    expect(screen.getByText("owed")).toBeDefined();
+    // Debt is named by its label, never by a trailing "owed" or a minus sign.
+    expect(container.textContent).toMatch(/Debt\$3,200\.00/);
+    expect(container.textContent).not.toMatch(/\bowed\b/);
     expect(screen.getByRole("meter", { name: "Credit used" })).toBeDefined();
-    expect(screen.getByText(/\$11,800 available/)).toBeDefined();
+    expect(container.textContent).toMatch(/\$11,800 available/);
   });
 
   it("invites adding a limit when there is none", () => {

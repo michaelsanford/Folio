@@ -11,6 +11,7 @@ import type {
 } from "../../types";
 import { api } from "../../services/api";
 import { formatMoney, formatNumber } from "../../utils/format";
+import { Money } from "../common/Money";
 import { isInvestmentAccount } from "../../constants/canadianAccountTypes";
 import { type AccountResolutionDraft, DestinationSelect, NewAccountFields } from "./AccountDraftFields";
 import {
@@ -299,12 +300,12 @@ export const HoldingsImportReview: React.FC<HoldingsImportReviewProps> = ({
         </div>
 
         {/* Phone rows */}
-        <ul className="md:hidden border-y border-subtle divide-y divide-subtle">
+        <ul className="money-stack md:hidden border-y border-subtle divide-y divide-subtle">
           {comparison.positions.map((p) => (
             <li key={p.symbol} className="py-3 space-y-1">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-mono text-base text-main break-all">{p.symbol}</span>
-                <span className="tabular-nums text-base text-main">{money(p.market_value)}</span>
+                <Money value={p.market_value} currency={currency} className="text-base text-main" />
               </div>
               {p.name && <div className="text-sm text-sub break-words">{p.name}</div>}
               <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-sub">
@@ -319,7 +320,7 @@ export const HoldingsImportReview: React.FC<HoldingsImportReviewProps> = ({
 
         {/* Desktop table */}
         {/* Quantity and book cost fold under the name below lg */}
-        <table className="hidden md:table w-full table-fixed text-sm" data-testid="holdings-review-table">
+        <table className="money-stack hidden md:table w-full table-fixed text-sm" data-testid="holdings-review-table">
           <thead>
             <tr className="text-left text-sm text-sub border-y border-subtle">
               <th className="px-4 py-2 w-[96px] font-normal">Symbol</th>
@@ -341,8 +342,12 @@ export const HoldingsImportReview: React.FC<HoldingsImportReviewProps> = ({
                   </div>
                 </td>
                 <td className="hidden lg:table-cell px-4 py-2 text-right tabular-nums text-main">{quantityText(p.quantity)}</td>
-                <td className="hidden lg:table-cell px-4 py-2 text-right tabular-nums text-sub">{money(p.book_cost)}</td>
-                <td className="px-4 py-2 text-right tabular-nums text-main">{money(p.market_value)}</td>
+                <td className="hidden lg:table-cell px-4 py-2 text-right text-sub">
+                  <Money value={p.book_cost} currency={currency} />
+                </td>
+                <td className="px-4 py-2 text-right text-main">
+                  <Money value={p.market_value} currency={currency} />
+                </td>
                 <td className="px-4 py-2">
                   <StatusChip position={p} />
                 </td>
@@ -368,7 +373,7 @@ export const HoldingsImportReview: React.FC<HoldingsImportReviewProps> = ({
               </span>
             )}
           </div>
-          <span className="tabular-nums text-main">{money(comparison.cash_total)}</span>
+          <Money value={comparison.cash_total} currency={currency} className="text-main" />
         </div>
 
         {/* Total and check against the file */}
@@ -384,7 +389,7 @@ export const HoldingsImportReview: React.FC<HoldingsImportReviewProps> = ({
                 File says {money(comparison.file_total!)}; Folio keeps prices to the cent
               </span>
             )}
-            <span className="tabular-nums font-medium text-main">{money(comparison.import_total)}</span>
+            <Money value={comparison.import_total} currency={currency} className="font-medium text-main" />
           </span>
         </div>
       </section>

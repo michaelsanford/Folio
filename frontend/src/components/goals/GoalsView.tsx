@@ -23,6 +23,7 @@ import type {
 } from "../../types";
 import { api } from "../../services/api";
 import { Money } from "../common/Money";
+import { Figures } from "../common/Figures";
 import { NumberField } from "../common/NumberField";
 import { formatMoney, getDateLocale } from "../../utils/format";
 import { useCanEdit } from "../../hooks/useSession";
@@ -135,11 +136,11 @@ const CraRoomCard: React.FC<CraRoomCardProps> = ({
           <div className="font-display text-2xl md:text-3xl font-medium leading-tight text-main break-words min-w-0">
             <Money value={contributed ?? 0} />
             <span className="ml-2 font-sans text-sm text-sub">
-              of {formatMoney(limit ?? defaultLimit, { cents: false })} limit
+              of <Money value={limit ?? defaultLimit} cents={false} /> limit
             </span>
           </div>
-          <span className={`text-sm tabular-nums ${isOver ? "text-negative" : "text-sub"}`}>
-            {formatMoney(remainingAbs, { cents: false })} {isOver ? "over limit" : "remaining"}
+          <span className={`text-sm ${isOver ? "text-negative" : "text-sub"}`}>
+            <Money value={remainingAbs} cents={false} tone={isOver ? "neg" : "auto"} /> {isOver ? "over limit" : "remaining"}
           </span>
         </div>
 
@@ -315,7 +316,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
         excluded_category_ids: excludedCatIds,
         linked_account_id: liquidAcc?.id || undefined,
         owner_member_id: selectedMemberId !== "ALL" ? selectedMemberId : undefined,
-        notes: `Auto-calculated based on ${calcLookback} months average monthly expenses ($${calcData.monthly_average_included_expense.toFixed(2)}/mo).`,
+        notes: `Auto-calculated from ${calcLookback} months of average monthly expenses (${formatMoney(calcData.monthly_average_included_expense)} a month).`,
       });
       setShowCalcModal(false);
       loadGoals();
@@ -525,7 +526,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
           </div>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-x-12 gap-y-12">
+        <div className="money-stack grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-x-12 gap-y-12">
           {goals.map((g) => {
             const meta = GOAL_TYPE_META[g.type] || GOAL_TYPE_META.SAVINGS;
             const progress = Math.min(100, g.progress_percentage || 0);
@@ -593,29 +594,21 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                     )}
                   </div>
 
-                  {/* Amounts */}
+                  {/* Amounts: saved on the right, so decimals line up down each column */}
                   <div className="mt-4 flex items-end justify-between gap-3">
                     <div>
-                      <Money value={current} className="font-display text-2xl font-medium text-main" />
-                      <div className="mt-1 text-sm text-sub">
-                        of {formatMoney(g.target_amount ?? 0)} target
-                      </div>
-                    </div>
-                    <div className="text-right">
                       <div className="text-lg font-medium tabular-nums text-main">
                         {progress.toFixed(0)}%
                       </div>
-                      <div className="mt-1 text-sm text-sub">
-                        {isCompleted ? (
-                          <span className="text-positive inline-flex items-center gap-1">
-                            <CheckCircle2 className="w-4 h-4" strokeWidth={1.5} /> Reached
-                          </span>
-                        ) : (
-                          <span className="tabular-nums">
-                            {formatMoney(Math.max(0, (g.target_amount ?? 0) - current), { cents: false })} left
-                          </span>
-                        )}
-                      </div>
+                      {isCompleted && (
+                        <div className="mt-1 text-sm text-positive inline-flex items-center gap-1">
+                          <CheckCircle2 className="w-4 h-4" strokeWidth={1.5} /> Reached
+                        </div>
+                      )}
+                    </div>
+                    <div className="text-right text-main">
+                      <div className="text-sm text-sub">Saved</div>
+                      <Money value={current} cents={false} className="font-display text-2xl font-medium" />
                     </div>
                   </div>
 
@@ -629,17 +622,24 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                     />
                   </div>
 
-                  {/* Linked account and notes */}
+                  {/* Target, what's left and the linked account, in the card's decimal column */}
+                  <Figures
+                    className="mt-4"
+                    cents={false}
+                    items={[
+                      { label: "Target", value: g.target_amount ?? 0 },
+                      ...(isCompleted
+                        ? []
+                        : [{ label: "Left to save", value: Math.max(0, (g.target_amount ?? 0) - current) }]),
+                      ...(g.linked_account
+                        ? [{ label: `Linked account: ${g.linked_account.name}`, value: g.linked_account.current_balance ?? 0 }]
+                        : []),
+                    ]}
+                  />
+
+                  {/* Target date and notes */}
                   <div className="mt-4 flex flex-col gap-1 text-sm text-sub">
-                    {g.linked_account ? (
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
-                        <span className="text-sub">Linked account</span>
-                        <span className="break-words min-w-0">{g.linked_account.name}</span>
-                        <Money value={g.linked_account.current_balance ?? 0} className="text-sub" />
-                      </div>
-                    ) : (
-                      <div>Manual tracking, no linked account</div>
-                    )}
+                    {!g.linked_account && <div>Manual tracking, no linked account</div>}
 
                     {g.target_date && (
                       <div className="flex items-center gap-2">
@@ -722,22 +722,26 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                       value={calcData.suggested_target_amount ?? calcData.suggested_target ?? 0}
                       className="block mt-2 font-display text-3xl font-medium leading-none text-main"
                     />
-                    <div className="mt-2 text-sm text-sub">
-                      Based on{" "}
-                      <span className="tabular-nums text-sub">
-                        {formatMoney(calcData.monthly_average_included_expense ?? calcData.monthly_fixed_expense ?? 0)}
-                      </span>{" "}
-                      a month of bare-bones living expenses; unadjusted spending was{" "}
-                      <span className="tabular-nums">
-                        {formatMoney(
-                          calcData.monthly_average_total_expense ??
+                    <p className="mt-2 text-sm text-sub">Average spending over the past {calcLookback} months</p>
+                    <Figures
+                      className="mt-1"
+                      items={[
+                        {
+                          label: "Bare-bones living expenses",
+                          value: calcData.monthly_average_included_expense ?? calcData.monthly_fixed_expense ?? 0,
+                          suffix: "per-month",
+                        },
+                        {
+                          label: "All spending",
+                          value:
+                            calcData.monthly_average_total_expense ??
                             (calcData.total_spent_in_period
                               ? calcData.total_spent_in_period / Math.max(1, calcLookback)
-                              : 0)
-                        )}
-                      </span>{" "}
-                      a month
-                    </div>
+                              : 0),
+                          suffix: "per-month",
+                        },
+                      ]}
+                    />
                   </div>
 
                   <button onClick={handleSaveCalcAsGoal} className={`${btnPrimary} shrink-0`}>
@@ -757,7 +761,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                 </div>
 
                 {isPhone ? (
-                  <ul className="border-y border-subtle divide-y divide-subtle">
+                  <ul className="money-stack border-y border-subtle divide-y divide-subtle">
                     {(calcData?.category_breakdown || calcData?.categories || []).map((row) => {
                       const isIncluded = !excludedCatIds.includes(row.category_id);
                       return (
@@ -775,7 +779,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                                 {isIncluded ? "Included" : "Excluded (discretionary)"}
                               </span>
                             </span>
-                            <Money value={row.monthly_average} className="text-main shrink-0" />
+                            <Money value={row.monthly_average} className="text-main text-right shrink-0" />
                           </label>
                         </li>
                       );
@@ -783,7 +787,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                   </ul>
                 ) : (
                 <div className="border-b border-subtle">
-                  <table className="w-full table-fixed text-left text-sm border-collapse">
+                  <table className="money-stack w-full table-fixed text-left text-sm border-collapse">
                     <thead>
                       <tr className="border-y border-subtle text-sm text-sub font-normal">
                         <th className="h-10 px-2 sm:px-3 w-14 text-center font-normal">Include</th>
