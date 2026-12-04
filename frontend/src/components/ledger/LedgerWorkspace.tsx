@@ -1,19 +1,11 @@
-import React, { useState, useEffect, useRef } from "react";
-import { Search, Plus, Split, Trash2, Layers, Sparkles, Edit2, CheckCircle2, X, Lock, ListChecks, ChevronRight } from "lucide-react";
-import type {
-  Account,
-  Category,
-  HouseholdMember,
-  Transaction,
-  TransactionSplit,
-  TransactionStatus,
-} from "../../types";
+import React, { useState, useEffect, useMemo, useRef } from "react";
+import { Search, Plus, Split, Trash2, Layers, Sparkles, Pencil, CheckCircle2, X, Lock } from "lucide-react";
+import type { Account, Category, HouseholdMember, Transaction } from "../../types";
 import { api } from "../../services/api";
 import { onWriteConflict } from "../../services/notifications";
 import { useIsPhone } from "../../hooks/useMediaQuery";
 import {
   checkboxClass,
-  compactSelectClass,
   fieldLabel,
   dangerIconButton,
   iconButton,
@@ -24,7 +16,6 @@ import {
   modalPanel,
   pageStack,
   primaryButton,
-  scrollList,
   secondaryButton,
   section,
   sectionSub,
@@ -33,11 +24,17 @@ import {
 import { ActionSheet, DetailList } from "../common/ActionSheet";
 import { Money } from "../common/Money";
 import { NumberField } from "../common/NumberField";
+import { DataTable, type Column, type RowAction, type RowId } from "../common/DataTable";
+import { Picker, type PickerOption } from "../common/Picker";
+import { CategoryChip } from "../common/CategoryChip";
+import { MemberName } from "../common/MemberName";
+import { ListRow } from "../common/ListRow";
+import { ToggleChip } from "../common/FilterChips";
 import { formatMoney, formatNumber } from "../../utils/format";
+import { setShownColumns, useShownColumns } from "../../utils/tableColumnsPref";
 import { useCanEdit, useSession } from "../../hooks/useSession";
 import { attributionLine, getSession, isClosedDate } from "../../utils/session";
 import { ClosedYearsModal } from "./ClosedYearsModal";
-
 
 /**
  * What a ledger change touched. "transactions" (the default) means balances and
@@ -54,6 +51,25 @@ interface LedgerWorkspaceProps {
 }
 
 const PAGE_SIZE = 50;
+
+const JOINT = "Joint or unassigned";
+
+/** The date part of an ISO timestamp. */
+const isoDate = (value?: string | null) => value?.split("T")[0] ?? "";
+
+const payeeOf = (txn: Transaction) => txn.normalized_payee || txn.raw_payee;
+
+/** The raw bank descriptor, when it differs from the payee shown. */
+const bankTextOf = (txn: Transaction) =>
+  txn.normalized_payee && txn.normalized_payee !== txn.raw_payee ? txn.raw_payee : null;
+
+const isSplitTxn = (txn: Transaction) => Boolean(txn.splits && txn.splits.length > 1);
+
+const LockMark: React.FC = () => (
+  <span role="img" aria-label="In a closed year" title="In a closed year" className="inline-flex text-sub">
+    <Lock size={14} strokeWidth={1.5} aria-hidden="true" />
+  </span>
+);
 
 export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
   accounts,
@@ -80,14 +96,32 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
   // Only one layout is mounted: a read-only feed on phones (below `md`), the
   // table on tablets and desktops.
   const isPhone = useIsPhone();
-  // Phones: the row opens a sheet; checkboxes appear only in select mode.
+  // Phones: the row opens a sheet.
   const [sheetTxnId, setSheetTxnId] = useState<string | null>(null);
-  const [selectMode, setSelectMode] = useState(false);
   // Looked up by id so the sheet shows the row as reloaded after a change.
   const sheetTxn = sheetTxnId ? transactions.find((t) => t.id === sheetTxnId) ?? null : null;
-  const sheetMember = sheetTxn
-    ? householdMembers?.find((m) => m.id === sheetTxn.assigned_member_id) || sheetTxn.assigned_member
-    : undefined;
+
+  // Which optional columns and details each person has switched on.
+  const shownColumns = useShownColumns("ledger");
+
+  const categoryById = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
+  const memberFor = (txn: Transaction): HouseholdMember | Transaction["assigned_member"] | undefined =>
+    householdMembers?.find((m) => m.id === txn.assigned_member_id) || txn.assigned_member || undefined;
+  const sheetMember = sheetTxn ? memberFor(sheetTxn) : undefined;
+  const categoryOf = (txn: Transaction): Category | null => {
+    const id = txn.splits?.[0]?.category_id;
+    return (id && categoryById.get(id)) || null;
+  };
+
+  // Category options: Uncategorized first, then each category as a chip.
+  const categoryOptions: PickerOption[] = useMemo(
+    () => [{ value: "", category: null }, ...categories.map((c) => ({ value: c.id, category: c }))],
+    [categories],
+  );
+  const memberOptions: PickerOption[] = useMemo(
+    () => (householdMembers ?? []).map((m) => ({ value: m.id, member: m })),
+    [householdMembers],
+  );
 
   const handleSeedLedger = async () => {
     try {
@@ -102,14 +136,20 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
     }
   };
 
-  // Batch selection
+  // Bulk edit: one mode for the table and the phone feed. Checkboxes appear
+  // only while it is on; turning it off clears the selection.
+  const [bulkEdit, setBulkEditState] = useState(false);
   const [selectedTxnIds, setSelectedTxnIds] = useState<Set<string>>(new Set());
+  const setBulkEdit = (on: boolean) => {
+    setBulkEditState(on);
+    if (!on) setSelectedTxnIds(new Set());
+  };
 
   // Split Modal State
   const [splitModalTxn, setSplitModalTxn] = useState<Transaction | null>(null);
   const [modalSplits, setModalSplits] = useState<Array<{ category_id: string; amount: number | null; memo: string }>>([]);
 
-  // Batch Categorize Toolbar State
+  // Batch Categorize State
   const [batchCategory, setBatchCategory] = useState<string>("");
   const [batchPayee, setBatchPayee] = useState<string>("");
   const [createRuleWithBatch, setCreateRuleWithBatch] = useState(false);
@@ -309,14 +349,6 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
     setSelectedTxnIds(next);
   };
 
-  const handleToggleSelectAll = () => {
-    if (selectedTxnIds.size === transactions.length && transactions.length > 0) {
-      setSelectedTxnIds(new Set());
-    } else {
-      setSelectedTxnIds(new Set(transactions.map((t) => t.id)));
-    }
-  };
-
   const handleInlineCategoryChange = async (txn: Transaction, categoryId: string) => {
     try {
       await api.updateTransaction(txn.id, {
@@ -442,22 +474,6 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
   const hasNoFilters = !searchQuery && !selectedAccountId && !selectedCategoryId && !selectedMemberId;
   const isLedgerEmpty = totalCount === 0 && hasNoFilters;
 
-  const renderMemberTag = (txn: Transaction) => {
-    const member =
-      householdMembers?.find((m) => m.id === txn.assigned_member_id) || txn.assigned_member;
-    if (!member) return null;
-    const memberColor = member.color || "var(--text-muted)";
-    return (
-      <span
-        className="inline-flex items-center gap-1 text-sm text-sub shrink-0"
-        title={`Assigned to ${member.name}`}
-      >
-        <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: memberColor }} />
-        <span>{member.name}</span>
-      </span>
-    );
-  };
-
   const spinner = (
     <div className="animate-spin rounded-full h-5 w-5 border-2 border-subtle border-t-[var(--accent-primary)] mx-auto mb-3"></div>
   );
@@ -466,6 +482,167 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
     setAutoClassifyModalOpen(false);
     setAutoClassifySummary(null);
   };
+
+  /* ---------- Table ---------- */
+
+  const accountName = (txn: Transaction) => accounts.find((a) => a.id === txn.account_id)?.name || "Account";
+
+  const renderCategoryCell = (txn: Transaction) => (
+    <span className="inline-flex max-w-full flex-wrap items-center gap-x-2 gap-y-1">
+      {isSplitTxn(txn) ? (
+        <button
+          type="button"
+          onClick={() => handleOpenSplitModal(txn)}
+          className="inline-flex items-center gap-1 min-h-9 px-2 rounded-lg bg-surface-subtle text-sm text-sub bg-surface-hover transition-colors cursor-pointer"
+        >
+          <Layers className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" /> {txn.splits.length} splits
+        </button>
+      ) : (
+        <Picker
+          variant="inline"
+          ariaLabel={`Category for ${payeeOf(txn)}`}
+          options={categoryOptions}
+          value={txn.splits?.[0]?.category_id || ""}
+          onChange={(value) => handleInlineCategoryChange(txn, value)}
+          disabled={!canEditRow(txn)}
+        />
+      )}
+      {renderConfidenceBadge(txn)}
+    </span>
+  );
+
+  const columns: Column<Transaction>[] = [
+    {
+      key: "date",
+      label: "Date",
+      nowrap: true,
+      render: (txn) => (
+        <span className="inline-flex items-center gap-1.5 tabular-nums text-sub">
+          {isoDate(txn.transaction_date)}
+          {isRowLocked(txn) ? <LockMark /> : null}
+        </span>
+      ),
+    },
+    {
+      key: "account",
+      label: "Account",
+      priority: 3,
+      nowrap: true,
+      render: (txn) => <span className="text-sub">{accountName(txn)}</span>,
+    },
+    {
+      key: "payee",
+      label: "Payee",
+      render: (txn, shown) => {
+        const bank = shown.bank ? bankTextOf(txn) : null;
+        return (
+          <span className="flex flex-col">
+            <span className="text-main break-words">{payeeOf(txn)}</span>
+            {bank ? <span className="font-mono text-sm text-muted break-words">{bank}</span> : null}
+          </span>
+        );
+      },
+    },
+    {
+      key: "member",
+      label: "Person",
+      optional: true,
+      render: (txn) => {
+        const member = memberFor(txn);
+        return member ? <MemberName member={member} /> : <span className="text-sub">{JOINT}</span>;
+      },
+    },
+    {
+      key: "category",
+      label: "Category",
+      optional: true,
+      render: renderCategoryCell,
+    },
+    {
+      key: "notes",
+      label: "Notes",
+      optional: true,
+      defaultShown: false,
+      priority: 3,
+      width: "w-[28ch]",
+      render: (txn) => <span className="text-sub break-words">{txn.notes || "—"}</span>,
+    },
+    {
+      key: "amount",
+      label: "Amount",
+      align: "right",
+      render: (txn) => <Money value={txn.amount} signed />,
+    },
+  ];
+
+  const rowActions: RowAction<Transaction>[] = [
+    {
+      icon: Pencil,
+      label: (txn) => `Edit ${payeeOf(txn)}`,
+      onSelect: handleOpenEditTxn,
+      hidden: (txn) => !canEditRow(txn),
+    },
+    {
+      icon: Split,
+      label: (txn) => `${isSplitTxn(txn) ? "Edit splits for" : "Split"} ${payeeOf(txn)}`,
+      onSelect: handleOpenSplitModal,
+      hidden: (txn) => !canEditRow(txn),
+    },
+  ];
+
+  const bulkActions = canEdit ? (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+      <Picker
+        variant="inline"
+        ariaLabel="Category for selected transactions"
+        placeholder="Set category"
+        options={categoryOptions.filter((o) => o.value)}
+        value={batchCategory}
+        onChange={setBatchCategory}
+      />
+      <input
+        type="text"
+        placeholder="Payee override"
+        aria-label="Payee override"
+        value={batchPayee}
+        onChange={(e) => setBatchPayee(e.target.value)}
+        className={`flex-1 basis-32 min-w-0 md:h-9 ${inputClass}`}
+      />
+      <label className="flex items-center gap-2 text-sm text-sub cursor-pointer">
+        <input
+          type="checkbox"
+          checked={createRuleWithBatch}
+          onChange={(e) => setCreateRuleWithBatch(e.target.checked)}
+          className={checkboxClass}
+        />
+        Save as rule
+      </label>
+      <button type="button" onClick={handleExecuteBatchCategorize} disabled={!batchCategory} className={primaryButton}>
+        Apply
+      </button>
+    </div>
+  ) : null;
+
+  const emptyState = isLoading ? (
+    <div role="status" className={loneText}>
+      {spinner}
+      Loading…
+    </div>
+  ) : isLedgerEmpty ? (
+    <div className="max-w-md mx-auto">
+      <div className="text-lg font-semibold text-main">No transactions yet</div>
+      <div className={`mt-1 ${loneText}`}>
+        Load Canadian household sample entries to try auto-classification, budget tracking and cash flow forecasting
+      </div>
+      <button type="button" onClick={handleSeedLedger} disabled={isSeedingDemo} className={`mt-4 ${primaryButton}`}>
+        {isSeedingDemo ? "Loading sample…" : "Load Canadian sample ledger"}
+      </button>
+    </div>
+  ) : (
+    <span className={loneText}>No transactions match these filters</span>
+  );
+
+  const rows = isLoading ? [] : transactions;
 
   return (
     <div className={`max-w-7xl mx-auto ${pageStack}`}>
@@ -486,36 +663,45 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
       )}
 
       {/* Top filter bar */}
-      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
-        {/* Search & selectors */}
-        <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2 flex-1 w-full">
-          <div className="relative w-full sm:flex-1 sm:min-w-[180px]">
-            <Search
-              className="w-4 h-4 text-sub absolute left-3 top-1/2 -translate-y-1/2"
-              strokeWidth={1.5}
-            />
-            <input
-              type="text"
-              placeholder="Search"
-              aria-label="Search payees, notes and amounts"
-              value={searchQuery}
-              onChange={(e) => {
-                setSearchQuery(e.target.value);
-                setPage(1);
-              }}
-              className={`w-full pl-9 ${inputClass}`}
-            />
+      <div className="flex flex-col xl:flex-row xl:items-end justify-between gap-4">
+        {/* Search & filters */}
+        <div className="flex flex-wrap items-end gap-x-4 gap-y-3 flex-1 w-full">
+          <div className="flex-1 basis-48 min-w-0">
+            <span className={fieldLabel} aria-hidden="true">
+              Search
+            </span>
+            <div className="relative">
+              <Search
+                className="w-4 h-4 text-sub absolute left-3 top-1/2 -translate-y-1/2"
+                strokeWidth={1.5}
+                aria-hidden="true"
+              />
+              <input
+                type="text"
+                placeholder="Payees, notes and amounts"
+                aria-label="Search payees, notes and amounts"
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setPage(1);
+                }}
+                className={`w-full pl-9 ${inputClass}`}
+              />
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto sm:flex-[2]">
+          <div className="flex-1 basis-40 min-w-0">
+            <label htmlFor="ledger-account-filter" className={fieldLabel}>
+              Account
+            </label>
             <select
+              id="ledger-account-filter"
               value={selectedAccountId}
               onChange={(e) => {
                 setSelectedAccountId(e.target.value);
                 setPage(1);
               }}
-              aria-label="Account"
-              className={`${inputClass} flex-1 basis-40 min-w-0 sm:w-auto`}
+              className={inputClass}
             >
               <option value="">All accounts</option>
               {accounts.map((a) => (
@@ -524,44 +710,35 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
                 </option>
               ))}
             </select>
+          </div>
 
-            <select
-              value={selectedCategoryId}
-              onChange={(e) => {
-                setSelectedCategoryId(e.target.value);
+          <Picker
+            className="flex-1 basis-40"
+            label="Category"
+            options={[{ value: "", label: "All categories" }, ...categoryOptions.filter((o) => o.value)]}
+            value={selectedCategoryId}
+            onChange={(value) => {
+              setSelectedCategoryId(value);
+              setPage(1);
+            }}
+          />
+
+          {householdMembers && householdMembers.length > 0 && (
+            <Picker
+              className="flex-1 basis-40"
+              label="Person"
+              options={[
+                { value: "", label: "All members" },
+                ...memberOptions,
+                { value: "unassigned", label: JOINT },
+              ]}
+              value={selectedMemberId}
+              onChange={(value) => {
+                setSelectedMemberId(value);
                 setPage(1);
               }}
-              aria-label="Category"
-              className={`${inputClass} flex-1 basis-40 min-w-0 sm:w-auto`}
-            >
-              <option value="">All categories</option>
-              {categories.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-
-            {householdMembers && householdMembers.length > 0 && (
-              <select
-                value={selectedMemberId}
-                onChange={(e) => {
-                  setSelectedMemberId(e.target.value);
-                  setPage(1);
-                }}
-                aria-label="Household member"
-                className={`${inputClass} flex-1 basis-40 min-w-0 sm:w-auto`}
-              >
-                <option value="">All members</option>
-                {householdMembers.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name}
-                  </option>
-                ))}
-                <option value="unassigned">Joint / unassigned</option>
-              </select>
-            )}
-          </div>
+            />
+          )}
         </div>
 
         {/* Action buttons */}
@@ -572,377 +749,138 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
             className={`w-full sm:w-auto ${secondaryButton}`}
             title="Lock finished years and keep an archived copy"
           >
-            <Lock className="w-4 h-4" strokeWidth={1.5} />
+            <Lock className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
             <span>Closed years</span>
           </button>
-          {canEdit && (<>
-          {isPhone && (
-            <button
-              type="button"
-              onClick={() => {
-                if (selectMode) setSelectedTxnIds(new Set());
-                setSelectMode(!selectMode);
-              }}
-              aria-pressed={selectMode}
-              className={`w-full ${secondaryButton}`}
-            >
-              <ListChecks className="w-4 h-4" strokeWidth={1.5} />
-              <span>{selectMode ? "Done selecting" : "Select"}</span>
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setAutoClassifyModalOpen(true)}
-            className={`w-full sm:w-auto ${secondaryButton}`}
-            title="Auto-classify all uncategorized transactions using the multi-tier engine"
-          >
-            <Sparkles className="w-4 h-4" strokeWidth={1.5} />
-            <span>Auto-classify uncategorized</span>
-          </button>
+          {canEdit && (
+            <>
+              <button
+                type="button"
+                onClick={() => setAutoClassifyModalOpen(true)}
+                className={`w-full sm:w-auto ${secondaryButton}`}
+                title="Auto-classify all uncategorized transactions using the multi-tier engine"
+              >
+                <Sparkles className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
+                <span>Auto-classify uncategorized</span>
+              </button>
 
-          <button onClick={handleOpenCreateTxn} className={`w-full sm:w-auto ${primaryButton}`}>
-            <Plus className="w-4 h-4" strokeWidth={1.5} /> Add transaction
-          </button>
-          </>)}
+              <button type="button" onClick={handleOpenCreateTxn} className={`w-full sm:w-auto ${primaryButton}`}>
+                <Plus className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" /> Add transaction
+              </button>
+            </>
+          )}
         </div>
       </div>
-
-      {/* Batch action toolbar */}
-      {selectedTxnIds.size > 0 && (
-        <div className="p-4 rounded-lg bg-accent-subtle flex flex-col sm:flex-row flex-wrap items-start sm:items-center justify-between gap-4 animate-in fade-in">
-          <div className="text-base text-sub">
-            <span className="tabular-nums text-main">{selectedTxnIds.size}</span> selected
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-            <select
-              value={batchCategory}
-              onChange={(e) => setBatchCategory(e.target.value)}
-              aria-label="Category for selected transactions"
-              className={inputClass}
-            >
-              <option value="">Category</option>
-              {categories.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-
-            <input
-              type="text"
-              placeholder="Payee override"
-              value={batchPayee}
-              onChange={(e) => setBatchPayee(e.target.value)}
-              className={`flex-1 sm:flex-none min-w-0 sm:min-w-[120px] ${inputClass}`}
-            />
-
-            <label className="flex items-center gap-2 text-sm text-sub cursor-pointer">
-              <input
-                type="checkbox"
-                checked={createRuleWithBatch}
-                onChange={(e) => setCreateRuleWithBatch(e.target.checked)}
-                className={checkboxClass}
-              />
-              Save as rule
-            </label>
-
-            <div className="flex items-center gap-2">
-              <button
-                onClick={handleExecuteBatchCategorize}
-                disabled={!batchCategory}
-                className={primaryButton}
-              >
-                Apply
-              </button>
-              <button
-                onClick={() => setSelectedTxnIds(new Set())}
-                className={secondaryButton}
-              >
-                Clear
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Transactions */}
       <section className={section}>
         {/* Phone feed (< md): read-only rows; a tap opens the details sheet */}
         {isPhone && (
-        <div className="border-y border-subtle divide-y divide-subtle">
-          {isLoading ? (
-            <div role="status" className={`p-8 text-center ${loneText}`}>
-              {spinner}
-              Loading…
-            </div>
-          ) : transactions.length === 0 ? (
-            isLedgerEmpty ? (
-              <div className="px-4 py-12 text-center max-w-md mx-auto">
-                <div className="text-lg font-semibold text-main">No transactions yet</div>
-                <div className={`mt-1 ${loneText}`}>
-                  Load Canadian sample entries to try categorization, analytics and budgeting
-                </div>
-                <button
-                  type="button"
-                  onClick={handleSeedLedger}
-                  disabled={isSeedingDemo}
-                  className={`mt-4 ${primaryButton}`}
-                >
-                  {isSeedingDemo ? "Loading sample…" : "Load sample ledger"}
-                </button>
+          <>
+            {canEdit && (
+              <div className="mb-3 flex flex-wrap items-center justify-end gap-x-3 gap-y-2">
+                {bulkEdit && selectedTxnIds.size > 0 && (
+                  <>
+                    <span className="text-sm text-main font-semibold" role="status">
+                      {selectedTxnIds.size} selected
+                    </span>
+                    {bulkActions}
+                  </>
+                )}
+                <ToggleChip pressed={bulkEdit} onChange={setBulkEdit}>
+                  Bulk edit
+                </ToggleChip>
               </div>
+            )}
+            {rows.length === 0 ? (
+              <div className="px-4 py-12 text-center border-y border-subtle">{emptyState}</div>
             ) : (
-              <div className={`px-4 py-12 text-center ${loneText}`}>No transactions match these filters</div>
-            )
-          ) : (
-            transactions.map((txn) => {
-              const isChecked = selectedTxnIds.has(txn.id);
-              const isSplit = txn.splits && txn.splits.length > 1;
-              const matchedAccount = accounts.find((a) => a.id === txn.account_id);
-              const payee = txn.normalized_payee || txn.raw_payee;
-              const categoryLabel = isSplit
-                ? `${txn.splits.length} splits`
-                : categories.find((c) => c.id === txn.splits?.[0]?.category_id)?.name || "Uncategorized";
-              const selecting = selectMode && canEditRow(txn);
-
-              return (
-                <div key={txn.id} className={`flex items-stretch ${isChecked ? "bg-accent-subtle" : ""}`}>
-                  {selecting && (
-                    <label className="flex items-center pl-1 pr-1 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={isChecked}
-                        onChange={() => handleToggleSelectRow(txn.id)}
-                        aria-label="Select transaction"
-                        className={checkboxClass}
-                      />
-                    </label>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => (selecting ? handleToggleSelectRow(txn.id) : setSheetTxnId(txn.id))}
-                    aria-label={selecting ? undefined : `${payee}, details and actions`}
-                    tabIndex={selecting ? -1 : undefined}
-                    className="flex-1 min-w-0 px-1 py-3.5 flex items-start gap-3 text-left bg-surface-hover transition-colors cursor-pointer"
-                  >
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0 flex-1">
-                          <div className="text-base text-main break-words">{payee}</div>
-                          {txn.normalized_payee && txn.normalized_payee !== txn.raw_payee && (
-                            <div className="text-sm text-sub font-mono break-all">{txn.raw_payee}</div>
-                          )}
-                        </div>
-                        <Money
-                          value={txn.amount}
-                          signed
-                          className={`text-base shrink-0 whitespace-nowrap ${txn.amount >= 0 ? "text-positive" : "text-main"}`}
-                        />
-                      </div>
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mt-1.5 text-sm">
-                        <span className="text-sub tabular-nums whitespace-nowrap">{txn.transaction_date?.split("T")[0]}</span>
-                        <span className="text-sub" aria-hidden="true">·</span>
-                        <span className="text-sub break-words">{matchedAccount?.name || "Account"}</span>
-                        <span className="text-sub" aria-hidden="true">·</span>
-                        <span className={`break-words ${categoryLabel === "Uncategorized" ? "text-warning" : "text-sub"}`}>
-                          {categoryLabel}
-                        </span>
-                        {renderConfidenceBadge(txn)}
-                        {renderMemberTag(txn)}
-                        {isRowLocked(txn) && (
-                          <Lock className="w-4 h-4 text-sub" strokeWidth={1.5} aria-label="In a closed year" />
-                        )}
-                      </div>
-                    </div>
-                    {!selecting && (
-                      <ChevronRight className="w-5 h-5 mt-0.5 text-sub shrink-0" strokeWidth={1.5} aria-hidden="true" />
-                    )}
-                  </button>
-                </div>
-              );
-            })
-          )}
-        </div>
+              <ul className="money-stack border-t border-subtle" aria-label="Transactions">
+                {rows.map((txn) => {
+                  const selecting = bulkEdit && canEditRow(txn);
+                  const isChecked = selectedTxnIds.has(txn.id);
+                  const member = memberFor(txn);
+                  return (
+                    <ListRow
+                      key={txn.id}
+                      title={payeeOf(txn)}
+                      amount={txn.amount}
+                      signed
+                      meta={[isoDate(txn.transaction_date)]}
+                      category={isSplitTxn(txn) ? undefined : categoryOf(txn)}
+                      member={member ?? undefined}
+                      extra={
+                        <>
+                          {isSplitTxn(txn) ? <span>{txn.splits.length} splits</span> : null}
+                          {isRowLocked(txn) ? <LockMark /> : null}
+                        </>
+                      }
+                      selected={isChecked}
+                      chevron={!bulkEdit}
+                      leading={
+                        selecting ? (
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => handleToggleSelectRow(txn.id)}
+                            aria-label={`Select ${payeeOf(txn)}, ${isoDate(txn.transaction_date)}`}
+                            className={checkboxClass}
+                          />
+                        ) : undefined
+                      }
+                      onClick={
+                        bulkEdit
+                          ? selecting
+                            ? () => handleToggleSelectRow(txn.id)
+                            : undefined
+                          : () => setSheetTxnId(txn.id)
+                      }
+                    />
+                  );
+                })}
+              </ul>
+            )}
+          </>
         )}
 
         {/* Table (tablet and desktop, >= md) */}
         {!isPhone && (
-        <div className="border-b border-subtle">
-          <table className="w-full table-fixed text-left text-sm">
-            <thead className="text-sm text-sub border-y border-subtle">
-              <tr>
-                <th className="px-2.5 py-3 w-10 text-center font-normal">
-                  <input
-                    type="checkbox"
-                    checked={selectedTxnIds.size === transactions.length && transactions.length > 0}
-                    onChange={handleToggleSelectAll}
-                    aria-label="Select all transactions"
-                    className={checkboxClass}
-                  />
-                </th>
-                <th className="hidden lg:table-cell px-2 py-3 w-[104px] font-normal">Date</th>
-                <th className="hidden xl:table-cell px-2 py-3 w-[140px] font-normal">Account</th>
-                <th className="px-2 py-3 font-normal">Payee</th>
-                <th className="px-2 py-3 w-[128px] lg:w-[160px] xl:w-[176px] font-normal">Category</th>
-                <th className="hidden xl:table-cell px-2 py-3 w-[132px] font-normal">Notes</th>
-                <th className="px-2 py-3 w-[96px] xl:w-[112px] text-right font-normal">Amount</th>
-                <th className="px-2 py-3 w-[88px] text-center font-normal">Splits</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-subtle">
-              {isLoading ? (
-                <tr>
-                  <td colSpan={8} role="status" className={`text-center py-12 ${loneText}`}>
-                    {spinner}
-                    Loading…
-                  </td>
-                </tr>
-              ) : transactions.length === 0 ? (
-                <tr>
-                  <td colSpan={8} className={`text-center px-4 py-12 ${loneText}`}>
-                    {isLedgerEmpty ? (
-                      <div className="max-w-md mx-auto">
-                        <div className="text-lg font-semibold text-main">No transactions yet</div>
-                        <div className="mt-1">
-                          Load Canadian household sample entries to try auto-classification, budget
-                          tracking and cash flow forecasting
-                        </div>
-                        <button
-                          type="button"
-                          onClick={handleSeedLedger}
-                          disabled={isSeedingDemo}
-                          className={`mt-4 ${primaryButton}`}
-                        >
-                          {isSeedingDemo ? "Loading sample…" : "Load Canadian sample ledger"}
-                        </button>
-                      </div>
-                    ) : (
-                      "No transactions match these filters"
-                    )}
-                  </td>
-                </tr>
-              ) : (
-                transactions.map((txn) => {
-                  const isChecked = selectedTxnIds.has(txn.id);
-                  const isSplit = txn.splits && txn.splits.length > 1;
-                  const matchedAccount = accounts.find((a) => a.id === txn.account_id);
-                  const accountLabel = matchedAccount?.name || "Account";
-                  const payeeLabel = txn.normalized_payee || txn.raw_payee;
-
-                  return (
-                    <tr
-                      key={txn.id}
-                      className={`transition-colors ${isChecked ? "bg-accent-subtle" : "bg-surface-hover"}`}
-                    >
-                      <td className="px-2.5 py-2 text-center">
-                        <input
-                          type="checkbox"
-                          checked={isChecked}
-                          onChange={() => handleToggleSelectRow(txn.id)}
-                          aria-label="Select transaction"
-                          className={checkboxClass}
-                        />
-                      </td>
-                      <td className="hidden lg:table-cell px-2 py-2 tabular-nums text-sub whitespace-nowrap">
-                        {txn.transaction_date?.split("T")[0]}
-                      </td>
-                      <td className="hidden xl:table-cell px-2 py-2 text-sub leading-snug whitespace-normal break-words">
-                        {accountLabel}
-                      </td>
-                      <td className="px-2 py-2 min-w-0 leading-snug">
-                        <div className="flex items-center gap-2 flex-wrap min-w-0">
-                          <span className="text-main whitespace-normal break-words">
-                            {payeeLabel}
-                          </span>
-                          {renderMemberTag(txn)}
-                        </div>
-                        {txn.normalized_payee && txn.normalized_payee !== txn.raw_payee && (
-                          <div className="text-sm text-sub font-mono whitespace-normal break-words">
-                            {txn.raw_payee}
-                          </div>
-                        )}
-                        <div className="xl:hidden text-sm text-sub whitespace-normal break-words">
-                          <span className="lg:hidden tabular-nums">{txn.transaction_date?.split("T")[0]} · </span>
-                          {accountLabel}
-                          {txn.notes ? ` · ${txn.notes}` : ""}
-                        </div>
-                      </td>
-                      <td className="px-2 py-2">
-                        {isSplit ? (
-                          <button
-                            onClick={() => handleOpenSplitModal(txn)}
-                            className="inline-flex items-center gap-1 h-9 px-2 rounded-lg bg-surface-subtle text-sm text-sub bg-surface-hover transition-colors cursor-pointer"
-                          >
-                            <Layers className="w-4 h-4" strokeWidth={1.5} /> {txn.splits.length}{" "}
-                            splits
-                          </button>
-                        ) : (
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <select
-                              value={txn.splits?.[0]?.category_id || ""}
-                              onChange={(e) => handleInlineCategoryChange(txn, e.target.value)}
-                            disabled={!canEditRow(txn)}
-                              aria-label="Category"
-                              className={`min-w-0 flex-1 max-w-full truncate ${compactSelectClass}`}
-                            >
-                              <option value="">Uncategorized</option>
-                              {categories.map((c) => (
-                                <option key={c.id} value={c.id}>
-                                  {c.name}
-                                </option>
-                              ))}
-                            </select>
-                            {renderConfidenceBadge(txn)}
-                          </div>
-                        )}
-                      </td>
-                      <td className="hidden xl:table-cell px-2 py-2 text-sub text-sm leading-snug whitespace-normal break-words">
-                        {txn.notes || "—"}
-                      </td>
-                      <td className="px-2 py-2 text-right whitespace-nowrap">
-                        <Money
-                          value={txn.amount}
-                          signed
-                          className={txn.amount >= 0 ? "text-positive" : "text-main"}
-                        />
-                      </td>
-                      <td className="px-2 py-2 text-center">
-                        <div className="flex items-center justify-center gap-1">
-                          {isRowLocked(txn) && (
-                            <span title="In a closed year" aria-label="In a closed year" className="h-8 w-8 flex items-center justify-center text-sub">
-                              <Lock className="w-4 h-4" strokeWidth={1.5} />
-                            </span>
-                          )}
-                          {canEditRow(txn) && (<>
-                          <button
-                            type="button"
-                            onClick={() => handleOpenEditTxn(txn)}
-                            title="Edit transaction"
-                            aria-label="Edit transaction"
-                            className={iconButton}
-                          >
-                            <Edit2 className="w-4 h-4" strokeWidth={1.5} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleOpenSplitModal(txn)}
-                            title="Edit splits or loan breakdown"
-                            aria-label="Edit splits"
-                            className={iconButton}
-                          >
-                            <Split className="w-4 h-4" strokeWidth={1.5} />
-                          </button>
-                          </>)}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
+          <DataTable
+            caption="Transactions"
+            columns={columns}
+            rows={rows}
+            details={[{ id: "bank", label: "Bank text" }]}
+            shown={shownColumns}
+            onShownChange={(ids) => setShownColumns("ledger", ids)}
+            selectable={canEdit}
+            bulkEdit={bulkEdit}
+            onBulkEditChange={setBulkEdit}
+            selected={selectedTxnIds}
+            onSelectionChange={(ids: Set<RowId>) => setSelectedTxnIds(new Set([...ids].map(String)))}
+            canSelectRow={canEditRow}
+            bulkActions={bulkActions}
+            rowLabel={(txn) => `Select ${payeeOf(txn)}, ${isoDate(txn.transaction_date)}`}
+            rowActions={rowActions}
+            toListRow={(txn, shown) => {
+              const member = memberFor(txn);
+              return {
+                title: payeeOf(txn),
+                amount: txn.amount,
+                signed: true,
+                meta: [isoDate(txn.transaction_date)],
+                category: shown.category && !isSplitTxn(txn) ? categoryOf(txn) : undefined,
+                member: shown.member && member ? member : undefined,
+                extra: (
+                  <>
+                    {shown.category && isSplitTxn(txn) ? <span>{txn.splits.length} splits</span> : null}
+                    {isRowLocked(txn) ? <LockMark /> : null}
+                  </>
+                ),
+                onClick: canEditRow(txn) ? () => handleOpenEditTxn(txn) : undefined,
+              };
+            }}
+            emptyMessage={emptyState}
+          />
         )}
 
         {/* Pagination */}
@@ -984,9 +922,8 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
               <div className="min-w-0">
                 <h3 className={sectionTitle}>Split transaction</h3>
                 <p className={`${sectionSub} break-words`}>
-
-                  {splitModalTxn.normalized_payee || splitModalTxn.raw_payee} · Total{" "}
-                  <Money value={Math.abs(splitModalTxn.amount)} className="text-main" />
+                  {payeeOf(splitModalTxn)} · Total{" "}
+                  <Money value={Math.abs(splitModalTxn.amount)} tone="plain" />
                 </p>
               </div>
               <button
@@ -999,31 +936,26 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
               </button>
             </div>
 
-            <div className={`space-y-3 max-h-72 overflow-y-auto ${scrollList}`}>
+            <div className="space-y-3">
               {modalSplits.map((split, idx) => (
                 <div key={idx} className="flex items-center gap-2">
-                  <select
+                  <Picker
+                    className="flex-1"
+                    variant="inline"
+                    ariaLabel={`Category for split ${idx + 1}`}
+                    options={categoryOptions}
                     value={split.category_id}
-                    onChange={(e) => {
-                      const val = e.target.value;
+                    onChange={(val) => {
                       setModalSplits((prev) =>
                         prev.map((s, i) => (i === idx ? { ...s, category_id: val } : s))
                       );
                     }}
-                    aria-label="Category"
-                    className={`flex-1 min-w-0 ${inputClass}`}
-                  >
-                    <option value="">Category</option>
-                    {categories.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
+                  />
 
                   <NumberField
                     step="0.01"
                     placeholder="Amount"
+                    aria-label={`Amount for split ${idx + 1}`}
                     value={split.amount}
                     onValueChange={(val) => {
                       setModalSplits((prev) =>
@@ -1062,10 +994,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
             <div className={`flex flex-wrap items-center justify-between gap-3 pt-4 ${hairline}`}>
               <div className="text-base md:text-sm text-sub">
                 Split total{" "}
-                <Money
-                  value={modalSplits.reduce((sum, s) => sum + (Number(s.amount) || 0), 0)}
-                  className="text-main"
-                />
+                <Money value={modalSplits.reduce((sum, s) => sum + (Number(s.amount) || 0), 0)} tone="plain" />
               </div>
               <div className="flex gap-2">
                 <button type="button" onClick={() => setSplitModalTxn(null)} className={secondaryButton}>
@@ -1105,8 +1034,11 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
 
             <div className="space-y-4">
               <div>
-                <label className={fieldLabel}>Account</label>
+                <label htmlFor="txn-account" className={fieldLabel}>
+                  Account
+                </label>
                 <select
+                  id="txn-account"
                   value={txnFormData.account_id}
                   onChange={(e) => setTxnFormData({ ...txnFormData, account_id: e.target.value })}
                   className={`w-full ${inputClass}`}
@@ -1122,8 +1054,11 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className={fieldLabel}>Date</label>
+                  <label htmlFor="txn-date" className={fieldLabel}>
+                    Date
+                  </label>
                   <input
+                    id="txn-date"
                     type="date"
                     value={txnFormData.transaction_date}
                     onChange={(e) =>
@@ -1147,8 +1082,11 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
               </div>
 
               <div>
-                <label className={fieldLabel}>Payee</label>
+                <label htmlFor="txn-payee" className={fieldLabel}>
+                  Payee
+                </label>
                 <input
+                  id="txn-payee"
                   type="text"
                   placeholder="Tim Hortons"
                   value={txnFormData.raw_payee}
@@ -1158,44 +1096,27 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
                 />
               </div>
 
-              <div>
-                <label className={fieldLabel}>Category</label>
-                <select
-                  value={txnFormData.category_id}
-                  onChange={(e) => setTxnFormData({ ...txnFormData, category_id: e.target.value })}
-                  className={`w-full ${inputClass}`}
-                >
-                  <option value="">Uncategorized</option>
-                  {categories.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <Picker
+                label="Category"
+                options={categoryOptions}
+                value={txnFormData.category_id}
+                onChange={(value) => setTxnFormData({ ...txnFormData, category_id: value })}
+              />
 
               {/* Household member assignment */}
-              <div>
-                <label className={fieldLabel}>Household member</label>
-                <select
-                  value={txnFormData.assigned_member_id}
-                  onChange={(e) =>
-                    setTxnFormData({ ...txnFormData, assigned_member_id: e.target.value })
-                  }
-                  className={`w-full ${inputClass}`}
-                >
-                  <option value="">Joint / unassigned</option>
-                  {householdMembers?.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.name} ({m.role || "Member"})
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <Picker
+                label="Household member"
+                options={[{ value: "", label: JOINT }, ...memberOptions]}
+                value={txnFormData.assigned_member_id}
+                onChange={(value) => setTxnFormData({ ...txnFormData, assigned_member_id: value })}
+              />
 
               <div>
-                <label className={fieldLabel}>Notes (optional)</label>
+                <label htmlFor="txn-notes" className={fieldLabel}>
+                  Notes (optional)
+                </label>
                 <input
+                  id="txn-notes"
                   type="text"
                   placeholder="Memo"
                   value={txnFormData.notes}
@@ -1222,18 +1143,18 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
         <ActionSheet
           open
           onClose={() => setSheetTxnId(null)}
-          title={sheetTxn.normalized_payee || sheetTxn.raw_payee}
+          title={payeeOf(sheetTxn)}
           subtitle={
-            sheetTxn.normalized_payee && sheetTxn.normalized_payee !== sheetTxn.raw_payee ? (
-              <span className="font-mono break-all">{sheetTxn.raw_payee}</span>
+            bankTextOf(sheetTxn) ? (
+              <span className="font-mono text-sm text-muted break-all">{bankTextOf(sheetTxn)}</span>
             ) : undefined
           }
           actions={
             canEditRow(sheetTxn)
               ? [
-                  { label: "Edit transaction", icon: Edit2, onSelect: () => handleOpenEditTxn(sheetTxn) },
+                  { label: "Edit transaction", icon: Pencil, onSelect: () => handleOpenEditTxn(sheetTxn) },
                   {
-                    label: sheetTxn.splits && sheetTxn.splits.length > 1 ? "Edit splits" : "Split transaction",
+                    label: isSplitTxn(sheetTxn) ? "Edit splits" : "Split transaction",
                     icon: Split,
                     onSelect: () => handleOpenSplitModal(sheetTxn),
                   },
@@ -1243,65 +1164,46 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
         >
           <DetailList
             items={[
-              [
-                "Amount",
-                <Money
-                  value={sheetTxn.amount}
-                  signed
-                  className={sheetTxn.amount >= 0 ? "text-positive" : "text-main"}
-                />,
-              ],
-              ["Date", <span className="tabular-nums">{sheetTxn.transaction_date?.split("T")[0]}</span>],
-              ["Account", accounts.find((a) => a.id === sheetTxn.account_id)?.name || "Account"],
-              sheetMember ? ["Member", sheetMember.name] : null,
+              ["Amount", <Money value={sheetTxn.amount} signed />],
+              ["Date", <span className="tabular-nums">{isoDate(sheetTxn.transaction_date)}</span>],
+              ["Account", accountName(sheetTxn)],
+              ["Person", sheetMember ? <MemberName member={sheetMember} /> : JOINT],
               !!sheetTxn.notes && ["Notes", sheetTxn.notes],
-              sheetTxn.splits &&
-                sheetTxn.splits.length > 1 && [
-                  "Splits",
-                  <span className="block space-y-0.5">
-                    {sheetTxn.splits.map((sp, i) => (
-                      <span key={i} className="block">
-                        {categories.find((c) => c.id === sp.category_id)?.name || "Uncategorized"}{" "}
-                        <Money value={sp.amount} className="text-sub" />
-                      </span>
-                    ))}
-                  </span>,
-                ],
+              isSplitTxn(sheetTxn) && [
+                "Splits",
+                <span className="block space-y-1">
+                  {sheetTxn.splits.map((sp, i) => (
+                    <span key={i} className="flex flex-wrap items-center gap-2">
+                      <CategoryChip category={(sp.category_id && categoryById.get(sp.category_id)) || null} />
+                      <Money value={sp.amount} />
+                    </span>
+                  ))}
+                </span>,
+              ],
               isRowLocked(sheetTxn) && ["Status", "In a closed year"],
             ]}
           />
-          {!(sheetTxn.splits && sheetTxn.splits.length > 1) && (
-            <div className="mt-4">
-              <label htmlFor="sheet-category" className={fieldLabel}>
-                Category
-              </label>
-              <div className="flex items-center gap-2">
-                <select
-                  id="sheet-category"
-                  value={sheetTxn.splits?.[0]?.category_id || ""}
-                  onChange={(e) => handleInlineCategoryChange(sheetTxn, e.target.value)}
-                  disabled={!canEditRow(sheetTxn)}
-                  className={inputClass}
-                >
-                  <option value="">Uncategorized</option>
-                  {categories.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-                {renderConfidenceBadge(sheetTxn)}
-              </div>
+          {!isSplitTxn(sheetTxn) && (
+            <div className="mt-4 flex flex-wrap items-end gap-2">
+              <Picker
+                className="flex-1"
+                label="Category"
+                options={categoryOptions}
+                value={sheetTxn.splits?.[0]?.category_id || ""}
+                onChange={(value) => handleInlineCategoryChange(sheetTxn, value)}
+                disabled={!canEditRow(sheetTxn)}
+              />
+              {renderConfidenceBadge(sheetTxn)}
             </div>
           )}
         </ActionSheet>
       )}
 
-      {/* Auto-classify uncategorized confirmation modal */}
       {isClosedYearsOpen && (
         <ClosedYearsModal onClose={() => setIsClosedYearsOpen(false)} onChanged={() => onDataModified("all")} />
       )}
 
+      {/* Auto-classify uncategorized confirmation modal */}
       {autoClassifyModalOpen && (
         <div className={modalOverlay}>
           <div className={`md:max-w-md space-y-4 ${modalPanel}`}>

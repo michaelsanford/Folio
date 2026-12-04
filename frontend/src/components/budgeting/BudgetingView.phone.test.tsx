@@ -13,10 +13,10 @@ vi.mock("../common/LazyChart", () => ({
 
 const groceries: Category = {
   id: "cat-groceries",
-  parent_id: "cat-food",
   name: "Groceries and household supplies from the corner store",
   slug: "groceries",
-  color: "#10B981",
+  color: "olive",
+  icon: "shopping-cart",
   type: "EXPENSE",
   is_budgeted: true,
   is_rollover: false,
@@ -24,7 +24,7 @@ const groceries: Category = {
   created_at: "2026-01-01T00:00:00Z",
   updated_at: "2026-01-01T00:00:00Z",
 };
-const food: Category = { ...groceries, id: "cat-food", parent_id: null, name: "Food", slug: "food" };
+const pets: Category = { ...groceries, id: "cat-pets", name: "Pets", slug: "pets", color: "brown", icon: "paw-print" };
 
 const budget: Budget = {
   id: "budget-1",
@@ -49,7 +49,7 @@ const budget: Budget = {
 const renderView = () =>
   render(
     <ThemeProvider defaultTheme="folio-emerald" defaultMode="dark">
-      <BudgetingView categories={[groceries, food]} />
+      <BudgetingView categories={[groceries, pets]} />
     </ThemeProvider>
   );
 
@@ -69,7 +69,7 @@ describe("Budget on a phone", () => {
     const rows = within(list).getAllByRole("button");
     expect(rows).toHaveLength(1);
     expect(within(list).getByText(groceries.name)).toBeDefined();
-    expect(within(list).getByText("Food")).toBeDefined();
+    expect(list.querySelector(".category-chip .text-cat-olive")).not.toBeNull();
     expect(within(list).queryByTitle(/Remove|Rollover|View/)).toBeNull();
     expect(screen.queryByTitle("Table")).toBeNull();
     expect(document.querySelector("table")).toBeNull();
@@ -87,6 +87,7 @@ describe("Budget on a phone", () => {
     const labels = Array.from(sheet.querySelectorAll("li button")).map((b) => b.textContent);
     expect(labels[0]).toBe("Edit target");
     expect(labels[1]).toContain("Roll over unspent budget");
+    expect(labels).toContain("Edit category…");
     expect(labels[labels.length - 1]).toBe("Remove from budget");
 
     fireEvent.click(within(sheet).getByRole("button", { name: "Remove from budget" }));
@@ -110,6 +111,41 @@ describe("Budget on a phone", () => {
         planned_amount: 700,
       })
     );
+  });
+});
+
+describe("Editing a category from the budget", () => {
+  beforeEach(() => {
+    mockViewport("phone");
+    vi.spyOn(api, "getBudget").mockResolvedValue(budget);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("opens the category dialog from the sheet, saves, and reloads categories", async () => {
+    const update = vi.spyOn(api, "updateCategory").mockResolvedValue({ ...groceries, color: "teal" });
+    const onCategoriesModified = vi.fn();
+    render(
+      <ThemeProvider defaultTheme="folio-emerald" defaultMode="dark">
+        <BudgetingView categories={[groceries, pets]} onCategoriesModified={onCategoriesModified} />
+      </ThemeProvider>
+    );
+    const list = await screen.findByTestId("budget-phone-list");
+    fireEvent.click(within(list).getByRole("button"));
+    fireEvent.click(screen.getByRole("button", { name: "Edit category…" }));
+
+    const dialog = screen.getByRole("dialog", { name: "Edit category" });
+    expect((within(dialog).getByLabelText("Name") as HTMLInputElement).value).toBe(groceries.name);
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Teal" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() =>
+      expect(update).toHaveBeenCalledWith("cat-groceries", expect.objectContaining({ color: "teal", icon: "shopping-cart" }))
+    );
+    await waitFor(() => expect(onCategoriesModified).toHaveBeenCalled());
+    expect(screen.queryByRole("dialog", { name: "Edit category" })).toBeNull();
   });
 });
 

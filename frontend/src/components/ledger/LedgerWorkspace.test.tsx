@@ -1,10 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import React from "react";
 import { LedgerWorkspace } from "./LedgerWorkspace";
 import { api } from "../../services/api";
 import type { Account, Category, HouseholdMember, Transaction } from "../../types";
 import { mockViewport } from "../../test/viewport";
+import { setTableColumns } from "../../utils/tableColumnsPref";
+import { clearSession, setSession } from "../../utils/session";
 
 const mockMembers: HouseholdMember[] = [
   {
@@ -43,6 +45,8 @@ const mockCategories: Category[] = [
     id: "cat-1",
     name: "Groceries",
     slug: "groceries",
+    icon: "shopping-cart",
+    color: "green",
     type: "EXPENSE",
     is_budgeted: true,
     is_rollover: false,
@@ -57,8 +61,9 @@ const mockTransactions: Transaction[] = [
     id: "txn-1",
     account_id: "acc-1",
     transaction_date: "2026-10-25T12:00:00Z",
-    raw_payee: "Loblaws",
+    raw_payee: "LOBLAWS #1234 TORONTO",
     normalized_payee: "Loblaws",
+    notes: "Weekly shop",
     amount: -85.5,
     currency: "CAD",
     status: "CLEARED",
@@ -85,123 +90,102 @@ const mockTransactions: Transaction[] = [
   },
 ];
 
-describe("LedgerWorkspace Household Features", () => {
+const mockList = () =>
+  vi.spyOn(api, "getTransactions").mockResolvedValue({
+    items: mockTransactions,
+    total: mockTransactions.length,
+    page: 1,
+    page_size: 50,
+  });
+
+const renderLedger = (props: Partial<React.ComponentProps<typeof LedgerWorkspace>> = {}) =>
+  render(
+    <LedgerWorkspace
+      accounts={mockAccounts}
+      categories={mockCategories}
+      householdMembers={mockMembers}
+      onDataModified={vi.fn()}
+      {...props}
+    />
+  );
+
+/** Opens a Picker and chooses an option. */
+const pick = (button: HTMLElement, option: string) => {
+  fireEvent.click(button);
+  fireEvent.click(screen.getByRole("option", { name: option }));
+};
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  clearSession();
+  // The Show choice is remembered per person; start each test from the defaults.
+  setTableColumns({});
+});
+
+describe("LedgerWorkspace household features", () => {
   beforeEach(() => {
-    vi.spyOn(api, "getTransactions").mockResolvedValue({
-      items: mockTransactions,
-      total: mockTransactions.length,
-      page: 1,
-      page_size: 50,
-    });
+    mockViewport("desktop");
+    mockList();
   });
 
-  it("renders Household Member filter dropdown and triggers filtering", async () => {
-    render(
-      <LedgerWorkspace
-        accounts={mockAccounts}
-        categories={mockCategories}
-        householdMembers={mockMembers}
-        onDataModified={vi.fn()}
-      />
+  it("filters by person from the Person picker", async () => {
+    renderLedger();
+    fireEvent.click(screen.getByRole("button", { name: /^Person All members/ }));
+    expect(screen.getByRole("option", { name: "Joint or unassigned" })).toBeDefined();
+    fireEvent.click(screen.getByRole("option", { name: "Michael" }));
+
+    await waitFor(() =>
+      expect(api.getTransactions).toHaveBeenCalledWith(expect.objectContaining({ assigned_member_id: "member-1" }))
     );
-
-    await waitFor(() => {
-      expect(screen.getByText("All members")).toBeDefined();
-    });
-
-    const filterSelect = screen.getByDisplayValue("All members");
-    fireEvent.change(filterSelect, { target: { value: "member-1" } });
-
-    await waitFor(() => {
-      expect(api.getTransactions).toHaveBeenCalledWith(
-        expect.objectContaining({
-          assigned_member_id: "member-1",
-        })
-      );
-    });
   });
 
-  it("displays assigned member badge next to payee in table rows", async () => {
-    render(
-      <LedgerWorkspace
-        accounts={mockAccounts}
-        categories={mockCategories}
-        householdMembers={mockMembers}
-        onDataModified={vi.fn()}
-      />
+  it("filters by category from the Category picker", async () => {
+    renderLedger();
+    pick(screen.getByRole("button", { name: /^Category All categories/ }), "Groceries");
+    await waitFor(() =>
+      expect(api.getTransactions).toHaveBeenCalledWith(expect.objectContaining({ category_id: "cat-1" }))
     );
-
-    await waitFor(() => {
-      expect(screen.getAllByText("Michael").length).toBeGreaterThan(0);
-    });
   });
 
-  it("renders Household Member Attribution select in Transaction modal", async () => {
-    render(
-      <LedgerWorkspace
-        accounts={mockAccounts}
-        categories={mockCategories}
-        householdMembers={mockMembers}
-        onDataModified={vi.fn()}
-      />
-    );
-
-    const addBtn = screen.getByRole("button", { name: /Add Transaction/i });
-    fireEvent.click(addBtn);
-
-    expect(screen.getByText("Household member")).toBeDefined();
-    expect(screen.getAllByText("Joint / unassigned").length).toBeGreaterThanOrEqual(2);
-    expect(screen.getByText("Michael (Primary)")).toBeDefined();
-    expect(screen.getByText("Sarah (Partner)")).toBeDefined();
+  it("shows the assigned person, or joint when there is none", async () => {
+    renderLedger();
+    await screen.findByText("Hydro One");
+    const rows = screen.getAllByRole("row");
+    const loblaws = rows.find((r) => r.textContent?.includes("Loblaws"))!;
+    const hydro = rows.find((r) => r.textContent?.includes("Hydro One"))!;
+    expect(within(loblaws).getByText("Michael")).toBeDefined();
+    expect(within(hydro).getByText("Joint or unassigned")).toBeDefined();
   });
 
-  it("renders confidence badge for auto-classified transactions", async () => {
-    render(
-      <LedgerWorkspace
-        accounts={mockAccounts}
-        categories={mockCategories}
-        householdMembers={mockMembers}
-        onDataModified={vi.fn()}
-      />
-    );
-
-    await waitFor(() => {
-      expect(screen.getAllByText("92%").length).toBeGreaterThan(0);
-    });
+  it("picks the household member in the transaction form", async () => {
+    renderLedger();
+    fireEvent.click(screen.getByRole("button", { name: /Add transaction/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Household member Joint or unassigned/ }));
+    expect(screen.getByRole("option", { name: "Michael" })).toBeDefined();
+    fireEvent.click(screen.getByRole("option", { name: "Sarah" }));
+    expect(screen.getByRole("button", { name: /^Household member Sarah/ })).toBeDefined();
   });
 
-  it("opens Auto-Classify Uncategorized modal and invokes classification API on confirmation", async () => {
+  it("renders the confidence badge for auto-classified transactions", async () => {
+    renderLedger();
+    await waitFor(() => expect(screen.getAllByText("92%").length).toBeGreaterThan(0));
+  });
+
+  it("opens Auto-classify uncategorized and calls the classification API on confirmation", async () => {
     const onDataModified = vi.fn();
     const autoClassifySpy = vi
       .spyOn(api.classification, "autoClassifyUncategorized")
-      .mockResolvedValue({
-        classified_count: 5,
-        remaining_count: 0,
-      });
+      .mockResolvedValue({ classified_count: 5, remaining_count: 0 });
+    renderLedger({ onDataModified });
 
-    render(
-      <LedgerWorkspace
-        accounts={mockAccounts}
-        categories={mockCategories}
-        householdMembers={mockMembers}
-        onDataModified={onDataModified}
-      />
-    );
-
-    const autoClassifyBtn = screen.getByRole("button", { name: /Auto-Classify Uncategorized/i });
-    fireEvent.click(autoClassifyBtn);
-
-    expect(screen.getByRole("heading", { name: /Auto-Classify Uncategorized/i })).toBeDefined();
-
-    const confirmBtn = screen.getByRole("button", { name: /^Classify Uncategorized$/i });
-    fireEvent.click(confirmBtn);
+    fireEvent.click(screen.getByRole("button", { name: /Auto-classify uncategorized/i }));
+    expect(screen.getByRole("heading", { name: /Auto-classify uncategorized/i })).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: /^Classify uncategorized$/i }));
 
     await waitFor(() => {
-      expect(autoClassifySpy).toHaveBeenCalledWith(
-        expect.objectContaining({
-          min_confidence: 0.75,
-        })
-      );
+      expect(autoClassifySpy).toHaveBeenCalledWith(expect.objectContaining({ min_confidence: 0.75 }));
       expect(screen.getByText("Auto-classification complete")).toBeDefined();
       expect(screen.getByText("5 transactions classified, 0 remaining uncategorized")).toBeDefined();
       expect(onDataModified).toHaveBeenCalled();
@@ -209,59 +193,156 @@ describe("LedgerWorkspace Household Features", () => {
   });
 });
 
-describe("LedgerWorkspace loading and layout", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
+describe("LedgerWorkspace table", () => {
+  beforeEach(() => {
+    mockViewport("desktop");
+    mockList();
   });
 
-  const mockList = () =>
-    vi.spyOn(api, "getTransactions").mockResolvedValue({
-      items: mockTransactions,
-      total: mockTransactions.length,
-      page: 1,
-      page_size: 50,
-    });
+  const showGroup = () => screen.getByRole("group", { name: "Show columns" });
+  const headers = () => screen.getAllByRole("columnheader").map((h) => h.textContent);
 
+  it("toggles Person, Notes and Bank text from the Show chips", async () => {
+    renderLedger();
+    await screen.findByText("Hydro One");
+    expect(headers()).toContain("Person");
+    expect(headers()).not.toContain("Notes");
+    expect(screen.getByText("LOBLAWS #1234 TORONTO").className).toContain("font-mono");
+    expect(screen.queryByText("Weekly shop")).toBeNull();
+
+    fireEvent.click(within(showGroup()).getByRole("button", { name: "Notes" }));
+    expect(headers()).toContain("Notes");
+    expect(screen.getByText("Weekly shop")).toBeDefined();
+
+    fireEvent.click(within(showGroup()).getByRole("button", { name: "Person" }));
+    expect(headers()).not.toContain("Person");
+    expect(screen.queryByText("Joint or unassigned")).toBeNull();
+
+    fireEvent.click(within(showGroup()).getByRole("button", { name: "Bank text" }));
+    expect(screen.queryByText("LOBLAWS #1234 TORONTO")).toBeNull();
+  });
+
+  it("shows checkboxes only in bulk edit, with the bulk actions once rows are selected", async () => {
+    renderLedger();
+    await screen.findByText("Hydro One");
+    expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "Bulk edit" }));
+    expect(screen.getByRole("checkbox", { name: "Select all" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Apply" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select Hydro One, 2026-10-25" }));
+    expect(screen.getByRole("status").textContent).toBe("1 selected");
+    expect(screen.getByRole("button", { name: "Apply" })).toBeDefined();
+    expect(screen.getByRole("textbox", { name: "Payee override" })).toBeDefined();
+    expect(screen.getByRole("checkbox", { name: "Save as rule" })).toBeDefined();
+  });
+
+  it("clears the selection when bulk edit is turned off", async () => {
+    renderLedger();
+    await screen.findByText("Hydro One");
+    const toggle = screen.getByRole("button", { name: "Bulk edit" });
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select all" }));
+    expect(screen.getByRole("status").textContent).toBe("2 selected");
+
+    fireEvent.click(toggle);
+    expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
+    fireEvent.click(toggle);
+    expect(screen.queryByText(/selected$/)).toBeNull();
+    expect(screen.getAllByRole("checkbox").every((b) => !(b as HTMLInputElement).checked)).toBe(true);
+  });
+
+  it("applies a category to the selected rows", async () => {
+    const batch = vi.spyOn(api, "batchCategorize").mockResolvedValue({} as never);
+    renderLedger();
+    await screen.findByText("Hydro One");
+    fireEvent.click(screen.getByRole("button", { name: "Bulk edit" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select Hydro One, 2026-10-25" }));
+    pick(screen.getByRole("button", { name: "Category for selected transactions" }), "Groceries");
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() =>
+      expect(batch).toHaveBeenCalledWith({
+        transaction_ids: ["txn-2"],
+        category_id: "cat-1",
+        normalized_payee: undefined,
+        create_rule: false,
+      })
+    );
+  });
+
+  it("changes a row's category from the inline picker", async () => {
+    const update = vi.spyOn(api, "updateTransaction").mockResolvedValue({} as Transaction);
+    renderLedger();
+    await screen.findByText("Hydro One");
+    pick(screen.getByRole("button", { name: "Category for Hydro One" }), "Groceries");
+    await waitFor(() =>
+      expect(update).toHaveBeenCalledWith("txn-2", { splits: [{ category_id: "cat-1", amount: -120 }] })
+    );
+  });
+
+  it("offers Edit and Split row actions, never a delete", async () => {
+    renderLedger();
+    await screen.findByText("Hydro One");
+    expect(screen.getByRole("button", { name: "Edit Hydro One" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Split Hydro One" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: /delete/i })).toBeNull();
+  });
+
+  it("hides Bulk edit and row actions for people who can only view", async () => {
+    setSession({ user_key: "k", role: "VIEWER", can_edit: false, is_owner: false, can_manage_people: false }, []);
+    renderLedger();
+    await screen.findByText("Hydro One");
+    expect(screen.queryByRole("button", { name: "Bulk edit" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit Hydro One" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Category for Hydro One" }).hasAttribute("disabled")).toBe(true);
+  });
+
+  it("locks rows in closed years: a lock mark, no actions and no selection", async () => {
+    setSession({ user_key: "k", role: "OWNER", can_edit: true, is_owner: true, can_manage_people: true }, [], 2026);
+    renderLedger();
+    await screen.findByText("Hydro One");
+    expect(screen.getAllByRole("img", { name: "In a closed year" })).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: "Edit Hydro One" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Category for Hydro One" }).hasAttribute("disabled")).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Bulk edit" }));
+    expect(
+      (screen.getByRole("checkbox", { name: "Select Hydro One, 2026-10-25" }) as HTMLInputElement).disabled
+    ).toBe(true);
+  });
+});
+
+describe("LedgerWorkspace loading and layout", () => {
   it("renders only the desktop table on wide screens", async () => {
     mockViewport("desktop");
-    vi.spyOn(api, "getTransactions").mockResolvedValue({
-      items: mockTransactions,
-      total: mockTransactions.length,
-      page: 1,
-      page_size: 50,
-    });
-    const { container } = render(
-      <LedgerWorkspace accounts={mockAccounts} categories={mockCategories} onDataModified={vi.fn()} />
-    );
-
+    mockList();
+    const { container } = renderLedger({ householdMembers: undefined });
     await waitFor(() => expect(screen.getAllByText("Hydro One").length).toBe(1));
     expect(container.querySelector("table")).not.toBeNull();
-    expect(screen.getByLabelText("Select all transactions")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Bulk edit" })).toBeDefined();
   });
 
   it("renders the table on tablets, not the phone feed", async () => {
     mockViewport("tablet");
     mockList();
-    const { container } = render(
-      <LedgerWorkspace accounts={mockAccounts} categories={mockCategories} onDataModified={vi.fn()} />
-    );
+    const { container } = renderLedger();
     await waitFor(() => expect(screen.getAllByText("Hydro One").length).toBe(1));
     expect(container.querySelector("table")).not.toBeNull();
-    expect(screen.queryByRole("button", { name: /details and actions/ })).toBeNull();
+    expect(screen.queryByRole("list", { name: "Transactions" })).toBeNull();
   });
 
   it("keeps phone rows read-only and moves Edit, Split and category into a sheet", async () => {
     mockViewport("phone");
     mockList();
     const update = vi.spyOn(api, "updateTransaction").mockResolvedValue({} as Transaction);
-    render(<LedgerWorkspace accounts={mockAccounts} categories={mockCategories} onDataModified={vi.fn()} />);
+    const { container } = renderLedger();
 
-    const row = await screen.findByRole("button", { name: "Hydro One, details and actions" });
+    const row = await screen.findByRole("button", { name: /^Hydro One/ });
+    expect(container.querySelector("ul.money-stack")).not.toBeNull();
     expect(screen.queryByRole("button", { name: "Edit transaction" })).toBeNull();
     expect(screen.queryByRole("button", { name: /Split/ })).toBeNull();
-    // Only the filter; no category select in the rows.
-    expect(screen.getAllByLabelText("Category").length).toBe(1);
+    // Only the filter; no category picker in the rows.
+    expect(screen.getAllByRole("button", { name: /^Category/ }).length).toBe(1);
     expect(screen.queryByRole("checkbox")).toBeNull();
 
     fireEvent.click(row);
@@ -270,38 +351,37 @@ describe("LedgerWorkspace loading and layout", () => {
     expect(screen.getByRole("button", { name: "Edit transaction" })).toBeDefined();
     expect(screen.getByRole("button", { name: "Split transaction" })).toBeDefined();
 
-    fireEvent.change(within(sheet).getByLabelText("Category"), { target: { value: "cat-1" } });
+    pick(within(sheet).getByRole("button", { name: /^Category Uncategorized/ }), "Groceries");
     await waitFor(() =>
       expect(update).toHaveBeenCalledWith("txn-2", { splits: [{ category_id: "cat-1", amount: -120 }] })
     );
   });
 
-  it("shows checkboxes on phones only in select mode", async () => {
+  it("shows checkboxes on phones only in bulk edit, and clears the selection when it's turned off", async () => {
     mockViewport("phone");
     mockList();
-    render(<LedgerWorkspace accounts={mockAccounts} categories={mockCategories} onDataModified={vi.fn()} />);
-    await screen.findByRole("button", { name: "Hydro One, details and actions" });
+    renderLedger();
+    await screen.findByRole("button", { name: /^Hydro One/ });
     expect(screen.queryByRole("checkbox")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Select" }));
-    const boxes = screen.getAllByRole("checkbox", { name: "Select transaction" });
-    expect(boxes.length).toBe(2);
-    fireEvent.click(boxes[0]);
-    expect(screen.getByText("selected")).toBeDefined();
+    const toggle = screen.getByRole("button", { name: "Bulk edit" });
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select Hydro One, 2026-10-25" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select Loblaws, 2026-10-25" }));
+    expect(screen.getByRole("status").textContent).toBe("2 selected");
+    expect(screen.getByRole("button", { name: "Apply" })).toBeDefined();
+
+    fireEvent.click(toggle);
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    fireEvent.click(toggle);
+    expect(screen.queryByText(/selected$/)).toBeNull();
+    expect(screen.getAllByRole("checkbox").every((b) => !(b as HTMLInputElement).checked)).toBe(true);
   });
 
   it("renders only the phone feed on narrow screens", async () => {
     mockViewport("phone");
-    vi.spyOn(api, "getTransactions").mockResolvedValue({
-      items: mockTransactions,
-      total: mockTransactions.length,
-      page: 1,
-      page_size: 50,
-    });
-    const { container } = render(
-      <LedgerWorkspace accounts={mockAccounts} categories={mockCategories} onDataModified={vi.fn()} />
-    );
-
+    mockList();
+    const { container } = renderLedger();
     await waitFor(() => expect(screen.getAllByText("Hydro One").length).toBe(1));
     expect(container.querySelector("table")).toBeNull();
   });
@@ -320,9 +400,7 @@ describe("LedgerWorkspace loading and layout", () => {
       return Promise.resolve({ items: [mockTransactions[1]], total: 1, page: 1, page_size: 50 });
     });
 
-    render(
-      <LedgerWorkspace accounts={mockAccounts} categories={mockCategories} onDataModified={vi.fn()} />
-    );
+    renderLedger();
     await waitFor(() => expect(signals.length).toBe(1));
 
     fireEvent.change(screen.getByLabelText("Search payees, notes and amounts"), {
@@ -338,3 +416,4 @@ describe("LedgerWorkspace loading and layout", () => {
     expect(screen.getByText("Hydro One")).toBeDefined();
   });
 });
+

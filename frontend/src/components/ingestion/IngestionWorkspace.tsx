@@ -17,6 +17,7 @@ import type {
 import { api } from "../../services/api";
 import { Money } from "../common/Money";
 import { HoldingsImportReview } from "./HoldingsImportReview";
+import { Picker, type PickerOption } from "../common/Picker";
 import { formatMoney } from "../../utils/format";
 import {
   type AccountResolutionDraft,
@@ -26,7 +27,6 @@ import {
 import {
   checkboxClass,
   chipTab,
-  compactSelectClass,
   inputClass,
   pageStack,
   primaryButton,
@@ -145,6 +145,29 @@ function resolveCategoryId(
     }
   }
   return suggestedId || "";
+}
+
+/**
+ * The category choices for a row: Uncategorized, then every category. A
+ * suggestion the household's categories don't know is kept as its own option,
+ * so the row still shows what the statement suggested.
+ */
+function categoryOptions(
+  assignedCat: string,
+  item: ParsedTransactionItem,
+  categories: Category[]
+): PickerOption[] {
+  const options: PickerOption[] = [
+    { value: "", category: null },
+    ...categories.map((c) => ({ value: c.id, category: c })),
+  ];
+  if (assignedCat && !categories.some((c) => c.id === assignedCat) && item.suggested_category_name) {
+    options.splice(1, 0, {
+      value: assignedCat,
+      category: { name: item.suggested_category_name, color: item.suggested_category_color },
+    });
+  }
+  return options;
 }
 
 function getEffectiveCategory(
@@ -988,19 +1011,14 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
                         )}
                         <span className="text-sub">·</span>
 
-                        <select
+                        <Picker
+                          variant="field"
+                          label="Category"
                           value={assignedCat}
-                          onChange={(e) => handleCategoryChange(rowKey, e.target.value)}
-                          aria-label="Category"
-                          className={`basis-full min-w-0 ${compactSelectClass}`}
-                        >
-                          <option value="">Uncategorized</option>
-                          {categories.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.name}
-                            </option>
-                          ))}
-                        </select>
+                          onChange={(v) => handleCategoryChange(rowKey, v)}
+                          options={categoryOptions(assignedCat, item, categories)}
+                          className="basis-full"
+                        />
 
                         {item.in_closed_period ? (
                           <span className={`${chip} bg-surface-subtle text-sub`} title="This year is closed; the row is skipped">
@@ -1103,19 +1121,13 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
                       </div>
 
                       <div className="w-[132px] lg:w-[156px] shrink-0">
-                        <select
+                        <Picker
+                          variant="inline"
+                          ariaLabel={`Category for ${item.normalized_payee}`}
                           value={assignedCat}
-                          onChange={(e) => handleCategoryChange(rowKey, e.target.value)}
-                          aria-label="Category"
-                          className={`w-full ${compactSelectClass}`}
-                        >
-                          <option value="">Uncategorized</option>
-                          {categories.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.name}
-                            </option>
-                          ))}
-                        </select>
+                          onChange={(v) => handleCategoryChange(rowKey, v)}
+                          options={categoryOptions(assignedCat, item, categories)}
+                        />
                       </div>
 
                       <div className="w-[100px] lg:w-[14%] shrink-0">

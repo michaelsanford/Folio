@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Plus, Edit2, Trash2, Info, Users, UserRound, X, Lock, Eye, EyeOff, MoreHorizontal, Palette, type LucideIcon } from "lucide-react";
+import { Plus, Edit2, Trash2, Info, Users, Check, X, Lock, Eye, EyeOff, MoreHorizontal, Palette, type LucideIcon } from "lucide-react";
 import type { Account, AccountType, AccountVisibility, HouseholdMember } from "../../types";
 import { api } from "../../services/api";
 import {
@@ -17,6 +17,7 @@ import { InstitutionAutocomplete } from "./InstitutionAutocomplete";
 import { Money } from "../common/Money";
 import { Stat, Stats } from "../common/Stat";
 import { NumberField } from "../common/NumberField";
+import { MemberAvatar, MemberName, type MemberLike } from "../common/MemberName";
 import { CreditUsage } from "./CreditUsage";
 import { useCanEdit, useSession } from "../../hooks/useSession";
 import { useIsPhone } from "../../hooks/useMediaQuery";
@@ -24,7 +25,6 @@ import { ActionSheet, type SheetAction } from "../common/ActionSheet";
 import {
   chipTab,
   iconButton,
-  infoChip,
   inputClass,
   loneText,
   modalOverlay,
@@ -88,50 +88,49 @@ const VISIBILITY_OPTIONS: ReadonlyArray<VisibilityOption> = [
 const visibilityOption = (v: AccountVisibility | null | undefined): VisibilityOption =>
   VISIBILITY_OPTIONS.find((o) => o.value === (v ?? "HOUSEHOLD")) ?? VISIBILITY_OPTIONS[0];
 
-/** Who can see an account: Household, Totals only or Private, with its icon. */
-const VisibilityChip: React.FC<{ visibility: AccountVisibility | null | undefined }> = ({ visibility }) => {
+/** Who can see an account: Household, Totals only or Private, as plain text with its icon. */
+const VisibilityLabel: React.FC<{ visibility: AccountVisibility | null | undefined }> = ({ visibility }) => {
   const opt = visibilityOption(visibility);
   const Icon = opt.icon;
   return (
-    <span className={`${infoChip} ${opt.tint}`} title={opt.hint}>
+    <span className="inline-flex max-w-full items-center gap-1.5 text-sm text-sub break-words" title={opt.hint}>
       <Icon className="w-4 h-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
       {opt.label}
     </span>
   );
 };
 
-/** A member's colour washed over the surface, for their owner chip. */
-const memberTint = (color: string | null | undefined) =>
-  `color-mix(in srgb, ${color || "#6b7280"} 22%, var(--bg-surface))`;
+/** The account's owners as people: a household member where we know them, else the name the server sent. */
+function accountOwners(acc: Account, members: HouseholdMember[] | undefined): MemberLike[] {
+  const ids = acc.owner_member_ids ?? [];
+  const names = acc.owner_names ?? [];
+  if (ids.length === 0) return names.map((name) => ({ name }));
+  return ids.flatMap((id, i) => {
+    const member = members?.find((m) => m.id === id);
+    if (member) return [member];
+    return names[i] ? [{ id, name: names[i] }] : [];
+  });
+}
 
-/** Who owns an account, tinted with the first owner's colour; "Shared" when nobody does. */
-const OwnerChip: React.FC<{ acc: Account; members: HouseholdMember[] | undefined }> = ({ acc, members }) => {
-  const label = ownerLabel(acc, members);
-  if (label === "Shared") {
+/** Who owns an account: each owner's avatar and name as plain text; "Shared" when nobody does. */
+const AccountOwners: React.FC<{ acc: Account; members: HouseholdMember[] | undefined }> = ({ acc, members }) => {
+  const owners = accountOwners(acc, members);
+  if (owners.length === 0) {
     return (
-      <span className={`${infoChip} bg-surface-subtle`}>
+      <span className="inline-flex items-center gap-1.5 text-sm text-sub">
         <Users className="w-4 h-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
         Shared
       </span>
     );
   }
-  const first = members?.find((m) => m.id === (acc.owner_member_ids ?? [])[0]);
   return (
-    <span className={infoChip} style={{ backgroundColor: memberTint(first?.color) }}>
-      <UserRound className="w-4 h-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-      {label}
+    <span className="inline-flex max-w-full flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+      {owners.map((owner, i) => (
+        <MemberName key={owner.id ?? `${owner.name}-${i}`} member={owner} />
+      ))}
     </span>
   );
 };
-
-/** Who owns the account, for its card. */
-function ownerLabel(acc: Account, members: HouseholdMember[] | undefined): string {
-  const names =
-    acc.owner_names && acc.owner_names.length > 0
-      ? acc.owner_names
-      : (acc.owner_member_ids ?? []).map((id) => members?.find((m) => m.id === id)?.name).filter(Boolean);
-  return names.length > 0 ? names.join(" & ") : "Shared";
-}
 
 const MINIMUM_PAYMENT_MODES: ReadonlyArray<readonly [MinimumPaymentMode, string]> = [
   ["INTEREST", "Interest only"],
@@ -579,9 +578,9 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
 
                   {/* Who owns it and who can see it */}
                   <div className="mt-4 flex flex-wrap items-center gap-2">
-                    <OwnerChip acc={acc} members={householdMembers} />
+                    <AccountOwners acc={acc} members={householdMembers} />
                     {(sharedHousehold || (acc.visibility ?? "HOUSEHOLD") !== "HOUSEHOLD") && (
-                      <VisibilityChip visibility={acc.visibility} />
+                      <VisibilityLabel visibility={acc.visibility} />
                     )}
                   </div>
                 </div>
@@ -685,13 +684,15 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
                           type="button"
                           aria-pressed={selected}
                           onClick={() => toggleOwner(m.id)}
-                          className={`min-h-11 md:min-h-9 px-4 py-1 inline-flex items-center gap-2 rounded-full text-base md:text-sm transition-colors cursor-pointer ${
-                            selected ? "text-main font-semibold" : "bg-surface-subtle text-sub hover:text-main"
+                          className={`min-h-11 md:min-h-9 px-3 py-1 inline-flex max-w-full items-center gap-2 rounded-lg border text-left text-base md:text-sm break-words transition-colors cursor-pointer ${
+                            selected
+                              ? "border-[var(--accent-primary)] text-main font-semibold"
+                              : "border-control text-sub hover:text-main"
                           }`}
-                          style={selected ? { backgroundColor: memberTint(m.color) } : undefined}
                         >
-                          <UserRound className="w-4 h-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-                          {m.name}
+                          <MemberAvatar member={m} size={20} />
+                          <span className="min-w-0">{m.name}</span>
+                          {selected && <Check className="w-4 h-4 shrink-0 text-accent-subtle" strokeWidth={2} aria-hidden="true" />}
                         </button>
                       );
                     })}

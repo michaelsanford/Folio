@@ -86,8 +86,25 @@ describe("AccountsManagerView Household Features", () => {
       />
     );
 
-    expect(screen.getByText("Michael")).toBeDefined();
+    const michael = screen.getByText("Michael");
+    // A person is their avatar and name as plain text, not a tinted pill.
+    expect(michael.parentElement?.querySelector("[data-initials]")?.textContent).toBe("M");
+    expect(michael.parentElement?.getAttribute("style")).toBeNull();
     expect(screen.getByText("Shared")).toBeDefined();
+  });
+
+  it("lists every owner of a jointly owned account by name", () => {
+    render(
+      <AccountsManagerView
+        accounts={[{ ...mockAccounts[0], owner_member_ids: ["member-1", "member-2"] }]}
+        householdMembers={mockMembers}
+        onAccountsModified={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText("Michael")).toBeDefined();
+    expect(screen.getByText("Sarah")).toBeDefined();
+    expect(screen.queryByText("Michael & Sarah")).toBeNull();
   });
 
   it("offers every member as an owner, without guidance text", () => {

@@ -30,6 +30,9 @@ import { useCanEdit } from "../../hooks/useSession";
 import { getSession } from "../../utils/session";
 import { useIsPhone } from "../../hooks/useMediaQuery";
 import { ActionSheet } from "../common/ActionSheet";
+import { CategoryChip, type CategoryStyleLike } from "../common/CategoryChip";
+import { MemberName } from "../common/MemberName";
+import { Picker, type PickerOption } from "../common/Picker";
 import {
   chipTab,
   dangerIconButton,
@@ -186,6 +189,14 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
   onDataModified,
 }) => {
   const canEdit = useCanEdit();
+  const categoryById = new Map(categories.map((c) => [c.id, c]));
+  /** A breakdown row's category as a chip: its stored colour and icon, or Uncategorized. */
+  const breakdownCategory = (row: { category_id: string; category_name: string }): CategoryStyleLike | null =>
+    row.category_id === "uncategorized" ? null : categoryById.get(row.category_id) ?? { name: row.category_name };
+  const memberOptions: PickerOption[] = householdMembers.map((m) => ({
+    value: m.id,
+    member: { id: m.id, name: m.name, color: m.color },
+  }));
   const [goals, setGoals] = useState<Goal[]>([]);
   const [selectedMemberId, setSelectedMemberId] = useState<string>("ALL");
   const [typeFilter, setTypeFilter] = useState<string>("ALL");
@@ -422,21 +433,17 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
         </div>
 
         <div className="flex items-center flex-wrap gap-2">
-          <label className="flex items-center gap-2 text-sm text-sub">
-            <span>Household</span>
-            <select
+          <div className="flex items-center gap-2 text-sm text-sub min-w-0">
+            <span aria-hidden="true">Household</span>
+            <Picker
+              variant="inline"
+              ariaLabel="Household"
               value={selectedMemberId}
-              onChange={(e) => setSelectedMemberId(e.target.value)}
-              className={`${inputCls} w-auto cursor-pointer`}
-            >
-              <option value="ALL">Entire household</option>
-              {householdMembers.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.name} ({m.role || "Member"})
-                </option>
-              ))}
-            </select>
-          </label>
+              onChange={setSelectedMemberId}
+              options={[{ value: "ALL", label: "Entire household" }, ...memberOptions]}
+              className="text-main"
+            />
+          </div>
 
           <button onClick={handleOpenCalculator} className={btnSecondary}>
             <Calculator className="w-4 h-4 text-sub" strokeWidth={1.5} />
@@ -551,15 +558,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                       </div>
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mt-1 text-sm text-sub">
                         <span>{meta.label}</span>
-                        {owner && (
-                          <span className="inline-flex items-center gap-1.5 text-sub">
-                            <span
-                              className="w-1.5 h-1.5 rounded-full shrink-0"
-                              style={{ backgroundColor: owner.color || "var(--text-secondary)" }}
-                            />
-                            {owner.name}
-                          </span>
-                        )}
+                        {owner && <MemberName member={owner} size={18} />}
                       </div>
                     </div>
 
@@ -774,7 +773,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                               className="size-5 shrink-0 rounded-md border-default text-accent-main focus:ring-accent-main"
                             />
                             <span className="flex-1 min-w-0">
-                              <span className="block text-main break-words">{row.category_name}</span>
+                              <CategoryChip category={breakdownCategory(row)} />
                               <span className="block text-sm text-sub">
                                 {isIncluded ? "Included" : "Excluded (discretionary)"}
                               </span>
@@ -815,8 +814,8 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                                 className="rounded-md border-default text-accent-main focus:ring-accent-main cursor-pointer"
                               />
                             </td>
-                            <td className="px-2 sm:px-3 text-main break-words">
-                              {row.category_name}
+                            <td className="py-2 px-2 sm:px-3 min-w-0">
+                              <CategoryChip category={breakdownCategory(row)} />
                             </td>
                             <td className="px-2 sm:px-3 text-right whitespace-nowrap">
                               <Money value={row.monthly_average} className="text-main" />
@@ -951,21 +950,12 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className={labelCls}>Owner</label>
-                  <select
+                  <Picker
+                    label="Owner"
                     value={goalForm.owner_member_id}
-                    onChange={(e) =>
-                      setGoalForm({ ...goalForm, owner_member_id: e.target.value })
-                    }
-                    className={inputCls}
-                  >
-                    <option value="">Joint / entire household</option>
-                    {householdMembers.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.name}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(v) => setGoalForm({ ...goalForm, owner_member_id: v })}
+                    options={[{ value: "", label: "Joint / entire household" }, ...memberOptions]}
+                  />
                 </div>
 
                 <div>

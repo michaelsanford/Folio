@@ -6,6 +6,7 @@ import { useSession } from "../../hooks/useSession";
 import { PeoplePanel, ROLE_HINTS, ROLE_LABELS } from "./PeoplePanel";
 import { useIsPhone } from "../../hooks/useMediaQuery";
 import { ActionSheet, type SheetAction } from "../common/ActionSheet";
+import { MemberAvatar } from "../common/MemberName";
 import {
   compactSelectClass,
   dangerIconButton,
@@ -286,12 +287,7 @@ export const HouseholdModal: React.FC<HouseholdModalProps> = ({
                     }`}
                   >
                     <div className="flex items-center gap-3 min-w-0">
-                      <div
-                        className="w-9 h-9 rounded-full flex items-center justify-center font-medium text-sm text-white shrink-0"
-                        style={{ backgroundColor: m.color || "#3B82F6" }}
-                      >
-                        {m.name.substring(0, 1).toUpperCase()}
-                      </div>
+                      <MemberAvatar member={m} size={28} />
                       <div className="min-w-0">
                         <div className="font-medium text-base text-main break-words">{m.name}</div>
                         <div className="text-sm text-sub break-words">

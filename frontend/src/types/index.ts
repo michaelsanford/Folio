@@ -1,3 +1,5 @@
+import type { CategoryColor, CategoryIcon } from "../constants/categoryStyle";
+
 import type { AvatarChoice } from "../utils/avatarPref";
 
 export type AccountType =
@@ -69,23 +71,19 @@ export type AccountVisibility = "HOUSEHOLD" | "TOTALS" | "PRIVATE";
 
 export type CategoryType = "INCOME" | "EXPENSE" | "TRANSFER";
 
+/** Flat: no subcategories. Colour and icon come from constants/categoryStyle. */
 export interface Category {
   id: string;
-  parent_id?: string | null;
   name: string;
   slug: string;
-  icon?: string;
-  color?: string;
+  icon: CategoryIcon;
+  color: CategoryColor;
   type: CategoryType;
   is_budgeted: boolean;
   is_rollover: boolean;
   sort_order: number;
   created_at: string;
   updated_at: string;
-}
-
-export interface CategoryTree extends Category {
-  children: CategoryTree[];
 }
 
 export type TransactionStatus = "PENDING" | "CLEARED" | "RECONCILED";
@@ -896,6 +894,8 @@ export interface UiPreferences {
   dashboard_hidden_account_ids?: string[];
   /** The person's avatar; absent until they choose one. */
   avatar?: AvatarChoice;
+  /** Optional columns and details shown per table (the "Show" chips). */
+  table_columns?: Partial<Record<"ledger", string[]>>;
 }
 
 export interface PreferencesResponse {

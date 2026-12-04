@@ -7,6 +7,7 @@ import { useFormatPrefs } from "./useFormatPrefs";
 import { useHiddenAccounts } from "./useHiddenAccounts";
 import { setHiddenAccounts } from "../utils/dashboardFilter";
 import { setAvatarPref } from "../utils/avatarPref";
+import { setTableColumns, useTableColumns } from "../utils/tableColumnsPref";
 import { useAvatarPref } from "./useAvatar";
 import type { NumberFormatPreferences, PreferencesResponse, UiPreferences } from "../types";
 
@@ -34,7 +35,8 @@ const fromServerFormat = (p: NumberFormatPreferences): NumberFormatPrefs =>
 
 /**
  * Keeps appearance settings (theme, colour mode, type style, number format,
- * collapsed sidebar), the avatar and the dashboard's hidden accounts in the signed-in user's profile, so they follow the user
+ * collapsed sidebar), the avatar, the dashboard's hidden accounts and the
+ * columns shown in each table in the signed-in user's profile, so they follow the user
  * to any device or browser.
  *
  * localStorage still paints the first frame (the sign-in screen included).
@@ -61,6 +63,7 @@ export function usePreferencesSync(enabled: boolean, initial?: PreferencesRespon
   const format = useFormatPrefs();
   const hiddenAccounts = useHiddenAccounts();
   const avatar = useAvatarPref();
+  const tableColumns = useTableColumns();
 
   const current = useMemo<UiPreferences>(
     () => ({
@@ -71,8 +74,9 @@ export function usePreferencesSync(enabled: boolean, initial?: PreferencesRespon
       sidebar_collapsed: sidebarCollapsed,
       dashboard_hidden_account_ids: [...hiddenAccounts],
       ...(avatar ? { avatar } : {}),
+      ...(Object.keys(tableColumns).length ? { table_columns: tableColumns } : {}),
     }),
-    [theme, mode, typeStyle, format, sidebarCollapsed, hiddenAccounts, avatar]
+    [theme, mode, typeStyle, format, sidebarCollapsed, hiddenAccounts, avatar, tableColumns]
   );
   const serialized = JSON.stringify(current);
 
@@ -115,6 +119,7 @@ export function usePreferencesSync(enabled: boolean, initial?: PreferencesRespon
         if (typeof saved.sidebar_collapsed === "boolean") setSidebarCollapsed(saved.sidebar_collapsed);
         if (Array.isArray(saved.dashboard_hidden_account_ids)) setHiddenAccounts(saved.dashboard_hidden_account_ids);
         if (saved.avatar) setAvatarPref(saved.avatar);
+        if (saved.table_columns) setTableColumns(saved.table_columns);
         // What the profile now holds, merged over this device's values: the
         // re-render that applies it is then not mistaken for a new change. Any
         // field the profile lacked differs, and is saved to fill it in.

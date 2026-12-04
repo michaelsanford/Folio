@@ -4,11 +4,13 @@ import { AccountIcon } from "../common/AccountIcon";
 import { Money } from "../common/Money";
 import { Figures } from "../common/Figures";
 import { Stat, Stats } from "../common/Stat";
+import { CategoryChip } from "../common/CategoryChip";
 import { AccountFilterBar } from "./AccountFilterBar";
 import { CreditUsage } from "../accounts/CreditUsage";
 import { isAssetAccount } from "../../constants/canadianAccountTypes";
 import { useChartTheme } from "../../hooks/useChartTheme";
 import { useIsPhone } from "../../hooks/useMediaQuery";
+import { resolveCategoryColor } from "../../constants/categoryStyle";
 import { formatMoney, formatMoneyCompact, getDateLocale } from "../../utils/format";
 import type { Account, DashboardAnalyticsResponse } from "../../types";
 import {
@@ -141,8 +143,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   };
 
   // Cash flow: the one place category colours appear. Income leads in the accent,
-  // pass-through nodes stay neutral, categories keep the colours their owners chose.
-  const categoryColors = new Map(category_spending.map((c) => [c.category_name, c.category_color]));
+  // pass-through nodes stay neutral, categories keep the colours their owners chose
+  // (resolved to concrete values, since the chart canvas can't read CSS variables).
+  const categoryColors = new Map(
+    category_spending
+      .filter((c) => c.category_id !== "uncategorized")
+      .map((c) => [c.category_name, resolveCategoryColor(c.category_color)])
+  );
   const nodeColor = (name: string): string => {
     if (/income/i.test(name)) return chartTheme.accentColor;
     if (/savings/i.test(name)) return chartTheme.positiveColor;
@@ -332,12 +339,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               category_spending.map((cat) => (
                 <div key={cat.category_id}>
                   <div className="flex items-start justify-between gap-3 text-sm">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className="w-2 h-2 rounded-full shrink-0"
-                        style={{ backgroundColor: cat.category_color }}
+                    <div className="min-w-0">
+                      <CategoryChip
+                        category={
+                          cat.category_id === "uncategorized"
+                            ? null
+                            : { name: cat.category_name, color: cat.category_color, icon: cat.category_icon }
+                        }
                       />
-                      <span className="text-main break-words">{cat.category_name}</span>
                     </div>
                     <div className="shrink-0 flex items-baseline gap-2">
                       <Money value={cat.amount} cents={false} className="text-sub" />

@@ -1394,3 +1394,11 @@ summary,
   .ticker-track { animation: none; }
   .ticker-item[data-flash="true"] { animation: none; }
 }
+
+/* =========================================================
+   Category chips
+   ========================================================= */
+/* High contrast: a chip's tint alone is too soft an edge; outline it. */
+[data-theme="high-contrast"] .category-chip:not([data-uncategorized]) {
+  box-shadow: inset 0 0 0 1px var(--border-default);
+}
