@@ -142,9 +142,11 @@ def test_build_csp_stays_importable_from_main():
     assert _build_csp() == sh.build_csp()
 
 
-def test_permissions_policy_denies_all_but_clipboard_write():
+def test_permissions_policy_denies_all_but_allowed_self_features():
     entries = dict(e.split("=", 1) for e in sh.PERMISSIONS_POLICY.split(", "))
     assert entries.pop("clipboard-write") == "(self)"
+    assert entries.pop("publickey-credentials-create") == "(self)"
+    assert entries.pop("publickey-credentials-get") == "(self)"
     assert entries["camera"] == "()" and entries["fullscreen"] == "()"
     assert set(entries.values()) == {"()"}
 

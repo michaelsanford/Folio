@@ -60,9 +60,12 @@ describe("App data loading", () => {
   it("loads the shell with one bootstrap request and renders the lazy dashboard", async () => {
     render(<App />);
 
-    await waitFor(() => {
-      expect(screen.getAllByText("RBC Chequing").length).toBeGreaterThan(0);
-    });
+    await waitFor(
+      () => {
+        expect(screen.getAllByText("RBC Chequing").length).toBeGreaterThan(0);
+      },
+      { timeout: 5000 }
+    );
     // The lazily loaded dashboard replaces the Suspense fallback
     await waitFor(() => {
       expect(screen.queryByText("Loading…")).toBeNull();

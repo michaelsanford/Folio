@@ -602,6 +602,30 @@ export interface CognitoAuthResponse {
   qr_data_uri?: string | null;
 }
 
+export interface CognitoPasskeyBeginResponse {
+  session: string;
+  username: string;
+  options: Record<string, unknown>;
+}
+
+export interface PasskeyInfo {
+  credential_id: string;
+  friendly_name: string;
+  relying_party_id?: string | null;
+  authenticator_attachment?: string | null;
+  transports: string[];
+  created_at?: string | null;
+}
+
+export interface PasskeyListResponse {
+  enabled: boolean;
+  passkeys: PasskeyInfo[];
+}
+
+export interface PasskeyRegisterBeginResponse {
+  options: Record<string, unknown>;
+}
+
 
 // ---------------------------------------------------------------- Investments
 

@@ -436,3 +436,163 @@ def test_cognito_refresh_status_and_logout(unauthenticated_client, monkeypatch):
     logout_cookies = logout_resp.headers.get_list("set-cookie")
     assert any(COOKIE_NAME in c and "Max-Age=0" in c for c in logout_cookies)
     assert any(REFRESH_COOKIE_NAME in c and "Max-Age=0" in c for c in logout_cookies)
+
+
+def test_cognito_passkey_login_happy_path(unauthenticated_client, monkeypatch):
+    _enable_test_cognito()
+    mock_client = MagicMock()
+    monkeypatch.setattr("app.core.cognito.get_cognito_client", lambda: mock_client)
+
+    request_options = {
+        "challenge": "dGVzdC1jaGFsbGVuZ2U",
+        "rpId": "d111111abcdef8.cloudfront.net",
+        "timeout": 60000,
+        "userVerification": "required",
+        "allowCredentials": [{"type": "public-key", "id": "Y3JlZC0x"}],
+    }
+    mock_client.initiate_auth.return_value = {
+        "ChallengeName": "WEB_AUTHN",
+        "Session": "webauthn-sess-1",
+        "ChallengeParameters": {
+            "USERNAME": "cognito-internal-user",
+            "CREDENTIAL_REQUEST_OPTIONS": (
+                '{"challenge":"dGVzdC1jaGFsbGVuZ2U","rpId":"d111111abcdef8.cloudfront.net",'
+                '"timeout":60000,"userVerification":"required",'
+                '"allowCredentials":[{"type":"public-key","id":"Y3JlZC0x"}]}'
+            ),
+        },
+    }
+    mock_client.respond_to_auth_challenge.return_value = {
+        "AuthenticationResult": {
+            "AccessToken": "passkey-access-jwt",
+            "RefreshToken": "passkey-refresh-jwt",
+            "ExpiresIn": 3600,
+        }
+    }
+
+    begin_resp = unauthenticated_client.post(
+        "/api/auth/cognito/passkey/begin",
+        json={"email": "Owner@Example.com"},
+    )
+    assert begin_resp.status_code == 200
+    begin_data = begin_resp.json()
+    assert begin_data["session"] == "webauthn-sess-1"
+    assert begin_data["username"] == "cognito-internal-user"
+    assert begin_data["options"] == request_options
+    mock_client.initiate_auth.assert_called_once_with(
+        AuthFlow="USER_AUTH",
+        ClientId="client_test_123",
+        AuthParameters={"USERNAME": "owner@example.com", "PREFERRED_CHALLENGE": "WEB_AUTHN"},
+    )
+
+    assertion = {
+        "id": "Y3JlZC0x",
+        "rawId": "Y3JlZC0x",
+        "type": "public-key",
+        "response": {
+            "clientDataJSON": "mock-client-data",
+            "authenticatorData": "mock-auth-data",
+            "signature": "mock-sig",
+        },
+        "clientExtensionResults": {"pqcHint": "preserved"},
+    }
+    complete_resp = unauthenticated_client.post(
+        "/api/auth/cognito/passkey/complete",
+        json={
+            "username": begin_data["username"],
+            "email": "owner@example.com",
+            "session": begin_data["session"],
+            "credential": assertion,
+        },
+        headers={"X-Forwarded-Proto": "https"},
+    )
+    assert complete_resp.status_code == 200
+    assert complete_resp.json()["status"] == "authenticated"
+    assert complete_resp.json()["username"] == "owner@example.com"
+    assert "access_token" not in complete_resp.text
+    assert "refresh_token" not in complete_resp.text
+
+    call_kwargs = mock_client.respond_to_auth_challenge.call_args.kwargs
+    assert call_kwargs["ChallengeName"] == "WEB_AUTHN"
+    assert call_kwargs["Session"] == "webauthn-sess-1"
+    assert call_kwargs["ChallengeResponses"]["USERNAME"] == "cognito-internal-user"
+    import json as _json
+    assert _json.loads(call_kwargs["ChallengeResponses"]["CREDENTIAL"]) == assertion
+
+    set_cookies = complete_resp.headers.get_list("set-cookie")
+    assert any(COOKIE_NAME in c and "HttpOnly" in c and "Secure" in c for c in set_cookies)
+    assert any(REFRESH_COOKIE_NAME in c and "HttpOnly" in c and "Secure" in c for c in set_cookies)
+
+
+def test_cognito_passkey_login_anti_enumeration_and_rate_limit(unauthenticated_client, monkeypatch):
+    _enable_test_cognito()
+    mock_client = MagicMock()
+    monkeypatch.setattr("app.core.cognito.get_cognito_client", lambda: mock_client)
+
+    # User without a passkey (SELECT_CHALLENGE), missing user, and NotAuthorizedException
+    # must all produce identical 401 status and message.
+    mock_client.initiate_auth.return_value = {
+        "ChallengeName": "SELECT_CHALLENGE",
+        "Session": "sel-sess",
+    }
+    r_no_passkey = unauthenticated_client.post(
+        "/api/auth/cognito/passkey/begin",
+        json={"email": "nopasskey@example.com"},
+    )
+
+    mock_client.initiate_auth.side_effect = _cognito_client_error("UserNotFoundException", "Missing")
+    r_missing = unauthenticated_client.post(
+        "/api/auth/cognito/passkey/begin",
+        json={"email": "missing@example.com"},
+    )
+
+    mock_client.initiate_auth.side_effect = _cognito_client_error("NotAuthorizedException", "Denied")
+    r_denied = unauthenticated_client.post(
+        "/api/auth/cognito/passkey/begin",
+        json={"email": "owner@example.com"},
+    )
+
+    assert r_no_passkey.status_code == 401
+    assert r_missing.status_code == 401
+    assert r_denied.status_code == 401
+    assert r_no_passkey.json()["detail"] == r_missing.json()["detail"] == r_denied.json()["detail"]
+
+    # Repeated 401 attempts trigger 429 rate limiting
+    statuses = [
+        unauthenticated_client.post(
+            "/api/auth/cognito/passkey/begin",
+            json={"email": "owner@example.com"},
+        ).status_code
+        for _ in range(10)
+    ]
+    assert 429 in statuses
+
+
+def test_cognito_passkey_complete_rejects_malformed_and_oversized_credentials(unauthenticated_client):
+    _enable_test_cognito()
+
+    malformed = unauthenticated_client.post(
+        "/api/auth/cognito/passkey/complete",
+        json={
+            "username": "owner@example.com",
+            "session": "sess-1",
+            "credential": {"id": "only-id"},
+        },
+    )
+    assert malformed.status_code == 422
+
+    oversized = unauthenticated_client.post(
+        "/api/auth/cognito/passkey/complete",
+        json={
+            "username": "owner@example.com",
+            "session": "sess-1",
+            "credential": {
+                "id": "c1",
+                "rawId": "c1",
+                "type": "public-key",
+                "response": {"clientDataJSON": "x" * 70_000},
+            },
+        },
+    )
+    assert oversized.status_code == 422
+

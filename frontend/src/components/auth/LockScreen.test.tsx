@@ -1,11 +1,16 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import React from "react";
 import { LockScreen } from "./LockScreen";
 import { api } from "../../services/api";
+import * as webauthn from "../../utils/webauthn";
 
 describe("LockScreen Component", () => {
   beforeEach(() => {
+    vi.restoreAllMocks();
+    localStorage.clear();
+  });
+  afterEach(() => {
     vi.restoreAllMocks();
   });
   it("renders master passphrase input and lock branding", () => {
@@ -202,5 +207,87 @@ describe("LockScreen Component", () => {
       });
       expect(onUnlocked).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it("hides the passkey button when WebAuthn is unsupported", () => {
+    vi.spyOn(webauthn, "isPasskeySupported").mockReturnValue(false);
+    render(<LockScreen onUnlocked={vi.fn()} authMode="cognito" />);
+    expect(screen.queryByRole("button", { name: /Use a passkey/i })).toBeNull();
+  });
+
+  it("prompts for email before starting passkey sign-in", () => {
+    vi.spyOn(webauthn, "isPasskeySupported").mockReturnValue(true);
+    const beginSpy = vi.spyOn(api.auth, "cognitoPasskeyBegin");
+
+    render(<LockScreen onUnlocked={vi.fn()} authMode="cognito" />);
+    fireEvent.click(screen.getByRole("button", { name: /Use a passkey/i }));
+
+    expect(screen.getByRole("alert").textContent).toMatch(/Enter your email address/i);
+    expect(beginSpy).not.toHaveBeenCalled();
+  });
+
+  it("completes single-step Cognito passkey sign-in and remembers email", async () => {
+    const onUnlocked = vi.fn();
+    vi.spyOn(webauthn, "isPasskeySupported").mockReturnValue(true);
+    localStorage.setItem("folio:last-email", "Owner@Example.com");
+
+    const beginSpy = vi.spyOn(api.auth, "cognitoPasskeyBegin").mockResolvedValueOnce({
+      session: "pk-sess",
+      username: "cognito-u1",
+      options: { challenge: "Y2hhbGxlbmdl" },
+    });
+    const assertion = {
+      id: "cred-1",
+      rawId: "cred-1",
+      type: "public-key",
+      response: { clientDataJSON: "a", authenticatorData: "b", signature: "c" },
+    };
+    const assertSpy = vi.spyOn(webauthn, "getPasskeyAssertion").mockResolvedValueOnce(assertion);
+    const completeSpy = vi.spyOn(api.auth, "cognitoPasskeyComplete").mockResolvedValueOnce({
+      status: "authenticated",
+      username: "owner@example.com",
+    });
+
+    render(<LockScreen onUnlocked={onUnlocked} authMode="cognito" />);
+    const emailInput = screen.getByLabelText("Email address") as HTMLInputElement;
+    expect(emailInput.value).toBe("Owner@Example.com");
+
+    fireEvent.click(screen.getByRole("button", { name: /Use a passkey/i }));
+
+    await waitFor(() => {
+      expect(beginSpy).toHaveBeenCalledWith("owner@example.com");
+      expect(assertSpy).toHaveBeenCalledWith({ challenge: "Y2hhbGxlbmdl" });
+      expect(completeSpy).toHaveBeenCalledWith({
+        username: "cognito-u1",
+        email: "owner@example.com",
+        session: "pk-sess",
+        credential: assertion,
+      });
+      expect(onUnlocked).toHaveBeenCalledTimes(1);
+    });
+    expect(localStorage.getItem("folio:last-email")).toBe("owner@example.com");
+  });
+
+  it("silently resets when the user cancels the browser passkey prompt", async () => {
+    vi.spyOn(webauthn, "isPasskeySupported").mockReturnValue(true);
+    vi.spyOn(api.auth, "cognitoPasskeyBegin").mockResolvedValueOnce({
+      session: "pk-sess",
+      username: "owner@example.com",
+      options: { challenge: "Y2hhbGxlbmdl" },
+    });
+    vi.spyOn(webauthn, "getPasskeyAssertion").mockRejectedValueOnce(
+      new DOMException("Cancelled", "NotAllowedError")
+    );
+
+    render(<LockScreen onUnlocked={vi.fn()} authMode="cognito" />);
+    fireEvent.change(screen.getByLabelText("Email address"), {
+      target: { value: "owner@example.com" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Use a passkey/i }));
+
+    await waitFor(() => {
+      expect((screen.getByRole("button", { name: /Use a passkey/i }) as HTMLButtonElement).disabled).toBe(false);
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

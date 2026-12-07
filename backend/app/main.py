@@ -50,6 +50,7 @@ from app.api.household import router as household_router  # noqa: E402
 from app.api.goals import router as goals_router  # noqa: E402
 from app.api.classification import router as classification_router  # noqa: E402
 from app.api.preferences import router as preferences_router  # noqa: E402
+from app.api.passkeys import router as passkeys_router  # noqa: E402
 from app.api.people import router as people_router  # noqa: E402
 from app.api.periods import router as periods_router  # noqa: E402
 from app.core.period_lock import PeriodClosedError  # noqa: E402 - also registers the lock listener
@@ -301,6 +302,7 @@ app.include_router(goals_router, prefix=settings.API_V1_STR, dependencies=[Depen
 app.include_router(classification_router, prefix=settings.API_V1_STR, dependencies=[Depends(authorize)])
 app.include_router(bootstrap_router, prefix=settings.API_V1_STR, dependencies=[Depends(authorize)])
 app.include_router(preferences_router, prefix=settings.API_V1_STR, dependencies=[Depends(authorize)])
+app.include_router(passkeys_router, prefix=settings.API_V1_STR, dependencies=[Depends(authorize)])
 app.include_router(people_router, prefix=settings.API_V1_STR, dependencies=[Depends(authorize)])
 app.include_router(periods_router, prefix=settings.API_V1_STR, dependencies=[Depends(authorize)])
 

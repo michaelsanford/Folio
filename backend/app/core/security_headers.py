@@ -45,9 +45,10 @@ API_CACHE_CONTROL = "no-store"
 # (robots.txt says the same for those that read it).
 X_ROBOTS_TAG = "noindex, nofollow"
 
-# Every powerful feature is denied, except clipboard-write: the MFA setup screen
-# copies the TOTP secret with navigator.clipboard.writeText. Nothing uses
-# fullscreen, so it is denied too.
+# Every powerful feature is denied, except clipboard-write (the MFA setup screen
+# copies the TOTP secret with navigator.clipboard.writeText) and WebAuthn
+# passkey creation/assertion on the app's own origin (publickey-credentials-*).
+# Nothing uses fullscreen, so it is denied too.
 #
 # Only names Chromium (Chrome and Edge) recognizes: an unknown name makes the
 # browser log "Unrecognized feature" on every page load. That rules out the
@@ -58,9 +59,6 @@ X_ROBOTS_TAG = "noindex, nofollow"
 #
 # unload: the app never listens for it, and browsers are phasing it out; denying
 # it keeps the page eligible for the back/forward cache in every browser.
-#
-# A future passkey sign-in would need publickey-credentials-get and
-# publickey-credentials-create set to (self).
 _DENIED_FEATURES = (
     "accelerometer",
     "ambient-light-sensor",
@@ -85,8 +83,6 @@ _DENIED_FEATURES = (
     "otp-credentials",
     "payment",
     "picture-in-picture",
-    "publickey-credentials-create",
-    "publickey-credentials-get",
     "screen-wake-lock",
     "serial",
     "storage-access",
@@ -96,7 +92,11 @@ _DENIED_FEATURES = (
     "window-management",
     "xr-spatial-tracking",
 )
-_SELF_FEATURES = ("clipboard-write",)
+_SELF_FEATURES = (
+    "clipboard-write",
+    "publickey-credentials-create",
+    "publickey-credentials-get",
+)
 PERMISSIONS_POLICY = ", ".join(
     [f"{feature}=()" for feature in _DENIED_FEATURES]
     + [f"{feature}=(self)" for feature in _SELF_FEATURES]

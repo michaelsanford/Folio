@@ -19,10 +19,12 @@ teardown backup); ``import`` loads one into an empty, migrated database
 from __future__ import annotations
 
 import argparse
+from copy import deepcopy
 import logging
 import os
 import re
 import sys
+from typing import Any
 
 from alembic import command
 from sqlalchemy import text
@@ -116,12 +118,121 @@ def migrate(app_role_arn: str | None = None) -> None:
     logger.info("Database ready")
 
 
+_PASSKEY_POOL_COPY_KEYS = (
+    "DeletionProtection",
+    "LambdaConfig",
+    "AutoVerifiedAttributes",
+    "VerificationMessageTemplate",
+    "SmsAuthenticationMessage",
+    "UserAttributeUpdateSettings",
+    "MfaConfiguration",
+    "DeviceConfiguration",
+    "EmailConfiguration",
+    "SmsConfiguration",
+    # Omit UserPoolTags: Cognito preserves existing tags when omitted and
+    # rejects modifying/dropping CloudFormation's aws:cloudformation:* tags.
+    "AdminCreateUserConfig",
+    "UserPoolAddOns",
+    "AccountRecoverySetting",
+    "UserPoolTier",
+    "KeyConfiguration",
+    "IssuerConfiguration",
+    "AcrConfiguration",
+)
+_PASSKEY_LEGACY_VERIFICATION_KEYS = (
+    "EmailVerificationMessage",
+    "EmailVerificationSubject",
+    "SmsVerificationMessage",
+)
+
+
+def configure_passkeys(
+    user_pool_id: str,
+    relying_party_id: str,
+    region: str,
+    client: Any = None,
+) -> None:
+    """Configure Cognito WebAuthn MFA first, then enable WEB_AUTHN in SignInPolicy."""
+    import boto3
+
+    idp = client or boto3.client("cognito-idp", region_name=region)
+
+    # 1. Set WebAuthn MFA config before allowing WEB_AUTHN in SignInPolicy:
+    # Cognito rejects WEB_AUTHN as a first auth factor when MfaConfiguration is
+    # ON unless FactorConfiguration is already MULTI_FACTOR_WITH_USER_VERIFICATION.
+    idp.set_user_pool_mfa_config(
+        UserPoolId=user_pool_id,
+        MfaConfiguration="ON",
+        SoftwareTokenMfaConfiguration={"Enabled": True},
+        WebAuthnConfiguration={
+            "RelyingPartyId": relying_party_id,
+            "UserVerification": "required",
+            "FactorConfiguration": "MULTI_FACTOR_WITH_USER_VERIFICATION",
+        },
+    )
+
+    pool = idp.describe_user_pool(UserPoolId=user_pool_id)["UserPool"]
+    policies = deepcopy(pool.get("Policies") or {})
+    sign_in = dict(policies.get("SignInPolicy") or {})
+    existing_factors = list(sign_in.get("AllowedFirstAuthFactors") or ["PASSWORD"])
+
+    if "WEB_AUTHN" in existing_factors and "PASSWORD" in existing_factors:
+        logger.info("Cognito passkeys already enabled on %s (RP ID: %s)", user_pool_id, relying_party_id)
+        return
+
+    factors = list(dict.fromkeys([*existing_factors, "PASSWORD", "WEB_AUTHN"]))
+    policies["SignInPolicy"] = {**sign_in, "AllowedFirstAuthFactors": factors}
+
+    # UpdateUserPool resets omitted attributes to defaults, so copy existing
+    # pool settings from DescribeUserPool while normalizing read-only/mutual-exclusions.
+    kwargs: dict[str, Any] = {"Policies": policies}
+    for key in _PASSKEY_POOL_COPY_KEYS:
+        val = pool.get(key)
+        if val is not None:
+            kwargs[key] = deepcopy(val)
+
+    if "VerificationMessageTemplate" not in kwargs:
+        for key in _PASSKEY_LEGACY_VERIFICATION_KEYS:
+            val = pool.get(key)
+            if val is not None:
+                kwargs[key] = deepcopy(val)
+
+    admin_cfg = kwargs.get("AdminCreateUserConfig")
+    if (
+        isinstance(admin_cfg, dict)
+        and (policies.get("PasswordPolicy") or {}).get("TemporaryPasswordValidityDays") is not None
+    ):
+        admin_cfg.pop("UnusedAccountValidityDays", None)
+
+    addons = kwargs.get("UserPoolAddOns")
+    if isinstance(addons, dict):
+        cleaned_addons = {k: v for k, v in addons.items() if v != {} and v is not None}
+        if cleaned_addons:
+            kwargs["UserPoolAddOns"] = cleaned_addons
+        else:
+            kwargs.pop("UserPoolAddOns", None)
+
+    ua_settings = kwargs.get("UserAttributeUpdateSettings")
+    if isinstance(ua_settings, dict) and not ua_settings.get("AttributesRequireVerificationBeforeUpdate"):
+        kwargs.pop("UserAttributeUpdateSettings", None)
+
+    if kwargs.get("LambdaConfig") == {}:
+        kwargs.pop("LambdaConfig", None)
+
+    idp.update_user_pool(UserPoolId=user_pool_id, **kwargs)
+    logger.info("Configured Cognito passkeys on %s (RP ID: %s)", user_pool_id, relying_party_id)
+
+
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     parser = argparse.ArgumentParser(prog="python -m app.cli")
     sub = parser.add_subparsers(dest="command", required=True)
     m = sub.add_parser("migrate", help="migrate, grant the app role and seed defaults")
     m.add_argument("--app-role-arn", help="IAM role the app runs as (serverless database only)")
+    p = sub.add_parser("configure-passkeys", help="enable WebAuthn passkeys on a Cognito User Pool")
+    p.add_argument("--user-pool-id", required=True)
+    p.add_argument("--relying-party-id", required=True)
+    p.add_argument("--region", required=True)
     e = sub.add_parser("export", help="write every table to a .db.zst file")
     e.add_argument("path")
     i = sub.add_parser("import", help="load a .db.zst export into an empty database")
@@ -129,6 +240,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "migrate":
         migrate(args.app_role_arn)
+    elif args.command == "configure-passkeys":
+        configure_passkeys(args.user_pool_id, args.relying_party_id, args.region)
     elif args.command in ("export", "import"):
         from pathlib import Path
 

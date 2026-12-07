@@ -1,18 +1,21 @@
-from typing import Literal
+from typing import Any, Literal
 
+import json
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Response, Request, status
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 from app.core.actor import record_sign_in
 from app.core.database import get_db
 from app.core.cognito import (
     CognitoAuthError,
+    cognito_complete_passkey_login,
     cognito_global_sign_out,
     cognito_initiate_login,
+    cognito_initiate_passkey_login,
     cognito_refresh_session,
     cognito_respond_challenge,
 )
@@ -116,6 +119,53 @@ class CognitoChallengeRequest(BaseModel):
     session: str = Field(..., min_length=1)
     new_password: str | None = Field(default=None, max_length=256)
     totp_code: str | None = Field(default=None, max_length=16)
+
+
+MAX_WEBAUTHN_CREDENTIAL_BYTES = 65_536
+
+
+def validate_webauthn_credential(value: Any) -> dict[str, Any]:
+    """Validate structure and size of a WebAuthn credential JSON object without stripping PQC fields."""
+    if not isinstance(value, dict):
+        raise ValueError("WebAuthn credential must be a JSON object.")
+    required = {"id", "rawId", "type", "response"}
+    if not required.issubset(value.keys()):
+        raise ValueError("WebAuthn credential is missing required fields.")
+    if value.get("type") != "public-key":
+        raise ValueError("WebAuthn credential type must be 'public-key'.")
+    if not isinstance(value.get("id"), str) or not isinstance(value.get("rawId"), str):
+        raise ValueError("WebAuthn credential identifiers must be strings.")
+    if not isinstance(value.get("response"), dict):
+        raise ValueError("WebAuthn credential response must be an object.")
+    try:
+        encoded = json.dumps(value, separators=(",", ":"))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("WebAuthn credential must be valid JSON.") from exc
+    if len(encoded.encode("utf-8")) > MAX_WEBAUTHN_CREDENTIAL_BYTES:
+        raise ValueError("WebAuthn credential payload is too large.")
+    return value
+
+
+class CognitoPasskeyBeginRequest(BaseModel):
+    email: str = Field(..., min_length=3, max_length=254)
+
+
+class CognitoPasskeyBeginResponse(BaseModel):
+    session: str
+    username: str
+    options: dict[str, Any]
+
+
+class CognitoPasskeyCompleteRequest(BaseModel):
+    username: str = Field(..., min_length=1, max_length=254)
+    email: str | None = Field(default=None, max_length=254)
+    session: str = Field(..., min_length=1, max_length=4096)
+    credential: dict[str, Any]
+
+    @field_validator("credential")
+    @classmethod
+    def _check_credential(cls, value: dict[str, Any]) -> dict[str, Any]:
+        return validate_webauthn_credential(value)
 
 
 class CognitoAuthResponse(BaseModel):
@@ -290,6 +340,79 @@ def cognito_login(
         result = cognito_initiate_login(request_data.email, request_data.password)
     except CognitoAuthError as exc:
         if exc.status_code == 401:
+            login_limiter.record_failure(key)
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    login_limiter.reset(key)
+    return _finish_cognito_result(result, request, response, db)
+
+
+@router.post("/cognito/passkey/begin", response_model=CognitoPasskeyBeginResponse)
+def cognito_passkey_begin(request_data: CognitoPasskeyBeginRequest, request: Request):
+    """Begin WebAuthn passkey authentication for an invited Cognito user."""
+    verify_edge_origin(request)
+    request.state.no_replay = True
+
+    if not settings.is_cognito_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Account sign-in is not enabled on this instance.",
+        )
+
+    key = client_key(request)
+    allowed, retry_after = login_limiter.check(key)
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed sign-in attempts. Try again shortly.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    try:
+        result = cognito_initiate_passkey_login(request_data.email)
+    except CognitoAuthError as exc:
+        if exc.status_code == 401:
+            login_limiter.record_failure(key)
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    return CognitoPasskeyBeginResponse(**result)
+
+
+@router.post("/cognito/passkey/complete", response_model=CognitoAuthResponse)
+def cognito_passkey_complete(
+    request_data: CognitoPasskeyCompleteRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """Verify a WebAuthn assertion with Cognito and set HttpOnly session cookies."""
+    verify_edge_origin(request)
+    request.state.no_replay = True
+
+    if not settings.is_cognito_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Account sign-in is not enabled on this instance.",
+        )
+
+    key = client_key(request)
+    allowed, retry_after = login_limiter.check(key)
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed verification attempts. Try again shortly.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    try:
+        result = cognito_complete_passkey_login(
+            username=request_data.username,
+            session=request_data.session,
+            credential=request_data.credential,
+            email=request_data.email,
+        )
+    except CognitoAuthError as exc:
+        if exc.status_code in (400, 401):
             login_limiter.record_failure(key)
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 

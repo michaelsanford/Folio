@@ -1,5 +1,6 @@
 """AWS Cognito public-client authentication service (invite-only + TOTP MFA)."""
 
+import json
 import logging
 import urllib.parse
 from typing import Any
@@ -99,6 +100,36 @@ def _map_client_error(exc: ClientError) -> CognitoAuthError:
 
     if code == "PasswordResetRequiredException":
         return CognitoAuthError(400, "Password reset required by administrator.")
+
+    if code in (
+        "WebAuthnNotEnabledException",
+        "WebAuthnConfigurationMissingException",
+        "OperationNotEnabledException",
+    ):
+        return CognitoAuthError(400, "Passkeys are not enabled on this server yet.")
+
+    if code == "WebAuthnChallengeNotFoundException":
+        return CognitoAuthError(
+            400,
+            "Your passkey request expired. Please try again.",
+            session_expired=True,
+        )
+
+    if code in (
+        "WebAuthnRelyingPartyMismatchException",
+        "WebAuthnClientMismatchException",
+        "WebAuthnOriginNotAllowedException",
+    ):
+        return CognitoAuthError(400, "This passkey couldn't be verified for this site address.")
+
+    if code == "WebAuthnCredentialNotSupportedException":
+        return CognitoAuthError(
+            400,
+            "This authenticator isn't supported. Try a passkey with biometric or PIN verification.",
+        )
+
+    if code == "ResourceNotFoundException":
+        return CognitoAuthError(404, "That passkey was already removed.")
 
     logger.warning(f"Unhandled Cognito ClientError {code}: {message}")
     return CognitoAuthError(400, "Authentication failed. Please try again.")
@@ -276,6 +307,197 @@ def cognito_respond_challenge(
         raise _map_client_error(exc) from exc
     except BotoCoreError as exc:
         logger.error(f"Cognito service transport error during challenge: {exc}")
+        raise CognitoAuthError(502, "Unable to reach the sign-in service right now. Please try again.") from exc
+
+
+PASSKEY_UNAVAILABLE_MSG = (
+    "Passkey sign-in isn't available for this account. "
+    "Sign in with your email and password instead."
+)
+
+
+def cognito_initiate_passkey_login(email: str) -> dict[str, Any]:
+    """Start a WebAuthn passkey sign-in via Cognito USER_AUTH."""
+    clean_email = email.strip().lower()
+    if not clean_email:
+        raise CognitoAuthError(400, "Email address is required.")
+
+    client = get_cognito_client()
+    try:
+        resp = client.initiate_auth(
+            AuthFlow="USER_AUTH",
+            ClientId=settings.COGNITO_CLIENT_ID,
+            AuthParameters={
+                "USERNAME": clean_email,
+                "PREFERRED_CHALLENGE": "WEB_AUTHN",
+            },
+        )
+    except ClientError as exc:
+        code = exc.response.get("Error", {}).get("Code", "")
+        if code in ("UserNotFoundException", "NotAuthorizedException"):
+            raise CognitoAuthError(401, PASSKEY_UNAVAILABLE_MSG) from exc
+        raise _map_client_error(exc) from exc
+    except BotoCoreError as exc:
+        logger.error(f"Cognito service transport error during passkey begin: {exc}")
+        raise CognitoAuthError(502, "Unable to reach the sign-in service right now. Please try again.") from exc
+
+    if resp.get("ChallengeName") != "WEB_AUTHN":
+        raise CognitoAuthError(401, PASSKEY_UNAVAILABLE_MSG)
+
+    params = resp.get("ChallengeParameters") or {}
+    raw_options = params.get("CREDENTIAL_REQUEST_OPTIONS")
+    if isinstance(raw_options, str):
+        try:
+            options = json.loads(raw_options)
+        except ValueError as exc:
+            logger.error("Invalid CREDENTIAL_REQUEST_OPTIONS JSON from Cognito")
+            raise CognitoAuthError(502, "Unable to start passkey sign-in right now. Please try again.") from exc
+    else:
+        options = raw_options
+
+    session = resp.get("Session")
+    if not session or not isinstance(options, dict):
+        raise CognitoAuthError(502, "Unable to start passkey sign-in right now. Please try again.")
+
+    return {
+        "session": session,
+        "username": params.get("USERNAME") or clean_email,
+        "options": options,
+    }
+
+
+def cognito_complete_passkey_login(
+    username: str,
+    session: str,
+    credential: dict[str, Any],
+    email: str | None = None,
+) -> dict[str, Any]:
+    """Verify a signed WebAuthn assertion with Cognito and issue session tokens."""
+    clean_user = username.strip()
+    if not clean_user or not session:
+        raise CognitoAuthError(400, "Missing sign-in session. Please start over.")
+
+    display_user = (email or "").strip().lower() or clean_user
+    client = get_cognito_client()
+    try:
+        resp = client.respond_to_auth_challenge(
+            ClientId=settings.COGNITO_CLIENT_ID,
+            ChallengeName="WEB_AUTHN",
+            Session=session,
+            ChallengeResponses={
+                "USERNAME": clean_user,
+                "CREDENTIAL": json.dumps(credential),
+            },
+        )
+        return _process_auth_response(resp, display_user, client)
+    except ClientError as exc:
+        error = exc.response.get("Error", {})
+        if error.get("Code") == "NotAuthorizedException":
+            if "session" in (error.get("Message") or "").lower():
+                raise CognitoAuthError(
+                    401,
+                    "Your sign-in session expired. Please sign in again.",
+                    session_expired=True,
+                ) from exc
+            raise CognitoAuthError(401, "Passkey verification failed. Please try again.") from exc
+        raise _map_client_error(exc) from exc
+    except BotoCoreError as exc:
+        logger.error(f"Cognito service transport error during passkey verify: {exc}")
+        raise CognitoAuthError(502, "Unable to reach the sign-in service right now. Please try again.") from exc
+
+
+def _map_passkey_mgmt_error(exc: ClientError, action: str) -> CognitoAuthError:
+    error = exc.response.get("Error", {})
+    code = error.get("Code", "")
+    if code in ("NotAuthorizedException", "ForbiddenException"):
+        return CognitoAuthError(401, "Your session expired. Please sign in again.", session_expired=True)
+    logger.warning(f"Cognito passkey {action} failed: {code}")
+    return _map_client_error(exc)
+
+
+def cognito_list_passkeys(access_token: str) -> list[dict[str, Any]]:
+    """List registered WebAuthn passkeys for the signed-in user."""
+    client = get_cognito_client()
+    items: list[dict[str, Any]] = []
+    next_token: str | None = None
+    try:
+        for _ in range(20):
+            kwargs: dict[str, Any] = {"AccessToken": access_token}
+            if next_token:
+                kwargs["NextToken"] = next_token
+            resp = client.list_web_authn_credentials(**kwargs)
+            for cred in resp.get("Credentials") or []:
+                items.append({
+                    "credential_id": cred.get("CredentialId", ""),
+                    "friendly_name": cred.get("FriendlyCredentialName") or "Passkey",
+                    "relying_party_id": cred.get("RelyingPartyId"),
+                    "authenticator_attachment": cred.get("AuthenticatorAttachment"),
+                    "transports": list(cred.get("AuthenticatorTransports") or []),
+                    "created_at": cred.get("CreatedAt"),
+                })
+            next_token = resp.get("NextToken")
+            if not next_token:
+                break
+        return items
+    except ClientError as exc:
+        raise _map_passkey_mgmt_error(exc, "list") from exc
+    except BotoCoreError as exc:
+        logger.error(f"Cognito transport error listing passkeys: {exc}")
+        raise CognitoAuthError(502, "Unable to reach the sign-in service right now. Please try again.") from exc
+
+
+def cognito_start_passkey_registration(access_token: str) -> dict[str, Any]:
+    """Request WebAuthn CredentialCreationOptions from Cognito for the signed-in user."""
+    client = get_cognito_client()
+    try:
+        resp = client.start_web_authn_registration(AccessToken=access_token)
+    except ClientError as exc:
+        raise _map_passkey_mgmt_error(exc, "start registration") from exc
+    except BotoCoreError as exc:
+        logger.error(f"Cognito transport error starting passkey registration: {exc}")
+        raise CognitoAuthError(502, "Unable to reach the sign-in service right now. Please try again.") from exc
+
+    raw_options = resp.get("CredentialCreationOptions")
+    if isinstance(raw_options, str):
+        try:
+            options = json.loads(raw_options)
+        except ValueError as exc:
+            raise CognitoAuthError(502, "Unable to start passkey setup right now. Please try again.") from exc
+    else:
+        options = raw_options
+
+    if not isinstance(options, dict):
+        raise CognitoAuthError(502, "Unable to start passkey setup right now. Please try again.")
+    return options
+
+
+def cognito_complete_passkey_registration(access_token: str, credential: dict[str, Any]) -> None:
+    """Register a newly created WebAuthn credential with Cognito."""
+    client = get_cognito_client()
+    try:
+        client.complete_web_authn_registration(
+            AccessToken=access_token,
+            Credential=credential,
+        )
+    except ClientError as exc:
+        raise _map_passkey_mgmt_error(exc, "complete registration") from exc
+    except BotoCoreError as exc:
+        logger.error(f"Cognito transport error completing passkey registration: {exc}")
+        raise CognitoAuthError(502, "Unable to reach the sign-in service right now. Please try again.") from exc
+
+
+def cognito_delete_passkey(access_token: str, credential_id: str) -> None:
+    """Remove a registered WebAuthn passkey from the signed-in user's Cognito profile."""
+    client = get_cognito_client()
+    try:
+        client.delete_web_authn_credential(
+            AccessToken=access_token,
+            CredentialId=credential_id,
+        )
+    except ClientError as exc:
+        raise _map_passkey_mgmt_error(exc, "delete") from exc
+    except BotoCoreError as exc:
+        logger.error(f"Cognito transport error deleting passkey: {exc}")
         raise CognitoAuthError(502, "Unable to reach the sign-in service right now. Please try again.") from exc
 
 

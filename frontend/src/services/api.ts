@@ -27,6 +27,9 @@ import type {
   CognitoConfigResponse,
   CognitoChallengeType,
   CognitoAuthResponse,
+  CognitoPasskeyBeginResponse,
+  PasskeyListResponse,
+  PasskeyRegisterBeginResponse,
   HouseholdMember,
   Goal,
   EmergencyFundCalcResponse,
@@ -282,6 +285,21 @@ export const api = {
         method: "POST",
         body: JSON.stringify({ email, password }),
       }),
+    cognitoPasskeyBegin: (email: string) =>
+      request<CognitoPasskeyBeginResponse>("/auth/cognito/passkey/begin", {
+        method: "POST",
+        body: JSON.stringify({ email }),
+      }),
+    cognitoPasskeyComplete: (payload: {
+      username: string;
+      email?: string;
+      session: string;
+      credential: Record<string, unknown>;
+    }) =>
+      request<CognitoAuthResponse>("/auth/cognito/passkey/complete", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
     cognitoChallenge: (payload: {
       challenge: CognitoChallengeType;
       username: string;
@@ -308,6 +326,23 @@ export const api = {
       request<{ message: string }>("/auth/setup", {
         method: "POST",
         body: JSON.stringify({ password }),
+      }),
+  },
+
+  passkeys: {
+    list: () => request<PasskeyListResponse>("/me/passkeys"),
+    beginRegistration: () =>
+      request<PasskeyRegisterBeginResponse>("/me/passkeys/register/begin", {
+        method: "POST",
+      }),
+    completeRegistration: (credential: Record<string, unknown>) =>
+      request<{ registered: boolean }>("/me/passkeys/register/complete", {
+        method: "POST",
+        body: JSON.stringify({ credential }),
+      }),
+    remove: (credentialId: string) =>
+      request<void>(`/me/passkeys/${encodeURIComponent(credentialId)}`, {
+        method: "DELETE",
       }),
   },
 

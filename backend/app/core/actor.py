@@ -40,8 +40,15 @@ from app.models.app_user import AppRole, AppUser, AppUserStatus
 logger = logging.getLogger("folio.actor")
 
 MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
-# Writes a VIEWER may still make: their own appearance preferences.
+# Writes a VIEWER may still make: their own appearance preferences and passkeys.
 VIEWER_WRITABLE_PATHS = frozenset({f"{settings.API_V1_STR}/me/preferences"})
+VIEWER_WRITABLE_PREFIXES = (f"{settings.API_V1_STR}/me/passkeys",)
+
+
+def _viewer_may_write(path: str) -> bool:
+    if path in VIEWER_WRITABLE_PATHS:
+        return True
+    return any(path == prefix or path.startswith(f"{prefix}/") for prefix in VIEWER_WRITABLE_PREFIXES)
 
 COGNITO_PREFIX = "cognito:"
 
@@ -207,7 +214,7 @@ async def authorize(
     if (
         not actor.can_edit
         and request.method in MUTATING_METHODS
-        and request.url.path not in VIEWER_WRITABLE_PATHS
+        and not _viewer_may_write(request.url.path)
     ):
         raise _forbidden("read_only", "You have view-only access to this household.")
     _current_actor.set(actor.user_key)

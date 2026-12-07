@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import {
   KeyRound,
   Eye,
@@ -9,11 +9,35 @@ import {
   Check,
   Smartphone,
   RotateCcw,
+  Fingerprint,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { FolioMark } from "../common/FolioMark";
 import { api } from "../../services/api";
 import type { CognitoAuthResponse } from "../../types";
+import {
+  getPasskeyAssertion,
+  isPasskeyCancelledError,
+  isPasskeySupported,
+} from "../../utils/webauthn";
+
+const LAST_EMAIL_KEY = "folio:last-email";
+
+function readLastEmail(): string {
+  try {
+    return localStorage.getItem(LAST_EMAIL_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function writeLastEmail(email: string): void {
+  try {
+    if (email) localStorage.setItem(LAST_EMAIL_KEY, email);
+  } catch {
+    // localStorage unavailable
+  }
+}
 
 interface LockScreenProps {
   onUnlocked: () => void;
@@ -65,18 +89,22 @@ interface FieldProps extends InputProps {
 }
 
 /** Plain text-like input with an optional leading icon. */
-const Field: React.FC<FieldProps> = ({ label, icon: Icon, mono, hint, id, ...input }) => (
-  <FieldShell id={id} label={label} hint={hint}>
-    <div className="relative">
-      <input
-        id={id}
-        {...input}
-        className={`${INPUT_CLASS} ${Icon ? "pl-9" : "pl-3"} pr-3 ${mono ? "font-mono" : ""}`}
-      />
-      {Icon && <Icon className={ICON_CLASS} strokeWidth={1.5} aria-hidden="true" />}
-    </div>
-  </FieldShell>
+const Field = React.forwardRef<HTMLInputElement, FieldProps>(
+  ({ label, icon: Icon, mono, hint, id, ...input }, ref) => (
+    <FieldShell id={id} label={label} hint={hint}>
+      <div className="relative">
+        <input
+          ref={ref}
+          id={id}
+          {...input}
+          className={`${INPUT_CLASS} ${Icon ? "pl-9" : "pl-3"} pr-3 ${mono ? "font-mono" : ""}`}
+        />
+        {Icon && <Icon className={ICON_CLASS} strokeWidth={1.5} aria-hidden="true" />}
+      </div>
+    </FieldShell>
+  )
 );
+Field.displayName = "Field";
 
 interface PasswordFieldProps extends Omit<InputProps, "type"> {
   label: React.ReactNode;
@@ -209,7 +237,8 @@ export const LockScreen: React.FC<LockScreenProps> = ({
 
   // Cognito sign-in & challenge state
   const [cognitoStep, setCognitoStep] = useState<CognitoStep>("login");
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(readLastEmail);
+  const emailInputRef = useRef<HTMLInputElement>(null);
   const [cognitoPassword, setCognitoPassword] = useState("");
   const [showCognitoPassword, setShowCognitoPassword] = useState(false);
   const [challengeSession, setChallengeSession] = useState("");
@@ -225,6 +254,9 @@ export const LockScreen: React.FC<LockScreenProps> = ({
 
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [passkeyLoading, setPasskeyLoading] = useState(false);
+  const passkeySupported = isPasskeySupported();
+  const anyLoading = isLoading || passkeyLoading;
 
   const resetCognitoFlow = (errorMessage: string | null = null) => {
     setCognitoStep("login");
@@ -241,6 +273,8 @@ export const LockScreen: React.FC<LockScreenProps> = ({
 
   const applyCognitoResponse = (res: CognitoAuthResponse, fallbackUser: string) => {
     if (res.status === "authenticated") {
+      const remembered = (res.username || fallbackUser).trim().toLowerCase();
+      if (remembered.includes("@")) writeLastEmail(remembered);
       onUnlocked();
       return;
     }
@@ -316,6 +350,35 @@ export const LockScreen: React.FC<LockScreenProps> = ({
       setError(err.message || "Unable to sign in.");
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handlePasskeySignIn = async () => {
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail) {
+      setError("Enter your email address to use a passkey.");
+      emailInputRef.current?.focus();
+      return;
+    }
+
+    setPasskeyLoading(true);
+    setError(null);
+
+    try {
+      const begin = await api.auth.cognitoPasskeyBegin(cleanEmail);
+      const credential = await getPasskeyAssertion(begin.options);
+      const res = await api.auth.cognitoPasskeyComplete({
+        username: begin.username,
+        email: cleanEmail,
+        session: begin.session,
+        credential,
+      });
+      applyCognitoResponse(res, cleanEmail);
+    } catch (err: any) {
+      if (isPasskeyCancelledError(err)) return;
+      setError(err?.message || "Unable to sign in with a passkey.");
+    } finally {
+      setPasskeyLoading(false);
     }
   };
 
@@ -443,7 +506,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
 
   const securityNote =
     authMode === "cognito"
-      ? "Invite-only access · two-factor sign-in"
+      ? "Invite-only access · passkey or two-factor sign-in"
       : "End-to-end encrypted session";
 
   return (
@@ -486,6 +549,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                 {cognitoStep === "login" && (
                   <form onSubmit={handleCognitoLoginSubmit} className="flex flex-col gap-4">
                     <Field
+                      ref={emailInputRef}
                       id="cognito-email"
                       label="Email address"
                       icon={Mail}
@@ -493,7 +557,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
                       placeholder="you@example.com"
-                      autoComplete="email"
+                      autoComplete="username webauthn"
                       autoFocus
                       required
                     />
@@ -511,11 +575,35 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                     />
                     <ErrorNote message={error} />
                     <PrimaryButton
-                      disabled={isLoading || !email.trim() || !cognitoPassword}
+                      disabled={anyLoading || !email.trim() || !cognitoPassword}
                       isLoading={isLoading}
                     >
                       Sign in
                     </PrimaryButton>
+                    {passkeySupported && (
+                      <>
+                        <div className="flex items-center gap-3 my-0.5" aria-hidden="true">
+                          <div className="flex-1 h-px bg-[var(--border-subtle)]" />
+                          <span className="text-xs uppercase tracking-wider text-sub">or</span>
+                          <div className="flex-1 h-px bg-[var(--border-subtle)]" />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handlePasskeySignIn}
+                          disabled={anyLoading}
+                          className="w-full h-12 px-4 rounded-lg border border-default bg-surface-subtle hover:bg-surface-hover disabled:opacity-50 disabled:cursor-not-allowed text-main text-base font-medium flex items-center justify-center gap-2 outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] transition-colors active:scale-[0.98] cursor-pointer"
+                        >
+                          {passkeyLoading ? (
+                            <div className="w-4 h-4 border-2 border-current/30 border-t-current rounded-full animate-spin"></div>
+                          ) : (
+                            <>
+                              <Fingerprint className="w-5 h-5" strokeWidth={1.75} aria-hidden="true" />
+                              <span>Use a passkey</span>
+                            </>
+                          )}
+                        </button>
+                      </>
+                    )}
                   </form>
                 )}
 

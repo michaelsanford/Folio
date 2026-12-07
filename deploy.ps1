@@ -78,6 +78,11 @@
     Email address to invite in the Cognito User Pool (idempotent). Not valid with Cognito
     disabled.
 
+.PARAMETER PasskeyRelyingPartyId
+    Optional WebAuthn Relying Party ID (hostname) for Cognito passkeys, e.g. folio.example.com
+    when using a custom domain. Defaults to the CloudFront AppUrl hostname. Not valid with
+    Cognito disabled.
+
 .PARAMETER DisableCognito
     Deploy in single Master Passphrase mode instead of Cognito. Requires a master passphrase
     (-MasterPassword now, or a hash stored from an earlier deploy). -DisableCognito:$false
@@ -135,6 +140,7 @@ param (
     [int]$ReservedConcurrency = 0,
     [string]$ExistingVaultBucket = "",
     [string]$OwnerEmail = "",
+    [string]$PasskeyRelyingPartyId = "",
     [switch]$DisableCognito,
     [switch]$EnableBedrock,
     [string]$BedrockModelId = "",
@@ -345,7 +351,8 @@ function Get-StackOutputMap {
     }
     $map = @{}
     if ($raw) {
-        foreach ($item in @($raw | ConvertFrom-Json)) {
+        $items = (($raw -join "`n") | ConvertFrom-Json)
+        foreach ($item in $items) {
             if ($item.OutputKey) { $map[$item.OutputKey] = $item.OutputValue }
         }
     }
@@ -477,8 +484,18 @@ foreach ($k in @($Overrides.Keys)) {
 
 $CognitoEnabled = ($Overrides["EnableCognito"] -ne "false")
 $NormalizedOwnerEmail = $OwnerEmail.Trim().ToLowerInvariant()
+$NormalizedRpId = $PasskeyRelyingPartyId.Trim().ToLowerInvariant()
+$RpIdPattern = '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
 if (-not $CognitoEnabled -and $NormalizedOwnerEmail) {
     throw "-OwnerEmail cannot be used with Cognito disabled (-DisableCognito, current or stored)."
+}
+if (-not $CognitoEnabled -and $NormalizedRpId) {
+    throw "-PasskeyRelyingPartyId cannot be used with Cognito disabled (-DisableCognito, current or stored)."
+}
+if ($NormalizedRpId) {
+    if ($NormalizedRpId -notmatch $RpIdPattern -or $NormalizedRpId -eq "cloudfront.net") {
+        throw "PasskeyRelyingPartyId '$PasskeyRelyingPartyId' must be a valid domain hostname (not bare 'cloudfront.net')."
+    }
 }
 if (-not $CognitoEnabled -and -not $MasterPassword -and -not $Overrides.Contains("MasterPasswordHash")) {
     throw "-DisableCognito requires -MasterPassword so production authentication never falls back to an unconfigured state."
@@ -714,8 +731,31 @@ try {
         Write-Host "  or no alarm emails will be delivered. Budget alerts are emailed directly." -ForegroundColor Yellow
     }
     if ($UserPoolId -and $UserPoolId -ne "None") {
+        $RelyingPartyId = if ($NormalizedRpId) {
+            $NormalizedRpId
+        } elseif ($AppUrl) {
+            ([System.Uri]$AppUrl).Host.ToLowerInvariant()
+        } else {
+            ""
+        }
+        if (-not $RelyingPartyId -or $RelyingPartyId -notmatch $RpIdPattern -or $RelyingPartyId -eq "cloudfront.net") {
+            throw "Could not determine a valid Passkey Relying Party ID (got '$RelyingPartyId')."
+        }
+        if ($PSCmdlet.ShouldProcess("Cognito user pool '$UserPoolId'", "Configure WebAuthn passkeys (RP ID '$RelyingPartyId')")) {
+            if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
+                throw "uv is required to configure Cognito passkeys."
+            }
+            & uv run --directory (Join-Path $PSScriptRoot "backend") --quiet python -m app.cli configure-passkeys `
+                --user-pool-id "$UserPoolId" `
+                --relying-party-id "$RelyingPartyId" `
+                --region "$Region"
+            if ($LASTEXITCODE -ne 0) {
+                throw "Failed to configure WebAuthn passkeys on Cognito User Pool '$UserPoolId'."
+            }
+        }
         Write-Host "Cognito User Pool ID:         $UserPoolId" -ForegroundColor Yellow
         Write-Host "Cognito App Client ID:        $ClientId" -ForegroundColor Yellow
+        Write-Host "Passkey Relying Party ID:     $RelyingPartyId" -ForegroundColor Yellow
 
         if ($NormalizedOwnerEmail) {
             Write-Host "`nInviting/verifying Cognito user '$NormalizedOwnerEmail'..." -ForegroundColor Yellow

@@ -26,7 +26,7 @@ import { useFormatPrefs } from "../../hooks/useFormatPrefs";
 import { useCanEdit, useSession } from "../../hooks/useSession";
 import { useMyAvatar } from "../../hooks/useAvatar";
 import { Avatar } from "../common/avatar/Avatar";
-import { AvatarPickerModal } from "../profile/AvatarPickerModal";
+import { ProfileModal } from "../profile/ProfileModal";
 import { Sidebar } from "./Sidebar";
 
 export type NavTab =
@@ -110,7 +110,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
   const canEdit = useCanEdit();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [isThemeModalOpen, setIsThemeModalOpen] = useState(false);
-  const [isAvatarModalOpen, setIsAvatarModalOpen] = useState(false);
+  const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const avatar = useMyAvatar();
   const session = useSession();
   const myMemberId = session.me?.member_id ?? null;
@@ -165,7 +165,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
         hasHousehold={(householdMembers?.length ?? 0) > 0}
         onHousehold={householdMembers ? onManageHousehold : undefined}
         onAppearance={() => setIsThemeModalOpen(true)}
-        onProfile={() => setIsAvatarModalOpen(true)}
+        onProfile={() => setIsProfileModalOpen(true)}
         onSignOut={onSignOut}
         updateReady={updateReady}
         updating={updating}
@@ -191,7 +191,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                 <RefreshCw className={`w-5 h-5 ${updating ? spinning : ""}`} strokeWidth={2} />
               </button>
             )}
-            <button type="button" onClick={() => setIsAvatarModalOpen(true)} className={iconButton} aria-label="Your avatar">
+            <button type="button" onClick={() => setIsProfileModalOpen(true)} className={iconButton} aria-label="Your profile">
               <Avatar choice={avatar} size={32} />
             </button>
             <button onClick={() => setIsThemeModalOpen(true)} className={iconButton} aria-label="Appearance">
@@ -255,12 +255,12 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
               type="button"
               onClick={() => {
                 setMobileMenuOpen(false);
-                setIsAvatarModalOpen(true);
+                setIsProfileModalOpen(true);
               }}
               className="w-full h-12 mt-2 flex items-center gap-3 px-3 rounded-lg text-base text-sub bg-surface-hover transition-colors"
             >
               <Avatar choice={avatar} size={24} />
-              Your avatar
+              Your profile
             </button>
             {onSignOut && (
               <button
@@ -313,7 +313,9 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
         isOpen={isThemeModalOpen}
         onClose={() => setIsThemeModalOpen(false)}
       />
-      <AvatarPickerModal isOpen={isAvatarModalOpen} onClose={() => setIsAvatarModalOpen(false)} />
+      {isProfileModalOpen && (
+        <ProfileModal isOpen onClose={() => setIsProfileModalOpen(false)} />
+      )}
     </div>
   );
 };
