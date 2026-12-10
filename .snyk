@@ -1,0 +1,46 @@
+# Snyk (https://snyk.io) policy file
+version: v1.25.0
+
+exclude:
+  code:
+    - backend/tests/**
+    - backend/scripts/vault_zstd.py
+    - frontend/src/**/*.test.ts
+    - frontend/src/**/*.test.tsx
+    - frontend/src/test/**
+
+ignore:
+  # Accepted AWS CloudFormation architectural decisions (mirrors Metadata.checkov.skip in template.yaml)
+  SNYK-CC-TF-55:
+    - 'template.yaml > [DocId: 0] > Resources > FolioAlarmTopic > Properties > KmsMasterKeyId':
+        reason: 'Mirrors CKV_AWS_26: CloudWatch alarms cannot publish to an SNS topic encrypted with the AWS-managed key (alias/aws/sns), and alarm emails hold no sensitive data; a CMK adds unnecessary cost for a single-tenant app.'
+        expires: '9999-01-01T00:00:00.000Z'
+  SNYK-CC-AWS-422:
+    - 'template.yaml > [DocId: 0] > Resources[FolioAlarmTopic] > Properties > KmsMasterKeyId':
+        reason: 'Mirrors CKV_AWS_26: CloudWatch alarms cannot publish to an SNS topic encrypted with the AWS-managed key; alarm text holds no sensitive data and a CMK adds unnecessary cost.'
+        expires: '9999-01-01T00:00:00.000Z'
+  SNYK-CC-TF-142:
+    - 'template.yaml > [DocId: 0] > Resources[FolioDistribution] > Properties > DistributionConfig > Logging':
+        reason: 'Mirrors CKV_AWS_86: CloudFront access logging is intentionally disabled to keep the deployment free-tier friendly.'
+        expires: '9999-01-01T00:00:00.000Z'
+  SNYK-CC-TF-75:
+    - 'template.yaml > [DocId: 0] > Resources[FolioDistribution] > Properties > DistributionConfig > WebACLId':
+        reason: 'Mirrors CKV_AWS_68: No WAF by design ($5+/mo); the origin-verify secret, app rate limiting, Cognito threat protection, and cost budget bound exposure.'
+        expires: '9999-01-01T00:00:00.000Z'
+  SNYK-CC-AWS-421:
+    - 'template.yaml > [DocId: 0] > Resources[FolioOriginSecret] > Properties > KmsKeyId':
+        reason: 'Mirrors CKV_AWS_149: Encrypted at rest with the AWS-managed Secrets Manager key, which is sufficient for this single-tenant app.'
+        expires: '9999-01-01T00:00:00.000Z'
+    - 'template.yaml > [DocId: 0] > Resources[FolioSessionSecret] > Properties > KmsKeyId':
+        reason: 'Mirrors CKV_AWS_149: Encrypted at rest with the AWS-managed Secrets Manager key, which is sufficient for this single-tenant app.'
+        expires: '9999-01-01T00:00:00.000Z'
+  SNYK-CC-AWS-415:
+    - 'template.yaml > [DocId: 0] > Resources[FolioAppLogGroup] > Properties > KmsKeyId':
+        reason: 'Mirrors CKV_AWS_158: CloudWatch Logs default encryption at rest is sufficient; the app does not log vault contents.'
+        expires: '9999-01-01T00:00:00.000Z'
+  SNYK-CC-TF-45:
+    - 'template.yaml > [DocId: 0] > Resources > FolioStorageVault > Properties > LoggingConfiguration':
+        reason: 'Mirrors CKV_AWS_18: S3 server access logging is not needed for a single-tenant archive vault; CloudTrail covers management events.'
+        expires: '9999-01-01T00:00:00.000Z'
+
+patch: {}

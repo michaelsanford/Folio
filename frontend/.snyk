@@ -1,0 +1,15 @@
+# Snyk (https://snyk.io) policy file
+version: v1.25.0
+
+ignore:
+  # Dev/build-only frontend transitive dependencies (90-day temporary ignores)
+  SNYK-JS-PICOMATCH-23050693:
+    - '*':
+        reason: 'Dev/build-only transitive dependency (vite/vitest/tinyglobby/rollup); never shipped in production PWA bundle, and no upstream fix exists yet (CVE-2026-138148).'
+        expires: '2027-03-09T00:00:00.000Z'
+  SNYK-JS-MINIMATCH-22111072:
+    - '*':
+        reason: 'Dev/build-only transitive dependency (vite-plugin-pwa > workbox-build > ejs > jake > filelist > minimatch@5.1.9); never shipped in production PWA bundle, and forcing v5->v11 override risks breaking CJS exports in filelist (CVE-2026-118764).'
+        expires: '2027-03-09T00:00:00.000Z'
+
+patch: {}

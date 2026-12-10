@@ -484,10 +484,12 @@ NEWFILEUID:NONE
     ])
     pdf_preview = parse_pdf_content(db_session, None, pdf_bytes, "statement.pdf")
     assert len(pdf_preview.detected_accounts) == 1
+    assert pdf_preview.detected_accounts[0].source_account_key.startswith("acct_")
     assert pdf_preview.detected_accounts[0].account_number_mask == "*7788"
     assert pdf_preview.detected_accounts[0].institution == "Royal Bank of Canada (RBC)"
     assert pdf_preview.total_parsed == 1
     assert pdf_preview.items[0].amount == -54.10
+    assert pdf_preview.items[0].source_account_key == pdf_preview.detected_accounts[0].source_account_key
 
 
 

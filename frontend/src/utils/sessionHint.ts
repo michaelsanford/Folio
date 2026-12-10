@@ -12,11 +12,11 @@ export interface SessionHint {
   auth_mode: AuthMode;
 }
 
-const KEY = "folio:signed-in";
+const STORAGE_ENTRY = "folio:signed-in";
 
 export function readSessionHint(): SessionHint | null {
   try {
-    const raw = globalThis.localStorage?.getItem(KEY);
+    const raw = globalThis.localStorage?.getItem(STORAGE_ENTRY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<SessionHint>;
     return parsed.auth_mode === "cognito" || parsed.auth_mode === "master_password"
@@ -29,7 +29,7 @@ export function readSessionHint(): SessionHint | null {
 
 export function writeSessionHint(hint: SessionHint): void {
   try {
-    globalThis.localStorage?.setItem(KEY, JSON.stringify(hint));
+    globalThis.localStorage?.setItem(STORAGE_ENTRY, JSON.stringify(hint));
   } catch {
     // Private window or blocked storage: the next load just waits for the check.
   }
@@ -37,7 +37,7 @@ export function writeSessionHint(hint: SessionHint): void {
 
 export function clearSessionHint(): void {
   try {
-    globalThis.localStorage?.removeItem(KEY);
+    globalThis.localStorage?.removeItem(STORAGE_ENTRY);
   } catch {
     // Nothing stored, nothing to clear.
   }

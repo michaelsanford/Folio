@@ -13,6 +13,7 @@ from app.schemas.ingestion import (
 from app.services.ingestion.account_detector import (
     infer_account_type,
     infer_institution,
+    make_source_account_key,
     mask_account_number,
     match_existing_account,
     suggest_account_name,
@@ -193,7 +194,8 @@ def parse_pdf_content(
         full_text = "\n".join(page_texts)
         full_inst, short_inst = infer_institution(text_hint=full_text[:3000], filename=filename)
         num_match = _PDF_ACCOUNT_NUMBER_HINT.search(full_text[:3000])
-        mask = mask_account_number(num_match.group(1)) if num_match else None
+        raw_number = num_match.group(1) if num_match else None
+        mask = mask_account_number(raw_number) if raw_number else None
         raw_type_hint, inferred_type = _infer_pdf_account_hint(full_text, filename)
         existing_accounts = db.query(Account).all()
         matched_account = match_existing_account(
@@ -203,7 +205,7 @@ def parse_pdf_content(
             raw_type=raw_type_hint,
             institution=full_inst,
         )
-        source_key = "default"
+        source_key = make_source_account_key(raw_type_hint, raw_number)
         suggested_name = suggest_account_name(
             raw_type_hint,
             inferred_type,
@@ -236,7 +238,11 @@ def parse_pdf_content(
         if matched_account
         else (detected_accounts[0].suggested_name if detected_accounts else None)
     )
-    hash_scope = effective_account_id if effective_account_id else (source_key or "default")
+    hash_scope = (
+        effective_account_id
+        if effective_account_id
+        else (source_key or make_source_account_key(None, None))
+    )
 
     parsed_items: list[ParsedTransactionItem] = []
     hashes: list[str] = []

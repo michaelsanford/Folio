@@ -34,8 +34,8 @@ from app.core.config import settings
 
 logger = logging.getLogger("folio.cli")
 
-_ROLE_RE = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
-_ARN_RE = re.compile(r"^arn:aws[a-z-]*:iam::\d{12}:role/[\w+=,.@/-]{1,512}$")
+_ROLE_RE = re.compile(r"[a-z_][a-z0-9_]{0,62}")
+_ARN_RE = re.compile(r"arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9_+=,.@/-]{1,512}")
 
 
 def _admin_engine():
@@ -50,9 +50,9 @@ def _admin_engine():
 
 def ensure_app_role(engine, role: str, iam_role_arn: str | None) -> None:
     """Create the app's login role, grant it row access, and map it to IAM."""
-    if not _ROLE_RE.match(role):
+    if not _ROLE_RE.fullmatch(role):
         raise ValueError(f"Invalid database role name: {role!r}")
-    if iam_role_arn and not _ARN_RE.match(iam_role_arn):
+    if iam_role_arn and not _ARN_RE.fullmatch(iam_role_arn):
         raise ValueError(f"Invalid IAM role ARN: {iam_role_arn!r}")
 
     # Each statement in its own transaction: the serverless database allows one
@@ -69,7 +69,7 @@ def ensure_app_role(engine, role: str, iam_role_arn: str | None) -> None:
             text("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
         ).scalars().all()
         for table in tables:
-            if not _ROLE_RE.match(table):
+            if not _ROLE_RE.fullmatch(table):
                 continue
             conn.execute(text(f'GRANT SELECT, INSERT, UPDATE, DELETE ON public."{table}" TO {role}'))
         if iam_role_arn:

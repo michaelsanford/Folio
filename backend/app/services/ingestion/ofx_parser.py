@@ -292,11 +292,7 @@ def _build_auto_detected_ofx_preview(
         org_hint = stmt["org_hint"]
         stmt_currency = stmt["currency"]
 
-        key = (
-            make_source_account_key(raw_acct_type, raw_acct_id)
-            if (raw_acct_type or raw_acct_id)
-            else "default"
-        )
+        key = make_source_account_key(raw_acct_type, raw_acct_id)
         if key not in detected_map:
             mask = mask_account_number(raw_acct_id)
             inferred_type = infer_account_type(raw_acct_type) if raw_acct_type else AccountType.CHECKING
@@ -365,7 +361,7 @@ def _build_auto_detected_ofx_preview(
 
     duplicates_count = 0
     for item in parsed_items:
-        acc_preview = detected_map[item.source_account_key or "default"]
+        acc_preview = detected_map[item.source_account_key or make_source_account_key(None, None)]
         acc_preview.transaction_count += 1
         if item.account_id and item.import_hash in existing_hashes_by_account.get(item.account_id, set()):
             item.is_duplicate = True
