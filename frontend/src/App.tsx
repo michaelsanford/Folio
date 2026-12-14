@@ -24,7 +24,8 @@ import { takeInitialView } from "./utils/initialView";
 import { clearSession, setSession } from "./utils/session";
 import { useCanEdit, useSession } from "./hooks/useSession";
 import { WelcomeDialog } from "./components/household/WelcomeDialog";
-import { ShellLoading, StartupSplash } from "./components/common/StartupSplash";
+import { ShellLoading, StartupSplash, RETURNING_SPLASH_DELAY_MS } from "./components/common/StartupSplash";
+import { parsePreviewSplashMs } from "./utils/splashTrendline";
 import { loneText, primaryButton, secondaryButton, sectionSub, sectionTitle } from "./components/common/ui";
 import { clearSessionHint, readSessionHint, writeSessionHint } from "./utils/sessionHint";
 
@@ -127,6 +128,14 @@ function initialAuthState(): AuthState {
 }
 
 function AppContent() {
+  // Read ?preview-splash before takeInitialView() strips query params from the URL.
+  const [previewSplashMs] = useState<number | null>(() =>
+    typeof window === "undefined" ? null : parsePreviewSplashMs(window.location.search)
+  );
+  const [previewDone, setPreviewDone] = useState(false);
+  const [hadInitialHint] = useState(() => readSessionHint() !== null);
+  const [splashExited, setSplashExited] = useState(false);
+
   const [activeTab, setActiveTab] = useState<NavTab>(takeInitialView);
   // Every account the server returns, including others' "totals only" ones
   // (redacted). Views that pick or open accounts get only the full ones.
@@ -165,6 +174,17 @@ function AppContent() {
   // Appearance settings follow the signed-in user (stored in their profile).
   usePreferencesSync(authStatus.confirmed && authStatus.authenticated && profilePrefs !== undefined, profilePrefs);
   const isLocked = !authStatus.is_loading && authStatus.auth_required && !authStatus.authenticated;
+
+  useEffect(() => {
+    if (previewSplashMs === null) return;
+    const timer = window.setTimeout(() => setPreviewDone(true), previewSplashMs);
+    return () => window.clearTimeout(timer);
+  }, [previewSplashMs]);
+
+  useEffect(() => {
+    if (authStatus.unreachable) setSplashExited(false);
+  }, [authStatus.unreachable]);
+
   // On the lock screen there is nothing to lose, so take a waiting update at
   // once: nobody signs in to an outdated build.
   useEffect(() => {
@@ -330,207 +350,225 @@ function AppContent() {
     }));
   };
 
-  if (authStatus.unreachable) {
-    return <StartupSplash unreachable onRetry={() => void checkAuth()} />;
-  }
+  const showStartupSplash = !splashExited || authStatus.unreachable;
+  const bootReady =
+    !authStatus.unreachable &&
+    (previewSplashMs === null || previewDone) &&
+    !authStatus.is_loading &&
+    authStatus.confirmed &&
+    (isLocked || !isLoading);
+  const splashDelayMs =
+    authStatus.unreachable || previewSplashMs !== null || !hadInitialHint ? 0 : RETURNING_SPLASH_DELAY_MS;
 
-  // First answer still pending, and nothing remembered to draw meanwhile.
-  if (authStatus.is_loading) {
-    return <StartupSplash />;
-  }
+  let mainView: React.ReactNode = null;
+  if (!authStatus.unreachable && !authStatus.is_loading) {
+    if (authStatus.auth_required && !authStatus.authenticated) {
+      mainView = (
+        <Suspense
+          fallback={
+            <div className={`min-h-screen bg-canvas px-4 flex items-center justify-center gap-4 text-center ${loneText}`}>
+              <Spinner />
+              Loading…
+            </div>
+          }
+        >
+          <LockScreen onUnlocked={checkAuth} authMode={authStatus.auth_mode} />
+        </Suspense>
+      );
+    } else {
+      mainView = (
+        <AppLayout
+          activeTab={activeTab}
+          onTabChange={(tab) => setActiveTab(tab)}
+          accounts={allAccounts}
+          householdMembers={householdMembers}
+          onManageHousehold={() => setIsHouseholdModalOpen(true)}
+          onSignOut={authStatus.auth_required ? handleSignOut : undefined}
+          updateReady={updateReady}
+          updating={updating}
+          onApplyUpdate={applyUpdate}
+        >
+          {loadFailed && !isLoading && (
+            <div
+              role="alert"
+              className="mb-8 px-4 py-3 rounded-lg bg-warning-subtle text-base text-main flex flex-wrap items-center justify-between gap-3"
+            >
+              <span>Folio isn&rsquo;t responding. Some figures may be missing.</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsLoading(true);
+                  void loadAllData();
+                }}
+                className={secondaryButton}
+              >
+                Try again
+              </button>
+            </div>
+          )}
 
-  // If Auth Required and Unauthenticated -> Render Lock Screen
-  if (authStatus.auth_required && !authStatus.authenticated) {
-    return (
-      <Suspense
-        fallback={
-          <div className={`min-h-screen bg-canvas px-4 flex items-center justify-center gap-4 text-center ${loneText}`}>
-            <Spinner />
-            Loading…
-          </div>
-        }
-      >
-        <LockScreen onUnlocked={checkAuth} authMode={authStatus.auth_mode} />
-      </Suspense>
-    );
+          {!canEdit && (
+            <div role="status" className="mb-8 px-4 py-3 rounded-lg bg-surface-subtle text-base text-sub">
+              You have view-only access to this household. Ask an owner if you need to make changes.
+            </div>
+          )}
+
+          {/* Empty State Banner if no accounts configured */}
+          {accounts.length === 0 && !isLoading && !loadFailed && canEdit && activeTab !== "ingestion" && (
+            <div className="mb-12 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-5">
+              <div>
+                <div className={sectionTitle}>Welcome to Folio</div>
+                <div className={sectionSub}>
+                  Import a bank statement to create accounts automatically, add accounts manually, or load sample Canadian data
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                <button
+                  onClick={() => setActiveTab("ingestion")}
+                  className={`flex-1 sm:flex-none ${secondaryButton}`}
+                >
+                  Import statement
+                </button>
+                <button
+                  onClick={() => setActiveTab("accounts")}
+                  className={`flex-1 sm:flex-none ${secondaryButton}`}
+                >
+                  Add account
+                </button>
+                <button
+                  onClick={handleSeedDemoData}
+                  className={`flex-1 sm:flex-none ${primaryButton}`}
+                >
+                  <span>Load demo data</span>
+                  <ArrowRight className="w-4 h-4" strokeWidth={1.5} />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Dynamic Tab Views */}
+          <ErrorBoundary key={activeTab} fallbackTitle={`Error loading ${activeTab} view`}>
+            <Suspense fallback={<ViewFallback />}>
+              {isLoading && !showStartupSplash && <ShellLoading />}
+              {!isLoading && activeTab === "dashboard" && (
+                <DashboardView
+                  analytics={analytics}
+                  accounts={allAccounts}
+                  onNavigate={(tab) => setActiveTab(tab as NavTab)}
+                  hiddenAccountIds={hiddenAccounts}
+                  onHiddenAccountsChange={setHiddenAccounts}
+                />
+              )}
+
+              {!isLoading && activeTab === "ledger" && (
+                <LedgerWorkspace
+                  accounts={accounts}
+                  categories={categories}
+                  householdMembers={householdMembers}
+                  onDataModified={refreshAfterLedgerEdit}
+                />
+              )}
+
+              {!isLoading && activeTab === "ingestion" && (
+                <IngestionWorkspace
+                  accounts={accounts}
+                  categories={categories}
+                  onCommitSuccess={loadAllData}
+                  maxUploadMb={limits.max_upload_mb}
+                />
+              )}
+
+              {!isLoading && activeTab === "budgeting" && (
+                <BudgetingView categories={categories} onCategoriesModified={loadAllData} />
+              )}
+
+              {!isLoading && activeTab === "goals" && (
+                <GoalsView
+                  accounts={accounts}
+                  categories={categories}
+                  householdMembers={householdMembers}
+                  onDataModified={loadAllData}
+                />
+              )}
+
+              {!isLoading && activeTab === "investments" && (
+                <InvestmentsView
+                  accounts={accounts}
+                  onDataModified={loadAllData}
+                  onImportHoldings={() => setActiveTab("ingestion")}
+                />
+              )}
+
+              {!isLoading && activeTab === "loans" && (
+                <LoanAmortizationView accounts={accounts} onDataModified={loadAllData} />
+              )}
+
+              {!isLoading && activeTab === "rules" && (
+                <RulesManagerView
+                  categories={categories}
+                  accounts={accounts}
+                  onDataModified={loadAllData}
+                />
+              )}
+
+              {!isLoading && activeTab === "accounts" && (
+                <AccountsManagerView
+                  accounts={allAccounts}
+                  householdMembers={householdMembers}
+                  onAccountsModified={loadAllData}
+                  onManageHousehold={() => setIsHouseholdModalOpen(true)}
+                />
+              )}
+            </Suspense>
+          </ErrorBoundary>
+
+          {/* First sign-in: who are you? Asked again next session if skipped. */}
+          {me?.needs_welcome && !welcomeSkipped && (
+            <WelcomeDialog
+              me={me}
+              onSaved={() => void loadAllData()}
+              onSkip={() => {
+                try {
+                  sessionStorage.setItem(WELCOME_SKIPPED_KEY, "1");
+                } catch {
+                  // Private mode: it just asks again next time.
+                }
+                setWelcomeSkipped(true);
+              }}
+            />
+          )}
+
+          {/* Household Management Modal: mounted only while open so its chunk loads on demand */}
+          {isHouseholdModalOpen && (
+            <Suspense fallback={null}>
+              <HouseholdModal
+                isOpen={isHouseholdModalOpen}
+                onClose={() => setIsHouseholdModalOpen(false)}
+                members={householdMembers}
+                onMembersModified={loadAllData}
+              />
+            </Suspense>
+          )}
+
+          <NotificationRegion />
+        </AppLayout>
+      );
+    }
   }
 
   return (
-    <AppLayout
-      activeTab={activeTab}
-      onTabChange={(tab) => setActiveTab(tab)}
-      accounts={allAccounts}
-      householdMembers={householdMembers}
-      onManageHousehold={() => setIsHouseholdModalOpen(true)}
-      onSignOut={authStatus.auth_required ? handleSignOut : undefined}
-      updateReady={updateReady}
-      updating={updating}
-      onApplyUpdate={applyUpdate}
-    >
-      {loadFailed && !isLoading && (
-        <div
-          role="alert"
-          className="mb-8 px-4 py-3 rounded-lg bg-warning-subtle text-base text-main flex flex-wrap items-center justify-between gap-3"
-        >
-          <span>Folio isn&rsquo;t responding. Some figures may be missing.</span>
-          <button
-            type="button"
-            onClick={() => {
-              setIsLoading(true);
-              void loadAllData();
-            }}
-            className={secondaryButton}
-          >
-            Try again
-          </button>
-        </div>
-      )}
-
-      {!canEdit && (
-        <div role="status" className="mb-8 px-4 py-3 rounded-lg bg-surface-subtle text-base text-sub">
-          You have view-only access to this household. Ask an owner if you need to make changes.
-        </div>
-      )}
-
-      {/* Empty State Banner if no accounts configured */}
-      {accounts.length === 0 && !isLoading && !loadFailed && canEdit && activeTab !== "ingestion" && (
-        <div className="mb-12 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-5">
-          <div>
-            <div className={sectionTitle}>Welcome to Folio</div>
-            <div className={sectionSub}>
-              Import a bank statement to create accounts automatically, add accounts manually, or load sample Canadian data
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-            <button
-              onClick={() => setActiveTab("ingestion")}
-              className={`flex-1 sm:flex-none ${secondaryButton}`}
-            >
-              Import statement
-            </button>
-            <button
-              onClick={() => setActiveTab("accounts")}
-              className={`flex-1 sm:flex-none ${secondaryButton}`}
-            >
-              Add account
-            </button>
-            <button
-              onClick={handleSeedDemoData}
-              className={`flex-1 sm:flex-none ${primaryButton}`}
-            >
-              <span>Load demo data</span>
-              <ArrowRight className="w-4 h-4" strokeWidth={1.5} />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Dynamic Tab Views */}
-      <ErrorBoundary key={activeTab} fallbackTitle={`Error loading ${activeTab} view`}>
-        <Suspense fallback={<ViewFallback />}>
-        {isLoading && <ShellLoading />}
-        {!isLoading && activeTab === "dashboard" && (
-        <DashboardView
-          analytics={analytics}
-          accounts={allAccounts}
-          onNavigate={(tab) => setActiveTab(tab as NavTab)}
-          hiddenAccountIds={hiddenAccounts}
-          onHiddenAccountsChange={setHiddenAccounts}
+    <>
+      {mainView}
+      {showStartupSplash && (
+        <StartupSplash
+          ready={bootReady}
+          unreachable={authStatus.unreachable}
+          delayShowMs={splashDelayMs}
+          onRetry={() => void checkAuth()}
+          onExited={() => setSplashExited(true)}
         />
       )}
-
-      {!isLoading && activeTab === "ledger" && (
-        <LedgerWorkspace
-          accounts={accounts}
-          categories={categories}
-          householdMembers={householdMembers}
-          onDataModified={refreshAfterLedgerEdit}
-        />
-      )}
-
-      {!isLoading && activeTab === "ingestion" && (
-        <IngestionWorkspace
-          accounts={accounts}
-          categories={categories}
-          onCommitSuccess={loadAllData}
-          maxUploadMb={limits.max_upload_mb}
-        />
-      )}
-
-      {!isLoading && activeTab === "budgeting" && (
-        <BudgetingView categories={categories} onCategoriesModified={loadAllData} />
-      )}
-
-      {!isLoading && activeTab === "goals" && (
-        <GoalsView
-          accounts={accounts}
-          categories={categories}
-          householdMembers={householdMembers}
-          onDataModified={loadAllData}
-        />
-      )}
-
-      {!isLoading && activeTab === "investments" && (
-        <InvestmentsView
-          accounts={accounts}
-          onDataModified={loadAllData}
-          onImportHoldings={() => setActiveTab("ingestion")}
-        />
-      )}
-
-      {!isLoading && activeTab === "loans" && (
-        <LoanAmortizationView accounts={accounts} onDataModified={loadAllData} />
-      )}
-
-      {!isLoading && activeTab === "rules" && (
-        <RulesManagerView
-          categories={categories}
-          accounts={accounts}
-          onDataModified={loadAllData}
-        />
-      )}
-
-      {!isLoading && activeTab === "accounts" && (
-        <AccountsManagerView
-          accounts={allAccounts}
-          householdMembers={householdMembers}
-          onAccountsModified={loadAllData}
-          onManageHousehold={() => setIsHouseholdModalOpen(true)}
-        />
-      )}
-        </Suspense>
-      </ErrorBoundary>
-
-      {/* First sign-in: who are you? Asked again next session if skipped. */}
-      {me?.needs_welcome && !welcomeSkipped && (
-        <WelcomeDialog
-          me={me}
-          onSaved={() => void loadAllData()}
-          onSkip={() => {
-            try {
-              sessionStorage.setItem(WELCOME_SKIPPED_KEY, "1");
-            } catch {
-              // Private mode: it just asks again next time.
-            }
-            setWelcomeSkipped(true);
-          }}
-        />
-      )}
-
-      {/* Household Management Modal: mounted only while open so its chunk loads on demand */}
-      {isHouseholdModalOpen && (
-        <Suspense fallback={null}>
-          <HouseholdModal
-            isOpen={isHouseholdModalOpen}
-            onClose={() => setIsHouseholdModalOpen(false)}
-            members={householdMembers}
-            onMembersModified={loadAllData}
-          />
-        </Suspense>
-      )}
-
-      <NotificationRegion />
-    </AppLayout>
+    </>
   );
 }
 
