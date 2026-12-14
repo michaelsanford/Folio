@@ -39,6 +39,24 @@ class LoanCompounding(str, enum.Enum):
     SEMI_ANNUAL = "SEMI_ANNUAL"
 
 
+class PaymentFrequency(str, enum.Enum):
+    """How often a term loan's regular payment is made.
+
+    The customary Canadian mortgage cadences. Regular (non-accelerated)
+    frequencies spread the same amortization over more, smaller payments.
+    Accelerated ones pay half (bi-weekly) or a quarter (weekly) of the monthly
+    payment, which over a year adds up to one extra monthly payment and pays
+    the loan off years early.
+    """
+
+    MONTHLY = "MONTHLY"  # 12 a year
+    SEMI_MONTHLY = "SEMI_MONTHLY"  # 24 a year, twice a month
+    BIWEEKLY = "BIWEEKLY"  # 26 a year, every second week
+    ACCELERATED_BIWEEKLY = "ACCELERATED_BIWEEKLY"  # 26 a year, each half the monthly payment
+    WEEKLY = "WEEKLY"  # 52 a year
+    ACCELERATED_WEEKLY = "ACCELERATED_WEEKLY"  # 52 a year, each a quarter of the monthly payment
+
+
 class AccountType(str, enum.Enum):
     # Banking / Cash
     CHECKING = "CHECKING"
@@ -133,8 +151,13 @@ class Account(AttributedMixin, Base):
     loan_origination_date = Column(DateTime, nullable=True)
     loan_term_months = Column(Integer, nullable=True)
     loan_original_principal_cents = Column(Integer, nullable=True)
+    # The regular principal + interest payment, per payment at
+    # ``payment_frequency`` (the name predates frequencies, when every loan
+    # was paid monthly). NULL or 0: computed from principal, rate and term.
     monthly_payment_cents = Column(Integer, nullable=True)
-    escrow_payment_cents = Column(Integer, nullable=True)  # Property tax + insurance portion
+    escrow_payment_cents = Column(Integer, nullable=True)  # Property tax + insurance portion, per payment
+    # PaymentFrequency of a term loan's payments; NULL means MONTHLY.
+    payment_frequency = Column(Enum(PaymentFrequency, native_enum=False), nullable=True)
     # Revolving lines only: minimum payment as a percentage of the outstanding
     # balance. NULL means the minimum is interest-only.
     minimum_payment_percent = Column(Float, nullable=True)
@@ -157,6 +180,22 @@ class Account(AttributedMixin, Base):
     balance_snapshots = relationship("AccountBalanceSnapshot", back_populates="account", cascade="all, delete-orphan")
     holdings = relationship("Holding", back_populates="account", cascade="all, delete-orphan")
     investment_activities = relationship("InvestmentActivity", back_populates="account", cascade="all, delete-orphan")
+    terms = relationship(
+        "LoanTerm",
+        back_populates="account",
+        order_by="LoanTerm.start_date.asc()",
+        cascade="all, delete-orphan",
+    )
+    prepayments = relationship(
+        "LoanPrepayment",
+        back_populates="account",
+        order_by="LoanPrepayment.effective_date.asc()",
+        cascade="all, delete-orphan",
+    )
+
+    @property
+    def current_term(self):
+        return self.terms[-1] if self.terms else None
 
     @property
     def owner_member_ids(self) -> list[str]:

@@ -1,5 +1,5 @@
 from datetime import date, datetime, timedelta
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 from app.core.money import from_cents
 from app.models.account import REVOLVING_TYPES, Account, AccountType
 from app.schemas.budget import (
@@ -110,10 +110,11 @@ def project_cash_flow(
     # 3. Scheduled loan / mortgage payments
     loans = (
         db.query(Account)
+        .options(selectinload(Account.terms), selectinload(Account.prepayments))
         .filter(Account.is_active.is_(True), Account.type.in_(LOAN_ACCOUNT_TYPES))
         .all()
     )
-    scheduled_loan_payments: dict[date, list[tuple[str, float, str]]] = {}
+    scheduled_loan_payments: dict[date, list[tuple[str, float, str, str, str | None]]] = {}
     for loan in loans:
         try:
             sched_resp = (
@@ -125,7 +126,7 @@ def project_cash_flow(
                 row_date = datetime.strptime(row.payment_date, "%Y-%m-%d").date()
                 if today <= row_date <= end_date:
                     scheduled_loan_payments.setdefault(row_date, []).append(
-                        (loan.name, row.total_payment, loan.type)
+                        (loan.name, row.total_payment, loan.type, row.row_type, row.note)
                     )
         except Exception:
             continue
@@ -159,13 +160,17 @@ def project_cash_flow(
             )
 
         if current_date in scheduled_loan_payments:
-            for loan_name, pmt, loan_type in scheduled_loan_payments[current_date]:
+            for loan_name, pmt, loan_type, row_type, note in scheduled_loan_payments[current_date]:
                 daily_outflow += pmt
-                notes.append(f"{loan_name} Payment: -${pmt:,.2f}")
+                if row_type == "LUMP_SUM":
+                    desc = f"{loan_name} Lump Sum" + (f" ({note})" if note else "")
+                else:
+                    desc = f"{loan_name} Payment"
+                notes.append(f"{desc}: -${pmt:,.2f}")
                 events.append(
                     CashFlowForecastEvent(
                         date=current_date.isoformat(),
-                        description=f"{loan_name} Payment",
+                        description=desc,
                         amount=pmt,
                         event_type="MORTGAGE" if loan_type == AccountType.MORTGAGE else "LOAN",
                         account_name=loan_name,

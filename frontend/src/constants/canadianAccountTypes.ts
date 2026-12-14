@@ -389,7 +389,8 @@ export const CANADIAN_ACCOUNT_TYPES: Record<AccountType, CanadianAccountTypeMeta
     description: "Secured residential home mortgage amortized over 25-30 years with fixed or variable terms.",
     keyRules: [
       "Canadian Law (Interest Act s.6): Fixed-rate mortgages in Canada are compounded semi-annually, not in advance.",
-      "Standard terms are 3 or 5 years with 25 or 30-year amortizations.",
+      "Amortization (typically 25–30 years) is how long it takes to pay the loan off; each term (typically 3 or 5 years) locks a rate, cadence, and payment before renewal.",
+      "Accelerated bi-weekly (monthly ÷ 2) and accelerated weekly (monthly ÷ 4) add one extra monthly payment per year toward principal, shaving years off the amortization.",
       "Subject to the OSFI B-20 Mortgage Qualifying Stress Test (+2% above contract rate).",
     ],
     craUrl: "https://www.canada.ca/en/financial-consumer-agency/services/mortgages.html",

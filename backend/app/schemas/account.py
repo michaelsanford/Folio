@@ -1,7 +1,8 @@
 from datetime import datetime
 from pydantic import BaseModel, Field, ConfigDict, field_validator
 from app.core.config import settings
-from app.models.account import AccountType, AccountVisibility, LoanCompounding
+from app.models.account import AccountType, AccountVisibility, LoanCompounding, PaymentFrequency
+from app.schemas.loans import LoanTermCreate, LoanTermResponse
 
 
 class AccountBase(BaseModel):
@@ -22,13 +23,21 @@ class AccountBase(BaseModel):
     escrow_payment: float | None = None
     minimum_payment_percent: float | None = Field(None, gt=0, le=100)
     compounding: LoanCompounding = LoanCompounding.MONTHLY
+    # Term loans: how often ``monthly_payment`` (per payment) is paid.
+    payment_frequency: PaymentFrequency = PaymentFrequency.MONTHLY
     is_active: bool = True
+
+    @field_validator("payment_frequency", mode="before")
+    @classmethod
+    def _monthly_when_unset(cls, value):
+        return value or PaymentFrequency.MONTHLY
 
 
 class AccountCreate(AccountBase):
     # Household members who own it. Omitted: the signed-in person's member.
     owner_member_ids: list[str] | None = Field(None, max_length=20)
     visibility: AccountVisibility = AccountVisibility.HOUSEHOLD
+    current_term: LoanTermCreate | None = None
 
 
 class AccountUpdate(BaseModel):
@@ -49,6 +58,8 @@ class AccountUpdate(BaseModel):
     escrow_payment: float | None = None
     minimum_payment_percent: float | None = Field(None, gt=0, le=100)
     compounding: LoanCompounding | None = None
+    payment_frequency: PaymentFrequency | None = None
+    current_term: LoanTermCreate | None = None
     owner_member_ids: list[str] | None = Field(None, max_length=20)
     visibility: AccountVisibility | None = None
     is_active: bool | None = None
@@ -66,6 +77,8 @@ class AccountResponse(AccountBase):
     # User keys of who added and last changed it (names: bootstrap ``people``).
     created_by: str | None = None
     updated_by: str | None = None
+    current_term: LoanTermResponse | None = None
+    terms: list[LoanTermResponse] = []
 
     model_config = ConfigDict(from_attributes=True)
 

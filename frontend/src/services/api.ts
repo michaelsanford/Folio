@@ -15,7 +15,12 @@ import type {
   QuoteSession,
   QuoteSource,
   AmortizationScheduleResponse,
+  LoanPrepayment,
+  LoanPrepaymentInput,
+  LoanRenewalDraft,
   LoanSplitSuggestion,
+  LoanTerm,
+  LoanTermInput,
   DashboardAnalyticsResponse,
   HoldingValuation,
   PerformanceResponse,
@@ -441,12 +446,12 @@ export const api = {
     const qs = q.toString() ? `?${q.toString()}` : "";
     return request<Account[]>(`/accounts${qs}`);
   },
-  createAccount: (account: Partial<Account>) =>
+  createAccount: (account: Partial<Omit<Account, "current_term">> & { current_term?: LoanTermInput | null }) =>
     request<Account>("/accounts", {
       method: "POST",
       body: JSON.stringify(account),
     }),
-  updateAccount: (id: string, account: Partial<Account>) =>
+  updateAccount: (id: string, account: Partial<Omit<Account, "current_term">> & { current_term?: LoanTermInput | null }) =>
     request<Account>(`/accounts/${id}`, {
       method: "PUT",
       body: JSON.stringify(account),
@@ -461,6 +466,36 @@ export const api = {
       `/accounts/${id}/suggest-split${query}`
     );
   },
+  getLoanTerms: (accountId: string) =>
+    request<LoanTerm[]>(`/accounts/${accountId}/terms`),
+  getLoanRenewalDraft: (accountId: string) =>
+    request<LoanRenewalDraft>(`/accounts/${accountId}/terms/renewal-draft`),
+  createLoanTerm: (accountId: string, term: LoanTermInput) =>
+    request<LoanTerm>(`/accounts/${accountId}/terms`, {
+      method: "POST",
+      body: JSON.stringify(term),
+    }),
+  updateLoanTerm: (accountId: string, termId: string, term: Partial<LoanTermInput>) =>
+    request<LoanTerm>(`/accounts/${accountId}/terms/${termId}`, {
+      method: "PUT",
+      body: JSON.stringify(term),
+    }),
+  deleteLoanTerm: (accountId: string, termId: string) =>
+    request<void>(`/accounts/${accountId}/terms/${termId}`, { method: "DELETE" }),
+  getLoanPrepayments: (accountId: string) =>
+    request<LoanPrepayment[]>(`/accounts/${accountId}/prepayments`),
+  createLoanPrepayment: (accountId: string, prep: LoanPrepaymentInput) =>
+    request<LoanPrepayment>(`/accounts/${accountId}/prepayments`, {
+      method: "POST",
+      body: JSON.stringify(prep),
+    }),
+  updateLoanPrepayment: (accountId: string, prepaymentId: string, prep: Partial<LoanPrepaymentInput>) =>
+    request<LoanPrepayment>(`/accounts/${accountId}/prepayments/${prepaymentId}`, {
+      method: "PUT",
+      body: JSON.stringify(prep),
+    }),
+  deleteLoanPrepayment: (accountId: string, prepaymentId: string) =>
+    request<void>(`/accounts/${accountId}/prepayments/${prepaymentId}`, { method: "DELETE" }),
 
   // Categories
   getCategories: () => request<Category[]>("/categories"),

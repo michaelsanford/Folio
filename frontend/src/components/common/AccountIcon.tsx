@@ -8,7 +8,7 @@ interface AccountIconProps {
   type: AccountType;
   icon?: string | null;
   color?: string | null;
-  size?: "xs" | "sm" | "md" | "lg" | "xl";
+  size?: "xs" | "sm" | "md" | "lg" | "xl" | "2xl";
   className?: string;
   showBackground?: boolean;
   editable?: boolean;
@@ -38,8 +38,9 @@ export const AccountIcon: React.FC<AccountIconProps> = ({
     xs: { icon: "w-3 h-3", container: "w-5 h-5 rounded-md", badge: "w-2 h-2 p-0.5" },
     sm: { icon: "w-3.5 h-3.5", container: "w-6 h-6 rounded-md", badge: "w-2.5 h-2.5 p-0.5" },
     md: { icon: "w-4 h-4", container: "w-8 h-8 rounded-lg", badge: "w-3 h-3 p-0.5" },
-    lg: { icon: "w-5 h-5", container: "w-10 h-10 rounded-lg", badge: "w-3.5 h-3.5 p-0.5" },
-    xl: { icon: "w-6 h-6", container: "w-12 h-12 rounded-xl", badge: "w-4 h-4 p-1" },
+    lg: { icon: "w-6 h-6", container: "w-11 h-11 rounded-lg", badge: "w-3.5 h-3.5 p-0.5" },
+    xl: { icon: "w-7 h-7", container: "w-12 h-12 rounded-xl", badge: "w-4 h-4 p-1" },
+    "2xl": { icon: "w-8 h-8", container: "w-14 h-14 rounded-xl", badge: "w-4 h-4 p-1" },
   }[size];
 
   const defaultTitle = editable || onClick ? "Customize icon and colour" : undefined;

@@ -1,6 +1,14 @@
 import React, { useState } from "react";
 import { Plus, Edit2, Trash2, Info, Users, Check, X, Lock, Eye, EyeOff, MoreHorizontal, Palette, type LucideIcon } from "lucide-react";
-import type { Account, AccountType, AccountVisibility, HouseholdMember } from "../../types";
+import type {
+  Account,
+  AccountType,
+  AccountVisibility,
+  HouseholdMember,
+  LoanCompounding,
+  LoanTermInput,
+  PaymentFrequency,
+} from "../../types";
 import { api } from "../../services/api";
 import {
   getAccountTypeMeta,
@@ -9,6 +17,16 @@ import {
   isRevolvingAccount,
   type AccountCategoryGroup,
 } from "../../constants/canadianAccountTypes";
+import { PAYMENT_FREQUENCIES, paymentFrequencyMeta } from "../../constants/paymentFrequency";
+import {
+  addMonthsIso,
+  estimatePeriodInterest,
+  estimateRegularPayment,
+  formatYearsMonths,
+  todayIsoDate,
+} from "../../utils/loanMath";
+import { formatMoney } from "../../utils/format";
+import { RenewTermModal } from "../loans/LoanTermDialogs";
 import { AccountIcon } from "../common/AccountIcon";
 import { AccountTypePicker } from "./AccountTypePicker";
 import { AccountIconPickerModal } from "./AccountIconPickerModal";
@@ -33,6 +51,7 @@ import {
   primaryButton,
   secondaryButton,
   section,
+  selectClass,
 } from "../common/ui";
 
 const fieldLabel = "block text-sm text-sub mb-2";
@@ -55,8 +74,17 @@ interface AccountForm {
   interest_rate: number | null;
   loan_term_months: number | null;
   loan_original_principal: number | null;
+  loan_origination_date: string;
   monthly_payment: number | null;
   escrow_payment: number | null;
+  payment_frequency: PaymentFrequency;
+  compounding: LoanCompounding;
+  balance_as_of_date: string;
+  term_start_date: string;
+  term_length_months: number | null;
+  amort_years: number | null;
+  amort_months: number | null;
+  next_payment_date: string;
   /** Revolving lines: interest-only by default, or a percentage of the balance. */
   minimum_payment_mode: MinimumPaymentMode;
   minimum_payment_percent: number | null;
@@ -147,8 +175,17 @@ function emptyForm(type: AccountType): AccountForm {
     interest_rate: null,
     loan_term_months: null,
     loan_original_principal: null,
+    loan_origination_date: "",
     monthly_payment: null,
     escrow_payment: null,
+    payment_frequency: "MONTHLY",
+    compounding: type === "MORTGAGE" ? "SEMI_ANNUAL" : "MONTHLY",
+    balance_as_of_date: todayIsoDate(),
+    term_start_date: "",
+    term_length_months: null,
+    amort_years: null,
+    amort_months: null,
+    next_payment_date: "",
     minimum_payment_mode: "INTEREST",
     minimum_payment_percent: null,
   };
@@ -190,6 +227,7 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
   >("ALL");
 
   const [directCustomizingAccount, setDirectCustomizingAccount] = useState<Account | null>(null);
+  const [renewingAccount, setRenewingAccount] = useState<Account | null>(null);
   const isPhone = useIsPhone();
   const [sheetAccount, setSheetAccount] = useState<Account | null>(null);
 
@@ -224,6 +262,8 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
   const handleOpenEdit = (acc: Account) => {
     setEditingAccount(acc);
     const meta = getAccountTypeMeta(acc.type);
+    const ct = acc.current_term;
+    const totalAmort = ct?.amortization_months ?? acc.loan_term_months ?? null;
     // `|| null` leaves stored zeros blank, so there's no 0 to delete before typing.
     setFormData({
       name: acc.name,
@@ -234,13 +274,23 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
       color: acc.color || meta.defaultColor,
       owner_member_ids: acc.owner_member_ids ?? [],
       visibility: acc.visibility ?? "HOUSEHOLD",
-      current_balance: acc.current_balance || null,
+      current_balance: ct?.balance_as_of ?? (acc.current_balance || null),
       credit_limit: acc.credit_limit || null,
-      interest_rate: acc.interest_rate || null,
+      interest_rate: ct?.interest_rate ?? (acc.interest_rate || null),
       loan_term_months: acc.loan_term_months || null,
       loan_original_principal: acc.loan_original_principal || null,
-      monthly_payment: acc.monthly_payment || null,
-      escrow_payment: acc.escrow_payment || null,
+      loan_origination_date: acc.loan_origination_date ? acc.loan_origination_date.slice(0, 10) : "",
+      monthly_payment: ct?.payment ?? (acc.monthly_payment || null),
+      escrow_payment: ct?.escrow ?? (acc.escrow_payment || null),
+      payment_frequency: ct?.payment_frequency ?? acc.payment_frequency ?? "MONTHLY",
+      compounding:
+        ct?.compounding ?? acc.compounding ?? (acc.type === "MORTGAGE" ? "SEMI_ANNUAL" : "MONTHLY"),
+      balance_as_of_date: ct?.balance_as_of_date ?? todayIsoDate(),
+      term_start_date: ct?.start_date ?? "",
+      term_length_months: ct?.term_months ?? null,
+      amort_years: totalAmort ? Math.floor(totalAmort / 12) || null : null,
+      amort_months: totalAmort ? totalAmort % 12 || null : null,
+      next_payment_date: ct?.next_payment_date ?? "",
       minimum_payment_mode: acc.minimum_payment_percent ? "PERCENT" : "INTEREST",
       minimum_payment_percent: acc.minimum_payment_percent || null,
     });
@@ -254,25 +304,62 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
       type: newType,
       icon: meta.defaultIcon,
       color: meta.defaultColor,
+      compounding: newType === "MORTGAGE" ? "SEMI_ANNUAL" : "MONTHLY",
     }));
   };
 
   /** Type-specific fields. A blank field is saved as 0; `undefined` leaves it untouched. */
-  const typeSpecificFields = (): Partial<Account> => {
+  const typeSpecificFields = (): Partial<Omit<Account, "current_term">> & {
+    current_term?: LoanTermInput | null;
+  } => {
     const { type } = formData;
     const loan = isLoanAccount(type);
     const revolving = isRevolvingAccount(type);
+    const termLoan = loan && !revolving;
+    const totalAmort = (formData.amort_years ?? 0) * 12 + (formData.amort_months ?? 0);
+    const effectiveAmort = totalAmort > 0 ? totalAmort : formData.loan_term_months;
+
+    let currentTerm: LoanTermInput | undefined;
+    if (
+      termLoan &&
+      (formData.term_length_months ||
+        (formData.interest_rate !== null && (formData.monthly_payment !== null || (effectiveAmort ?? 0) > 0)))
+    ) {
+      const asOfDate = formData.balance_as_of_date || todayIsoDate();
+      const startDate = formData.term_start_date || asOfDate;
+      currentTerm = {
+        start_date: startDate,
+        balance_as_of_date: asOfDate,
+        balance_as_of: Math.abs(formData.current_balance ?? 0),
+        next_payment_date: formData.next_payment_date || null,
+        interest_rate: formData.interest_rate ?? 0,
+        compounding: formData.compounding,
+        payment_frequency: formData.payment_frequency,
+        payment: formData.monthly_payment ?? null,
+        escrow: type === "MORTGAGE" ? formData.escrow_payment ?? 0 : undefined,
+        term_months: formData.term_length_months ?? 60,
+        amortization_months: totalAmort > 0 ? totalAmort : formData.loan_term_months ?? null,
+      };
+    }
+
     return {
       credit_limit: type === "CREDIT_CARD" ? formData.credit_limit ?? 0 : undefined,
       interest_rate: loan ? formData.interest_rate ?? 0 : undefined,
       // A revolving line has no term, original principal or fixed payment: clear them.
-      loan_term_months: revolving ? null : loan ? formData.loan_term_months ?? 0 : undefined,
+      loan_term_months: revolving ? null : loan ? (effectiveAmort ?? 0) : undefined,
       loan_original_principal: revolving
         ? null
         : loan
           ? formData.loan_original_principal ?? 0
           : undefined,
+      loan_origination_date:
+        termLoan && formData.loan_origination_date
+          ? `${formData.loan_origination_date}T00:00:00`
+          : undefined,
       monthly_payment: revolving ? null : loan ? formData.monthly_payment ?? 0 : undefined,
+      payment_frequency: termLoan ? formData.payment_frequency : undefined,
+      compounding: termLoan ? formData.compounding : undefined,
+      current_term: currentTerm,
       minimum_payment_percent: revolving
         ? formData.minimum_payment_mode === "PERCENT"
           ? formData.minimum_payment_percent
@@ -522,7 +609,7 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
                         type={acc.type}
                         icon={acc.icon}
                         color={acc.color}
-                        size="lg"
+                        size="xl"
                         editable={!isPhone}
                         onClick={isPhone ? undefined : () => setDirectCustomizingAccount(acc)}
                         title={isPhone ? undefined : "Change icon and colour"}
@@ -757,7 +844,7 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
                     type={formData.type}
                     icon={formData.icon}
                     color={formData.color}
-                    size="xl"
+                    size="2xl"
                     editable={true}
                     onClick={() => setIsIconPickerOpen(true)}
                     title="Change icon and colour"
@@ -798,19 +885,51 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
                 </div>
               </div>
 
-              {/* Balance */}
-              <div>
-                <label className={fieldLabel}>
-                  {isAssetAccount(formData.type) ? "Current balance" : "Amount owed"}
-                </label>
-                <NumberField
-                  step="0.01"
-                  placeholder="0.00"
-                  value={formData.current_balance}
-                  onValueChange={(v) => setFormData({ ...formData, current_balance: v })}
-                  className={`${inputClass} tabular-nums`}
-                />
-              </div>
+              {/* Balance (split with checkpoint date for term loans) */}
+              {isLoanAccount(formData.type) && !isRevolvingAccount(formData.type) ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label htmlFor="acc-amount-owed" className={fieldLabel}>
+                      Amount owed
+                    </label>
+                    <NumberField
+                      id="acc-amount-owed"
+                      step="0.01"
+                      placeholder="0.00"
+                      value={formData.current_balance}
+                      onValueChange={(v) => setFormData({ ...formData, current_balance: v })}
+                      className={`${inputClass} tabular-nums`}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="acc-balance-date" className={fieldLabel}>
+                      As of date
+                    </label>
+                    <input
+                      id="acc-balance-date"
+                      type="date"
+                      value={formData.balance_as_of_date}
+                      onChange={(e) =>
+                        setFormData({ ...formData, balance_as_of_date: e.target.value })
+                      }
+                      className={`${inputClass} tabular-nums`}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div>
+                  <label className={fieldLabel}>
+                    {isAssetAccount(formData.type) ? "Current balance" : "Amount owed"}
+                  </label>
+                  <NumberField
+                    step="0.01"
+                    placeholder="0.00"
+                    value={formData.current_balance}
+                    onValueChange={(v) => setFormData({ ...formData, current_balance: v })}
+                    className={`${inputClass} tabular-nums`}
+                  />
+                </div>
+              )}
 
               {/* Credit Limit for Credit Cards */}
               {formData.type === "CREDIT_CARD" && (
@@ -902,71 +1021,287 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
               )}
 
               {/* Term Loan / Mortgage Fields */}
-              {isLoanAccount(formData.type) && !isRevolvingAccount(formData.type) && (
-                <>
-                  <div className="grid grid-cols-2 gap-4">
-                    <div>
-                      <label className={fieldLabel}>Interest rate (APR %)</label>
-                      <NumberField
-                        step="0.01"
-                        placeholder="5.5"
-                        value={formData.interest_rate}
-                        onValueChange={(v) => setFormData({ ...formData, interest_rate: v })}
-                        className={`${inputClass} tabular-nums`}
-                      />
-                    </div>
-                    <div>
-                      <label className={fieldLabel}>Term (months)</label>
-                      <NumberField
-                        integer
-                        min="1"
-                        placeholder="300"
-                        value={formData.loan_term_months}
-                        onValueChange={(v) => setFormData({ ...formData, loan_term_months: v })}
-                        className={`${inputClass} tabular-nums`}
-                      />
-                    </div>
-                  </div>
+              {isLoanAccount(formData.type) && !isRevolvingAccount(formData.type) && (() => {
+                const freqMeta = paymentFrequencyMeta(formData.payment_frequency);
+                const totalAmort = (formData.amort_years ?? 0) * 12 + (formData.amort_months ?? 0);
+                const estPayment =
+                  formData.monthly_payment === null &&
+                  (formData.current_balance ?? 0) > 0 &&
+                  formData.interest_rate !== null &&
+                  totalAmort > 0
+                    ? estimateRegularPayment(
+                        Math.abs(formData.current_balance ?? 0),
+                        formData.interest_rate,
+                        totalAmort,
+                        formData.compounding,
+                        formData.payment_frequency,
+                      )
+                    : null;
+                const periodInterest =
+                  (formData.current_balance ?? 0) > 0 && (formData.interest_rate ?? 0) > 0
+                    ? estimatePeriodInterest(
+                        Math.abs(formData.current_balance ?? 0),
+                        formData.interest_rate ?? 0,
+                        formData.compounding,
+                        formData.payment_frequency,
+                      )
+                    : 0;
+                const paymentTooLow =
+                  formData.monthly_payment !== null &&
+                  formData.monthly_payment > 0 &&
+                  periodInterest > 0 &&
+                  formData.monthly_payment <= periodInterest;
+                const termStart = formData.term_start_date || formData.balance_as_of_date;
+                const maturityPreview =
+                  formData.term_length_months && termStart
+                    ? addMonthsIso(termStart, formData.term_length_months)
+                    : null;
 
-                  <div className="grid grid-cols-2 gap-4">
+                return (
+                  <div className="space-y-4 pt-2 border-t border-subtle">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-sm font-semibold text-main">Current term</span>
+                      {editingAccount && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const target = editingAccount;
+                            closeModal();
+                            setRenewingAccount(target);
+                          }}
+                          className="text-xs text-accent-subtle hover:underline underline-offset-4 cursor-pointer"
+                        >
+                          Renewing? Start a new term
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label htmlFor="acc-rate" className={fieldLabel}>
+                          Interest rate (APR %)
+                        </label>
+                        <NumberField
+                          id="acc-rate"
+                          step="0.01"
+                          placeholder="4.5"
+                          value={formData.interest_rate}
+                          onValueChange={(v) => setFormData({ ...formData, interest_rate: v })}
+                          className={`${inputClass} tabular-nums`}
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="acc-compounding" className={fieldLabel}>
+                          Compounding
+                        </label>
+                        <select
+                          id="acc-compounding"
+                          value={formData.compounding}
+                          onChange={(e) =>
+                            setFormData({
+                              ...formData,
+                              compounding: e.target.value as LoanCompounding,
+                            })
+                          }
+                          className={selectClass}
+                        >
+                          <option value="SEMI_ANNUAL">Semi-annual (Canadian fixed)</option>
+                          <option value="MONTHLY">Monthly (variable / US)</option>
+                        </select>
+                      </div>
+                    </div>
+
                     <div>
-                      <label className={fieldLabel}>Original principal</label>
-                      <NumberField
-                        step="1000"
-                        placeholder="350000"
-                        value={formData.loan_original_principal}
-                        onValueChange={(v) =>
-                          setFormData({ ...formData, loan_original_principal: v })
+                      <label htmlFor="acc-frequency" className={fieldLabel}>
+                        Payment frequency
+                      </label>
+                      <select
+                        id="acc-frequency"
+                        value={formData.payment_frequency}
+                        onChange={(e) =>
+                          setFormData({
+                            ...formData,
+                            payment_frequency: e.target.value as PaymentFrequency,
+                          })
                         }
-                        className={`${inputClass} tabular-nums`}
-                      />
+                        className={selectClass}
+                      >
+                        {PAYMENT_FREQUENCIES.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                      <p className="text-xs text-sub mt-1">{freqMeta.hint}</p>
                     </div>
-                    <div>
-                      <label className={fieldLabel}>Monthly payment</label>
-                      <NumberField
-                        step="10"
-                        placeholder="2200"
-                        value={formData.monthly_payment}
-                        onValueChange={(v) => setFormData({ ...formData, monthly_payment: v })}
-                        className={`${inputClass} tabular-nums`}
-                      />
-                    </div>
-                  </div>
 
-                  {formData.type === "MORTGAGE" && (
-                    <div>
-                      <label className={fieldLabel}>Escrow payment (taxes and insurance)</label>
-                      <NumberField
-                        step="10"
-                        placeholder="450"
-                        value={formData.escrow_payment}
-                        onValueChange={(v) => setFormData({ ...formData, escrow_payment: v })}
-                        className={`${inputClass} tabular-nums`}
-                      />
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label htmlFor="acc-payment" className={fieldLabel}>
+                          {freqMeta.paymentLabel} (P&amp;I)
+                        </label>
+                        <NumberField
+                          id="acc-payment"
+                          step="0.01"
+                          min="0.01"
+                          placeholder={estPayment ? String(estPayment) : "Leave blank to calculate"}
+                          value={formData.monthly_payment}
+                          onValueChange={(v) => setFormData({ ...formData, monthly_payment: v })}
+                          className={`${inputClass} tabular-nums`}
+                        />
+                        {estPayment !== null && estPayment > 0 && (
+                          <p className="text-xs text-sub mt-1">
+                            Estimated from remaining amortization: {formatMoney(estPayment)}
+                          </p>
+                        )}
+                        {paymentTooLow && (
+                          <p className="text-xs text-negative mt-1">
+                            This payment doesn&rsquo;t cover one period&rsquo;s interest (~{formatMoney(periodInterest)}).
+                          </p>
+                        )}
+                      </div>
+                      {formData.type === "MORTGAGE" && (
+                        <div>
+                          <label htmlFor="acc-escrow" className={fieldLabel}>
+                            Escrow per payment
+                          </label>
+                          <NumberField
+                            id="acc-escrow"
+                            step="10"
+                            min="0"
+                            placeholder="450"
+                            value={formData.escrow_payment}
+                            onValueChange={(v) => setFormData({ ...formData, escrow_payment: v })}
+                            className={`${inputClass} tabular-nums`}
+                          />
+                        </div>
+                      )}
                     </div>
-                  )}
-                </>
-              )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label htmlFor="acc-term-start" className={fieldLabel}>
+                          Term start date
+                        </label>
+                        <input
+                          id="acc-term-start"
+                          type="date"
+                          value={formData.term_start_date}
+                          onChange={(e) =>
+                            setFormData({ ...formData, term_start_date: e.target.value })
+                          }
+                          className={`${inputClass} tabular-nums`}
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="acc-term-length" className={fieldLabel}>
+                          Term length (months)
+                        </label>
+                        <NumberField
+                          id="acc-term-length"
+                          integer
+                          min="1"
+                          max="480"
+                          placeholder="60"
+                          value={formData.term_length_months}
+                          onValueChange={(v) => setFormData({ ...formData, term_length_months: v })}
+                          className={`${inputClass} tabular-nums`}
+                        />
+                        {maturityPreview && formData.term_length_months && (
+                          <p className="text-xs text-sub mt-1">
+                            {formatYearsMonths(formData.term_length_months)} · matures {maturityPreview}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className={fieldLabel}>Total remaining amortization</label>
+                        <div className="grid grid-cols-2 gap-2">
+                          <NumberField
+                            integer
+                            min="0"
+                            max="40"
+                            placeholder="Years"
+                            aria-label="Remaining amortization years"
+                            value={formData.amort_years}
+                            onValueChange={(v) => setFormData({ ...formData, amort_years: v })}
+                            className={`${inputClass} tabular-nums`}
+                          />
+                          <NumberField
+                            integer
+                            min="0"
+                            max="11"
+                            placeholder="Months"
+                            aria-label="Remaining amortization months"
+                            value={formData.amort_months}
+                            onValueChange={(v) => setFormData({ ...formData, amort_months: v })}
+                            className={`${inputClass} tabular-nums`}
+                          />
+                        </div>
+                        <p className="text-xs text-sub mt-1">
+                          Total time left until paid off as of the balance date. Optional when payment is entered.
+                        </p>
+                      </div>
+                      <div>
+                        <label htmlFor="acc-next-payment" className={fieldLabel}>
+                          Next payment date (optional)
+                        </label>
+                        <input
+                          id="acc-next-payment"
+                          type="date"
+                          value={formData.next_payment_date}
+                          onChange={(e) =>
+                            setFormData({ ...formData, next_payment_date: e.target.value })
+                          }
+                          className={`${inputClass} tabular-nums`}
+                        />
+                        <p className="text-xs text-sub mt-1">
+                          Aligns schedule &amp; cash-flow dates to your real debit day.
+                        </p>
+                      </div>
+                    </div>
+
+                    <details className="pt-1">
+                      <summary className="text-xs text-sub cursor-pointer hover:text-main select-none">
+                        Original loan (optional)
+                      </summary>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-3">
+                        <div>
+                          <label htmlFor="acc-orig-principal" className={fieldLabel}>
+                            Original principal
+                          </label>
+                          <NumberField
+                            id="acc-orig-principal"
+                            step="1000"
+                            placeholder="350000"
+                            value={formData.loan_original_principal}
+                            onValueChange={(v) =>
+                              setFormData({ ...formData, loan_original_principal: v })
+                            }
+                            className={`${inputClass} tabular-nums`}
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="acc-orig-date" className={fieldLabel}>
+                            Origination date
+                          </label>
+                          <input
+                            id="acc-orig-date"
+                            type="date"
+                            value={formData.loan_origination_date}
+                            onChange={(e) =>
+                              setFormData({ ...formData, loan_origination_date: e.target.value })
+                            }
+                            className={`${inputClass} tabular-nums`}
+                          />
+                        </div>
+                      </div>
+                    </details>
+                  </div>
+                );
+              })()}
             </div>
 
             {confirmingDelete && editingAccount ? (
@@ -1097,6 +1432,16 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
           accountType={ruleModalType}
           isOpen={!!ruleModalType}
           onClose={() => setRuleModalType(null)}
+        />
+      )}
+
+      {/* Renew Loan Term Modal */}
+      {renewingAccount && (
+        <RenewTermModal
+          isOpen={!!renewingAccount}
+          onClose={() => setRenewingAccount(null)}
+          account={renewingAccount}
+          onSaved={onAccountsModified}
         />
       )}
     </div>
