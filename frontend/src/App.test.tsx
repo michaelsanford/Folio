@@ -184,4 +184,40 @@ describe("App start-up", () => {
     expect(localStorage.getItem(HINT_KEY)).toBeNull();
     expect(api.getBootstrap).not.toHaveBeenCalled();
   });
+
+  it("reveals the trendline splash for a returning user during a cold start, then exits cleanly", async () => {
+    localStorage.setItem(HINT_KEY, JSON.stringify({ auth_mode: "cognito" }));
+    let answer: (v: typeof signedIn) => void = () => {};
+    vi.spyOn(api.auth, "getStatus").mockReturnValue(new Promise((r) => (answer = r)));
+
+    vi.useFakeTimers();
+    try {
+      render(<App />);
+      expect(screen.getAllByText("Dashboard").length).toBeGreaterThan(0);
+      expect(screen.queryByTestId("startup-splash")).toBeNull();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(450);
+      });
+      expect(screen.getByTestId("startup-splash")).toBeDefined();
+      expect(screen.queryByText("Folio is waking up…")).toBeNull();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1550);
+      });
+      expect(screen.getAllByText("Folio is waking up…")).toHaveLength(1);
+
+      await act(async () => {
+        answer(signedIn);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1300);
+      });
+      expect(screen.queryByTestId("startup-splash")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+
+    await waitFor(() => expect(screen.getAllByText("RBC Chequing").length).toBeGreaterThan(0));
+  });
 });
