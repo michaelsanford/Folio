@@ -12,12 +12,62 @@ from app.models.investment import Holding, InvestmentActivity, Lot
 from app.models.snapshot import AccountBalanceSnapshot
 from app.models.statement_file import StatementFile
 from app.models.transaction import Transaction, TransactionSplit
-from app.models.account import Account, AccountType, AccountVisibility, LoanCompounding
+from app.models.account import Account, AccountType, AccountVisibility, LoanCompounding, PaymentFrequency
+from app.models.loan_term import LoanPrepayment, LoanTerm
 from app.schemas.account import AccountCreate, AccountUpdate, AccountResponse
-from app.schemas.loans import AmortizationScheduleResponse, LoanSplitSuggestion
-from app.services.loans.amortization import generate_amortization_schedule, suggest_loan_split
+from app.schemas.loans import (
+    AmortizationScheduleResponse,
+    LoanPrepaymentCreate,
+    LoanPrepaymentResponse,
+    LoanPrepaymentUpdate,
+    LoanRenewalDraft,
+    LoanSplitSuggestion,
+    LoanTermCreate,
+    LoanTermResponse,
+    LoanTermUpdate,
+)
+from app.services.loans.amortization import (
+    build_renewal_draft,
+    generate_amortization_schedule,
+    suggest_loan_split,
+)
 
 router = APIRouter(prefix="/accounts", tags=["Accounts"])
+
+TERM_LOAN_TYPES = frozenset({
+    AccountType.MORTGAGE,
+    AccountType.VEHICLE_LOAN,
+    AccountType.STUDENT_LOAN,
+    AccountType.PERSONAL_LOAN,
+    AccountType.OTHER_LIABILITY,
+})
+
+
+def _sync_account_from_current_term(account: Account) -> None:
+    """Mirror the active term's key fields onto the Account row for summary queries."""
+    term = account.current_term
+    if term is None:
+        return
+    account.interest_rate = term.interest_rate
+    if term.compounding is not None:
+        account.compounding = term.compounding
+    account.payment_frequency = term.payment_frequency or PaymentFrequency.MONTHLY
+    account.loan_term_months = term.amortization_months or term.term_months
+    account.monthly_payment_cents = term.payment_cents
+    if account.type == AccountType.MORTGAGE and term.escrow_cents is not None:
+        account.escrow_payment_cents = term.escrow_cents
+
+
+def _require_term_loan(db: Session, account_id: str, *, load_prepayments: bool = False) -> Account:
+    opts = [selectinload(Account.terms)]
+    if load_prepayments:
+        opts.append(selectinload(Account.prepayments))
+    account = db.query(Account).options(*opts).filter(Account.id == account_id).first()
+    if not account:
+        raise HTTPException(status_code=404, detail="Account not found")
+    if account.type not in TERM_LOAN_TYPES:
+        raise HTTPException(status_code=400, detail="Terms and prepayments are only available for term loan accounts")
+    return account
 
 
 def default_owners(db: Session, actor: Actor) -> list[HouseholdMember]:
@@ -61,7 +111,7 @@ def list_accounts(
     others are never listed."""
 
     def query():
-        q = db.query(Account).options(selectinload(Account.owners))
+        q = db.query(Account).options(selectinload(Account.owners), selectinload(Account.terms))
         if is_active is not None:
             q = q.filter(Account.is_active == is_active)
         if account_type is not None:
@@ -144,7 +194,7 @@ def create_account(
     actor: Actor = Depends(authorize),
     db: Session = Depends(get_db),
 ):
-    data = account_in.model_dump(exclude={"owner_member_ids", "visibility"})
+    data = account_in.model_dump(exclude={"owner_member_ids", "visibility", "current_term"})
     # A Canadian fixed-rate mortgage compounds semi-annually; default new mortgage
     # accounts accordingly unless the caller said otherwise.
     if data.get("type") == AccountType.MORTGAGE and "compounding" not in account_in.model_fields_set:
@@ -157,6 +207,27 @@ def create_account(
     account.owners = members or []
     account.visibility = None if visibility in (None, AccountVisibility.HOUSEHOLD) else visibility.value
     db.add(account)
+
+    if account_in.current_term is not None and account.type in TERM_LOAN_TYPES:
+        ct = account_in.current_term
+        term = LoanTerm(
+            start_date=ct.start_date or ct.balance_as_of_date,
+            balance_as_of_date=ct.balance_as_of_date,
+            balance_as_of=ct.balance_as_of,
+            next_payment_date=ct.next_payment_date,
+            interest_rate=ct.interest_rate,
+            compounding=ct.compounding or account.compounding,
+            payment_frequency=ct.payment_frequency,
+            payment=ct.payment,
+            escrow=ct.escrow,
+            term_months=ct.term_months,
+            amortization_months=ct.amortization_months,
+        )
+        account.terms.append(term)
+        if ("current_balance" not in account_in.model_fields_set or account.current_balance_cents == 0) and ct.balance_as_of > 0:
+            account.current_balance = ct.balance_as_of
+        _sync_account_from_current_term(account)
+
     db.commit()
     db.refresh(account)
     return account
@@ -164,7 +235,12 @@ def create_account(
 
 @router.get("/{account_id}", response_model=AccountResponse)
 def get_account(account_id: str, db: Session = Depends(get_db)):
-    account = db.query(Account).filter(Account.id == account_id).first()
+    account = (
+        db.query(Account)
+        .options(selectinload(Account.owners), selectinload(Account.terms))
+        .filter(Account.id == account_id)
+        .first()
+    )
     if not account:
         raise HTTPException(status_code=404, detail="Account not found")
     return account
@@ -177,11 +253,16 @@ def update_account(
     actor: Actor = Depends(authorize),
     db: Session = Depends(get_db),
 ):
-    account = db.query(Account).filter(Account.id == account_id).first()
+    account = (
+        db.query(Account)
+        .options(selectinload(Account.owners), selectinload(Account.terms))
+        .filter(Account.id == account_id)
+        .first()
+    )
     if not account:
         raise HTTPException(status_code=404, detail="Account not found")
 
-    update_data = account_in.model_dump(exclude_unset=True)
+    update_data = account_in.model_dump(exclude_unset=True, exclude={"current_term"})
     owner_ids = update_data.pop("owner_member_ids", None)
     visibility = update_data.pop("visibility", None)
     members, visibility = _check_ownership(db, actor, account, owner_ids, visibility)
@@ -191,6 +272,38 @@ def update_account(
         account.visibility = None if visibility == AccountVisibility.HOUSEHOLD else visibility.value
     for field, value in update_data.items():
         setattr(account, field, value)
+
+    if account_in.current_term is not None and account.type in TERM_LOAN_TYPES:
+        ct = account_in.current_term
+        term = account.current_term
+        if term is None:
+            term = LoanTerm(
+                start_date=ct.start_date or ct.balance_as_of_date,
+                balance_as_of_date=ct.balance_as_of_date,
+                balance_as_of=ct.balance_as_of,
+                next_payment_date=ct.next_payment_date,
+                interest_rate=ct.interest_rate,
+                compounding=ct.compounding or account.compounding,
+                payment_frequency=ct.payment_frequency,
+                payment=ct.payment,
+                escrow=ct.escrow,
+                term_months=ct.term_months,
+                amortization_months=ct.amortization_months,
+            )
+            account.terms.append(term)
+        else:
+            term.start_date = ct.start_date or ct.balance_as_of_date
+            term.balance_as_of_date = ct.balance_as_of_date
+            term.balance_as_of = ct.balance_as_of
+            term.next_payment_date = ct.next_payment_date
+            term.interest_rate = ct.interest_rate
+            term.compounding = ct.compounding or account.compounding
+            term.payment_frequency = ct.payment_frequency
+            term.payment = ct.payment
+            term.escrow = ct.escrow
+            term.term_months = ct.term_months
+            term.amortization_months = ct.amortization_months
+        _sync_account_from_current_term(account)
 
     db.commit()
     db.refresh(account)
@@ -254,6 +367,8 @@ def _delete_account_rows(db: Session, account: Account) -> None:
     delete_in_batches(db, Lot, Lot.holding_id.in_(own_holdings))
     delete_in_batches(db, Holding, Holding.account_id == account_id)
     delete_in_batches(db, InvestmentActivity, InvestmentActivity.account_id == account_id)
+    delete_in_batches(db, LoanPrepayment, LoanPrepayment.account_id == account_id)
+    delete_in_batches(db, LoanTerm, LoanTerm.account_id == account_id)
     db.query(StatementFile).filter(StatementFile.account_id == account_id).update(
         {StatementFile.account_id: None}, synchronize_session=False
     )
@@ -267,7 +382,12 @@ def _delete_account_rows(db: Session, account: Account) -> None:
 
 @router.get("/{account_id}/amortization", response_model=AmortizationScheduleResponse)
 def get_loan_amortization(account_id: str, db: Session = Depends(get_db)):
-    account = db.query(Account).filter(Account.id == account_id).first()
+    account = (
+        db.query(Account)
+        .options(selectinload(Account.terms), selectinload(Account.prepayments))
+        .filter(Account.id == account_id)
+        .first()
+    )
     if not account:
         raise HTTPException(status_code=404, detail="Account not found")
     if account.type not in (
@@ -289,7 +409,188 @@ def get_loan_split_suggestion(
     payment_amount: float | None = Query(None, description="Optional payment amount override"),
     db: Session = Depends(get_db),
 ):
-    account = db.query(Account).filter(Account.id == account_id).first()
+    account = (
+        db.query(Account)
+        .options(selectinload(Account.terms), selectinload(Account.prepayments))
+        .filter(Account.id == account_id)
+        .first()
+    )
     if not account:
         raise HTTPException(status_code=404, detail="Account not found")
     return suggest_loan_split(account, payment_amount)
+
+
+# ------------------------------------------------------------------ Loan terms
+
+
+@router.get("/{account_id}/terms", response_model=list[LoanTermResponse])
+def list_loan_terms(account_id: str, db: Session = Depends(get_db)):
+    account = _require_term_loan(db, account_id)
+    return list(account.terms)
+
+
+@router.get("/{account_id}/terms/renewal-draft", response_model=LoanRenewalDraft)
+def get_loan_renewal_draft(account_id: str, db: Session = Depends(get_db)):
+    account = _require_term_loan(db, account_id, load_prepayments=True)
+    return build_renewal_draft(account)
+
+
+@router.post("/{account_id}/terms", response_model=LoanTermResponse, status_code=status.HTTP_201_CREATED)
+def create_loan_term(
+    account_id: str,
+    term_in: LoanTermCreate,
+    actor: Actor = Depends(authorize),
+    db: Session = Depends(get_db),
+):
+    account = _require_term_loan(db, account_id)
+    start_dt = term_in.start_date or term_in.balance_as_of_date
+    if account.terms and start_dt <= account.terms[-1].start_date:
+        raise HTTPException(
+            status_code=422,
+            detail="New term start_date must be after the latest existing term's start_date",
+        )
+    term = LoanTerm(
+        account_id=account.id,
+        start_date=start_dt,
+        balance_as_of_date=term_in.balance_as_of_date,
+        balance_as_of=term_in.balance_as_of,
+        next_payment_date=term_in.next_payment_date,
+        interest_rate=term_in.interest_rate,
+        compounding=term_in.compounding or account.compounding,
+        payment_frequency=term_in.payment_frequency,
+        payment=term_in.payment,
+        escrow=term_in.escrow,
+        term_months=term_in.term_months,
+        amortization_months=term_in.amortization_months,
+    )
+    account.terms.append(term)
+    if term_in.update_account_balance:
+        account.current_balance = term_in.balance_as_of
+    db.flush()
+    _sync_account_from_current_term(account)
+    db.commit()
+    db.refresh(term)
+    return term
+
+
+@router.put("/{account_id}/terms/{term_id}", response_model=LoanTermResponse)
+def update_loan_term(
+    account_id: str,
+    term_id: str,
+    term_in: LoanTermUpdate,
+    actor: Actor = Depends(authorize),
+    db: Session = Depends(get_db),
+):
+    account = _require_term_loan(db, account_id)
+    term = next((t for t in account.terms if t.id == term_id), None)
+    if term is None:
+        raise HTTPException(status_code=404, detail="Loan term not found")
+
+    data = term_in.model_dump(exclude_unset=True, exclude={"update_account_balance"})
+    for field, value in data.items():
+        setattr(term, field, value)
+
+    if term.balance_as_of_date < term.start_date:
+        raise HTTPException(status_code=422, detail="balance_as_of_date cannot be before start_date")
+    if term.balance_as_of_cents > 0 and term.payment_cents is None and term.amortization_months is None:
+        raise HTTPException(status_code=422, detail="Provide either payment or amortization_months")
+
+    if term_in.update_account_balance and term.id == account.current_term.id:
+        account.current_balance = term.balance_as_of
+    _sync_account_from_current_term(account)
+    db.commit()
+    db.refresh(term)
+    return term
+
+
+@router.delete("/{account_id}/terms/{term_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_loan_term(
+    account_id: str,
+    term_id: str,
+    actor: Actor = Depends(authorize),
+    db: Session = Depends(get_db),
+):
+    account = _require_term_loan(db, account_id)
+    term = next((t for t in account.terms if t.id == term_id), None)
+    if term is None:
+        raise HTTPException(status_code=404, detail="Loan term not found")
+    account.terms.remove(term)
+    db.delete(term)
+    db.flush()
+    _sync_account_from_current_term(account)
+    db.commit()
+    return None
+
+
+# ----------------------------------------------------------- Loan prepayments
+
+
+@router.get("/{account_id}/prepayments", response_model=list[LoanPrepaymentResponse])
+def list_loan_prepayments(account_id: str, db: Session = Depends(get_db)):
+    account = _require_term_loan(db, account_id, load_prepayments=True)
+    return list(account.prepayments)
+
+
+@router.post("/{account_id}/prepayments", response_model=LoanPrepaymentResponse, status_code=status.HTTP_201_CREATED)
+def create_loan_prepayment(
+    account_id: str,
+    prep_in: LoanPrepaymentCreate,
+    actor: Actor = Depends(authorize),
+    db: Session = Depends(get_db),
+):
+    account = _require_term_loan(db, account_id, load_prepayments=True)
+    prep = LoanPrepayment(
+        account_id=account.id,
+        type=prep_in.type,
+        amount=prep_in.amount,
+        effective_date=prep_in.effective_date,
+        end_date=prep_in.end_date,
+        note=prep_in.note,
+    )
+    db.add(prep)
+    db.commit()
+    db.refresh(prep)
+    return prep
+
+
+@router.put("/{account_id}/prepayments/{prepayment_id}", response_model=LoanPrepaymentResponse)
+def update_loan_prepayment(
+    account_id: str,
+    prepayment_id: str,
+    prep_in: LoanPrepaymentUpdate,
+    actor: Actor = Depends(authorize),
+    db: Session = Depends(get_db),
+):
+    account = _require_term_loan(db, account_id, load_prepayments=True)
+    prep = next((p for p in account.prepayments if p.id == prepayment_id), None)
+    if prep is None:
+        raise HTTPException(status_code=404, detail="Prepayment not found")
+
+    data = prep_in.model_dump(exclude_unset=True)
+    for field, value in data.items():
+        setattr(prep, field, value)
+
+    if prep.type.value == "LUMP_SUM":
+        prep.end_date = None
+    elif prep.end_date is not None and prep.end_date < prep.effective_date:
+        raise HTTPException(status_code=422, detail="end_date cannot be before effective_date")
+
+    db.commit()
+    db.refresh(prep)
+    return prep
+
+
+@router.delete("/{account_id}/prepayments/{prepayment_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_loan_prepayment(
+    account_id: str,
+    prepayment_id: str,
+    actor: Actor = Depends(authorize),
+    db: Session = Depends(get_db),
+):
+    account = _require_term_loan(db, account_id, load_prepayments=True)
+    prep = next((p for p in account.prepayments if p.id == prepayment_id), None)
+    if prep is None:
+        raise HTTPException(status_code=404, detail="Prepayment not found")
+    db.delete(prep)
+    db.commit()
+    return None

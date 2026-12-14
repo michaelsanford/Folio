@@ -52,6 +52,11 @@ export interface Account extends Attributed {
   loan_original_principal?: number | null;
   monthly_payment?: number | null;
   escrow_payment?: number;
+  /** Term loans: how often they're paid. `monthly_payment` and `escrow_payment` are per payment. */
+  payment_frequency?: PaymentFrequency | null;
+  compounding?: LoanCompounding;
+  current_term?: LoanTerm | null;
+  terms?: LoanTerm[];
   /** Revolving lines only: minimum payment as % of balance; null = interest-only. */
   minimum_payment_percent?: number | null;
   /** Household members who own it (one or more; none means shared). */
@@ -68,6 +73,102 @@ export interface Account extends Attributed {
 
 /** Who may see an account: everyone, totals only, or its owners only. */
 export type AccountVisibility = "HOUSEHOLD" | "TOTALS" | "PRIVATE";
+
+/** How often a term loan is paid. Accelerated ones split the monthly payment in 2 or 4. */
+export type PaymentFrequency =
+  | "MONTHLY"
+  | "SEMI_MONTHLY"
+  | "BIWEEKLY"
+  | "ACCELERATED_BIWEEKLY"
+  | "WEEKLY"
+  | "ACCELERATED_WEEKLY";
+
+export type LoanCompounding = "MONTHLY" | "SEMI_ANNUAL";
+
+export type PrepaymentType = "LUMP_SUM" | "ANNUAL_LUMP_SUM" | "RECURRING_EXTRA";
+
+export interface LoanTerm {
+  id: string;
+  account_id: string;
+  start_date: string;
+  balance_as_of_date: string;
+  balance_as_of: number;
+  next_payment_date?: string | null;
+  interest_rate: number;
+  compounding?: LoanCompounding | null;
+  payment_frequency: PaymentFrequency;
+  payment?: number | null;
+  escrow?: number | null;
+  term_months: number;
+  amortization_months?: number | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface LoanTermInput {
+  start_date?: string | null;
+  balance_as_of_date: string;
+  balance_as_of: number;
+  next_payment_date?: string | null;
+  interest_rate: number;
+  compounding?: LoanCompounding | null;
+  payment_frequency?: PaymentFrequency;
+  payment?: number | null;
+  escrow?: number | null;
+  term_months: number;
+  amortization_months?: number | null;
+  update_account_balance?: boolean;
+}
+
+export interface LoanRenewalDraft {
+  start_date: string;
+  balance_as_of_date: string;
+  balance_as_of: number;
+  next_payment_date?: string | null;
+  interest_rate: number;
+  compounding: LoanCompounding;
+  payment_frequency: PaymentFrequency;
+  payment?: number | null;
+  escrow?: number | null;
+  term_months: number;
+  amortization_months?: number | null;
+}
+
+export interface LoanTermSummary {
+  id: string;
+  start_date: string;
+  maturity_date: string;
+  balance_as_of_date: string;
+  balance_as_of: number;
+  interest_rate: number;
+  compounding: LoanCompounding;
+  payment_frequency: PaymentFrequency;
+  payment: number;
+  escrow: number;
+  term_months: number;
+  amortization_months?: number | null;
+  interest_in_term: number;
+}
+
+export interface LoanPrepayment {
+  id: string;
+  account_id: string;
+  type: PrepaymentType;
+  amount: number;
+  effective_date: string;
+  end_date?: string | null;
+  note?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface LoanPrepaymentInput {
+  type: PrepaymentType;
+  amount: number;
+  effective_date: string;
+  end_date?: string | null;
+  note?: string | null;
+}
 
 export type CategoryType = "INCOME" | "EXPENSE" | "TRANSFER";
 
@@ -382,6 +483,10 @@ export interface AmortizationScheduleRow {
   escrow: number;
   total_payment: number;
   remaining_balance: number;
+  row_type?: "PAYMENT" | "LUMP_SUM";
+  extra_principal?: number;
+  term_id?: string | null;
+  note?: string | null;
 }
 
 export interface AmortizationScheduleResponse {
@@ -391,9 +496,16 @@ export interface AmortizationScheduleResponse {
   original_principal: number | null;
   current_balance: number;
   interest_rate: number;
+  compounding?: LoanCompounding;
   /** Null for a revolving line of credit, which has no maturity. */
   loan_term_months: number | null;
+  /** Principal and interest per payment, at `payment_frequency`. */
+  payment: number;
+  payment_frequency: PaymentFrequency;
+  payments_per_year: number;
+  /** `payment` as a monthly figure. */
   monthly_payment: number;
+  /** Escrow per payment. */
   escrow_payment: number;
   total_interest: number;
   total_cost: number;
@@ -401,6 +513,20 @@ export interface AmortizationScheduleResponse {
   schedule: AmortizationScheduleRow[];
   is_revolving?: boolean;
   minimum_payment_percent?: number | null;
+  today_balance?: number | null;
+  balance_as_of_date?: string | null;
+  balance_as_of?: number | null;
+  term_start_date?: string | null;
+  term_maturity_date?: string | null;
+  remaining_interest?: number;
+  remaining_payments?: number;
+  total_prepayments?: number;
+  baseline_payoff_date?: string | null;
+  interest_saved_by_prepayments?: number;
+  months_saved_by_prepayments?: number;
+  negative_amortization?: boolean;
+  terms?: LoanTermSummary[];
+  prepayments?: LoanPrepayment[];
 }
 
 export interface LoanSplitSuggestion {

@@ -1,5 +1,6 @@
 from app.core.database import Base
-from app.models.account import Account, AccountType
+from app.models.account import Account, AccountType, LoanCompounding, PaymentFrequency
+from app.models.loan_term import LoanPrepayment, LoanTerm, PrepaymentType
 from app.models.category import Category, CategoryType
 from app.models.statement_file import StatementFile
 from app.models.transaction import Transaction, TransactionSplit, TransactionStatus
@@ -25,6 +26,11 @@ __all__ = [
     "Base",
     "Account",
     "AccountType",
+    "LoanCompounding",
+    "PaymentFrequency",
+    "LoanTerm",
+    "LoanPrepayment",
+    "PrepaymentType",
     "Category",
     "CategoryType",
     "StatementFile",

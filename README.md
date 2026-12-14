@@ -125,9 +125,10 @@ Folio is architected for Canadian legal, tax, and banking realities:
   - Member relationships: Self, Partner or spouse, Dependent or child, Roommate or housemate, and Other.
 
 - **Canadian Mortgage Mathematics**:
-  - Implements **semi-annual compounding, not in advance**, as mandated by the Canadian *Interest Act* (s. 6), rather than the US monthly compounding convention. Using US mathematics overstates Canadian mortgage interest by thousands over a 25-year amortization.
-  - Month-by-month principal, interest, and escrow (property tax and insurance) amortization schedules.
-  - Supports switching to `MONTHLY` compounding for US mortgages and loans.
+  - Implements **semi-annual compounding, not in advance**, as mandated by the Canadian *Interest Act* (s. 6), alongside `MONTHLY` compounding for variable-rate and US mortgages/loans.
+  - Supports all customary Canadian payment cadences across term loans: **Monthly (12/yr)**, **Semi-monthly (24/yr)**, **Bi-weekly (26/yr)**, **Accelerated bi-weekly (26/yr, monthly ÷ 2)**, **Weekly (52/yr)**, and **Accelerated weekly (52/yr, monthly ÷ 4)**.
+  - **Mid-life Terms & Arbitrary Balance Checkpoints**: anchor any term loan to the amount owing on any statement or renewal date (plus an optional next payment date to match your debit day), track renewals in term history, and keep the Loans view centered on today's balance and upcoming schedule.
+  - **Prepayments & Lump Sums**: model one-time lump sums, annual recurring lump sums, and recurring extra principal per payment, with exact-date schedule entries, cash-flow forecast integration, and live interest and time saved calculations. Note: checkpoints dated between scheduled payments step from the preceding payment date on the payment grid.
 
 - **Liability Balances Are the Amount Owed**:
   - Transactions keep cash-flow signs on every account (a card purchase is negative, a payment to the card positive), but a card, loan, line or mortgage balance is stored as the positive amount owed. A card paid beyond its balance shows as in credit.

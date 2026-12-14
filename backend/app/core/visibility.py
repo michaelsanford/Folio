@@ -42,6 +42,7 @@ from sqlalchemy.orm import ORMExecuteState, Session, with_loader_criteria
 
 from app.models.account import Account, account_owners
 from app.models.investment import Holding, InvestmentActivity
+from app.models.loan_term import LoanPrepayment, LoanTerm
 from app.models.snapshot import AccountBalanceSnapshot
 from app.models.statement_file import StatementFile
 from app.models.transaction import Transaction, TransactionSplit
@@ -217,7 +218,7 @@ def _criteria(member_id: str, totals: bool) -> list:
         )
 
     options = [with_loader_criteria(Account, account, include_aliases=True)]
-    for model in (Transaction, AccountBalanceSnapshot, Holding, InvestmentActivity):
+    for model in (Transaction, AccountBalanceSnapshot, Holding, InvestmentActivity, LoanTerm, LoanPrepayment):
         options.append(with_loader_criteria(model, child, include_aliases=True))
     options.append(with_loader_criteria(StatementFile, statement, include_aliases=True))
     options.append(with_loader_criteria(TransactionSplit, split, include_aliases=True))

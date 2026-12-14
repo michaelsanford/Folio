@@ -479,7 +479,7 @@ function AppContent() {
       )}
 
       {!isLoading && activeTab === "loans" && (
-        <LoanAmortizationView accounts={accounts} />
+        <LoanAmortizationView accounts={accounts} onDataModified={loadAllData} />
       )}
 
       {!isLoading && activeTab === "rules" && (

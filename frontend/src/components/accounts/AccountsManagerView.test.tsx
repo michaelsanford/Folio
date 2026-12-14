@@ -376,3 +376,75 @@ describe("AccountsManagerView deleting", () => {
     await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/2025 is closed\./));
   });
 });
+
+describe("AccountsManagerView mortgage frequencies and current term", () => {
+  const mortgageAcc: Account = {
+    id: "mort-1",
+    name: "Home Mortgage",
+    type: "MORTGAGE",
+    currency: "CAD",
+    current_balance: 398742.15,
+    interest_rate: 4.19,
+    compounding: "SEMI_ANNUAL",
+    payment_frequency: "ACCELERATED_BIWEEKLY",
+    loan_term_months: 264,
+    monthly_payment: 1380,
+    is_active: true,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+    current_term: {
+      id: "term-2",
+      account_id: "mort-1",
+      start_date: "2025-12-01",
+      balance_as_of_date: "2026-11-30",
+      balance_as_of: 398742.15,
+      interest_rate: 4.19,
+      compounding: "SEMI_ANNUAL",
+      payment_frequency: "ACCELERATED_BIWEEKLY",
+      payment: 1380,
+      term_months: 60,
+      amortization_months: 264,
+    },
+  };
+
+  it("pre-populates current_term fields when editing a mid-life mortgage", () => {
+    openEdit(mortgageAcc);
+    expect((screen.getByLabelText("Amount owed") as HTMLInputElement).value).toBe("398742.15");
+    expect((screen.getByLabelText("As of date") as HTMLInputElement).value).toBe("2026-11-30");
+    expect((screen.getByLabelText("Term start date") as HTMLInputElement).value).toBe("2025-12-01");
+    expect((screen.getByLabelText("Term length (months)") as HTMLInputElement).value).toBe("60");
+    expect((screen.getByLabelText("Payment frequency") as HTMLSelectElement).value).toBe("ACCELERATED_BIWEEKLY");
+    expect(screen.getByLabelText("Bi-weekly payment (P&I)")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Renewing? Start a new term" })).toBeDefined();
+  });
+
+  it("updates payment label dynamically and submits current_term on save", async () => {
+    vi.mocked(api.updateAccount).mockClear();
+    openEdit(mortgageAcc);
+
+    fireEvent.change(screen.getByLabelText("Payment frequency"), {
+      target: { value: "WEEKLY" },
+    });
+    expect(screen.getByLabelText("Weekly payment (P&I)")).toBeDefined();
+    expect(screen.getByText(/52 payments a year/)).toBeDefined();
+
+    fireEvent.change(screen.getByLabelText("Weekly payment (P&I)"), {
+      target: { value: "690" },
+    });
+    fireEvent.submit(screen.getByRole("button", { name: "Save changes" }).closest("form")!);
+
+    await waitFor(() => expect(api.updateAccount).toHaveBeenCalled());
+    expect(vi.mocked(api.updateAccount).mock.calls.at(-1)?.[1]).toMatchObject({
+      payment_frequency: "WEEKLY",
+      compounding: "SEMI_ANNUAL",
+      current_term: expect.objectContaining({
+        start_date: "2025-12-01",
+        balance_as_of_date: "2026-11-30",
+        balance_as_of: 398742.15,
+        payment_frequency: "WEEKLY",
+        payment: 690,
+        term_months: 60,
+      }),
+    });
+  });
+});

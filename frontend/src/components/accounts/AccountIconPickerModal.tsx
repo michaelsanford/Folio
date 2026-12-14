@@ -105,7 +105,7 @@ export const AccountIconPickerModal: React.FC<AccountIconPickerModalProps> = ({
                   type={accountType}
                   icon={selectedIcon}
                   color={selectedColor}
-                  size="lg"
+                  size="xl"
                 />
                 <div className="min-w-0">
                   <div className="text-base font-medium text-main break-words">
@@ -191,7 +191,7 @@ export const AccountIconPickerModal: React.FC<AccountIconPickerModalProps> = ({
             </div>
 
             {/* Icons Grid */}
-            <div className={`grid grid-cols-4 sm:grid-cols-7 gap-2 md:max-h-52 md:overflow-y-auto p-1 ${scrollList}`}>
+            <div className={`grid grid-cols-4 sm:grid-cols-6 gap-2 md:max-h-64 md:overflow-y-auto p-1 ${scrollList}`}>
               {filteredIcons.map((opt: IconOption) => {
                 const isSelected = selectedIcon === opt.id;
                 const IconComponent = opt.icon;
@@ -202,15 +202,15 @@ export const AccountIconPickerModal: React.FC<AccountIconPickerModalProps> = ({
                     title={opt.name}
                     aria-pressed={isSelected}
                     onClick={() => setSelectedIcon(opt.id)}
-                    className={`min-h-14 min-w-0 flex flex-col items-center justify-center gap-1 p-2 rounded-lg transition-colors cursor-pointer ${
+                    className={`min-h-16 min-w-0 flex flex-col items-center justify-center gap-1.5 px-1 py-2 rounded-lg transition-colors cursor-pointer ${
                       isSelected ? "bg-accent-subtle text-accent-subtle" : "bg-surface-hover text-sub"
                     }`}
                   >
                     <IconComponent
-                      className="w-5 h-5"
+                      className="w-7 h-7 shrink-0"
                       style={{ color: isSelected ? selectedColor : undefined, strokeWidth: 1.5 }}
                     />
-                    <span className="text-xs break-words w-full text-center">
+                    <span className="text-[11px] leading-tight truncate w-full text-center">
                       {opt.name.split(" ")[0]}
                     </span>
                   </button>
