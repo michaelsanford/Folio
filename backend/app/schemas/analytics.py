@@ -51,3 +51,6 @@ class DashboardAnalyticsResponse(BaseModel):
     net_worth_history: list[NetWorthPoint]
     category_spending: list[CategorySpendPoint]
     sankey: SankeyData
+    # Currencies of included accounts with no stored rate: those amounts are
+    # added as they are, not converted.
+    unconverted_currencies: list[str] = []

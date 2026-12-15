@@ -3,6 +3,7 @@ import hashlib
 from datetime import datetime, timedelta, timezone
 from sqlalchemy.orm import Session
 
+from app.core import clock
 from app.core.batching import delete_in_batches, update_in_batches
 
 from app.core.config import settings
@@ -90,7 +91,7 @@ def seed_canadian_demo_dataset(db: Session, force: bool = False) -> dict:
             delete_in_batches(db, model)
 
     now = datetime.now(timezone.utc)
-    today = now.date()
+    today = clock.today()
 
     # 2. Household Members
     members = {m.name: m for m in db.query(HouseholdMember).all()}

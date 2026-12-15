@@ -72,8 +72,11 @@ def test_monthly_frequency_matches_the_monthly_formula():
 
 def test_accelerated_payments_split_the_monthly_payment():
     monthly = calculate_monthly_payment(500_000.0, 5.0, 300, SEMI)
-    assert calculate_payment(500_000.0, 5.0, 300, SEMI, F.ACCELERATED_BIWEEKLY) == round(monthly / 2, 2)
-    assert calculate_payment(500_000.0, 5.0, 300, SEMI, F.ACCELERATED_WEEKLY) == round(monthly / 4, 2)
+    assert monthly == 2908.02
+    # Split half-up to the cent: 2908.02 / 4 = 727.005 -> 727.01. Float round()
+    # gave 727.00 because 727.005 has no exact binary representation.
+    assert calculate_payment(500_000.0, 5.0, 300, SEMI, F.ACCELERATED_BIWEEKLY) == 1454.01
+    assert calculate_payment(500_000.0, 5.0, 300, SEMI, F.ACCELERATED_WEEKLY) == 727.01
 
 
 def test_regular_biweekly_costs_about_the_same_per_year_as_monthly():

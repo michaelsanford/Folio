@@ -4,7 +4,8 @@ import { api } from "../../services/api";
 import { PAYMENT_FREQUENCIES, paymentFrequencyMeta } from "../../constants/paymentFrequency";
 import { NumberField } from "../common/NumberField";
 import { formatMoney } from "../../utils/format";
-import { addMonthsIso, estimateRegularPayment, formatYearsMonths, todayIsoDate } from "../../utils/loanMath";
+import { addMonthsIso, formatYearsMonths, todayIsoDate } from "../../utils/loanMath";
+import { useLoanPaymentEstimate } from "./useLoanPaymentEstimate";
 import type {
   Account,
   LoanCompounding,
@@ -243,14 +244,23 @@ export const RenewTermModal: React.FC<RenewTermModalProps> = ({
     };
   }, [isOpen, account.id]);
 
+  const totalAmortMonths = (amortYears ?? 0) * 12 + (amortMonths ?? 0);
+  const estimate = useLoanPaymentEstimate(
+    isOpen && payment === null && balanceAsOf !== null && balanceAsOf > 0 && interestRate !== null && totalAmortMonths > 0
+      ? {
+          principal: balanceAsOf,
+          interest_rate: interestRate,
+          compounding,
+          payment_frequency: frequency,
+          amortization_months: totalAmortMonths,
+        }
+      : null,
+  );
+
   if (!isOpen) return null;
 
-  const totalAmortMonths = (amortYears ?? 0) * 12 + (amortMonths ?? 0);
   const freqMeta = paymentFrequencyMeta(frequency);
-  const estPayment =
-    payment === null && balanceAsOf && interestRate !== null && totalAmortMonths > 0
-      ? estimateRegularPayment(balanceAsOf, interestRate, totalAmortMonths, compounding, frequency)
-      : null;
+  const estPayment = estimate?.payment ?? null;
   const maturityPreview = termMonths ? addMonthsIso(startDate, termMonths) : null;
 
   const handleSubmit = async (e: React.FormEvent) => {

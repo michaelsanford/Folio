@@ -1,0 +1,67 @@
+"""Exchange rates for household totals.
+
+Rates are stored, never fetched here: the totals (net worth, cash flow, the
+forecast) must not depend on the network. ``record_rate`` is called where a
+rate is fetched anyway (the quote refresh, the rate lookup).
+"""
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from datetime import date, datetime, timezone
+from decimal import ROUND_HALF_UP, Decimal
+
+from sqlalchemy.orm import Session
+
+from app.core import clock
+from app.core.config import settings
+from app.models.fx_rate import FxRate
+
+
+def _is_home(currency: str | None) -> bool:
+    return not currency or currency.upper() == settings.DEFAULT_CURRENCY.upper()
+
+
+def record_rate(
+    db: Session,
+    currency: str,
+    rate: float | Decimal | None,
+    *,
+    source: str = "Bank of Canada",
+    as_of: date | None = None,
+) -> None:
+    """Keep ``rate`` as the latest rate for ``currency``. Caller owns the commit."""
+    if rate is None or rate <= 0 or _is_home(currency):
+        return
+    code = currency.upper()
+    row = db.get(FxRate, code)
+    value = Decimal(str(rate))
+    if row is None:
+        db.add(FxRate(currency=code, rate=value, as_of_date=as_of or clock.today(), source=source))
+        db.flush()
+    else:
+        row.rate = value
+        row.as_of_date = as_of or clock.today()
+        row.source = source
+        row.fetched_at = datetime.now(timezone.utc)
+
+
+def load_rates(db: Session) -> dict[str, Decimal]:
+    """The latest stored rate per foreign currency."""
+    return {r.currency.upper(): Decimal(r.rate) for r in db.query(FxRate).all()}
+
+
+def household_amount_cents(amount_cents: int, currency: str | None, rates: Mapping[str, Decimal | float]) -> int:
+    """``amount_cents`` in the household currency. An amount in a currency with
+    no stored rate is returned as is (see ``unconverted``)."""
+    if not amount_cents or _is_home(currency):
+        return amount_cents
+    rate = rates.get(currency.upper())
+    if rate is None:
+        return amount_cents
+    converted = (Decimal(amount_cents) * Decimal(str(rate))).quantize(Decimal(1), rounding=ROUND_HALF_UP)
+    return int(converted)
+
+
+def unconverted(currencies: Iterable[str | None], rates: Mapping[str, Decimal | float]) -> list[str]:
+    """Foreign currencies in use that have no stored rate, sorted."""
+    return sorted({c.upper() for c in currencies if not _is_home(c) and c.upper() not in rates})

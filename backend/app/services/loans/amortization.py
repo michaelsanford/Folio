@@ -1,15 +1,28 @@
+"""Loan amortization, exact to the cent.
+
+Balances, payments and interest are carried as integer cents and the periodic
+rate as a ``Decimal``. Each period's interest is rounded half-up to the cent,
+principal is the payment less that interest, and the balance steps down by
+exactly the principal, so every row adds up and the final payment absorbs
+whatever remains. Amounts become ``float`` dollars only when a response row is
+built.
+"""
+from collections.abc import Iterable
 import calendar
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 import math
 
 from dateutil.relativedelta import relativedelta
 
-from app.core.money import from_cents
+from app.core import clock
+from app.core.money import from_cents, round_half_up_cents, to_cents
 from app.models.account import REVOLVING_TYPES, Account, LoanCompounding, PaymentFrequency
 from app.models.loan_term import LoanPrepayment, LoanTerm, PrepaymentType
 from app.schemas.loans import (
     AmortizationScheduleResponse,
     AmortizationScheduleRow,
+    LoanPaymentEstimate,
     LoanPrepaymentResponse,
     LoanRenewalDraft,
     LoanSplitSuggestion,
@@ -34,6 +47,19 @@ _ACCELERATED_SPLIT: dict[PaymentFrequency, int] = {
 
 MAX_PROJECTION_YEARS = 50
 
+_ZERO = Decimal(0)
+_ONE = Decimal(1)
+
+
+def _dollars(cents: int) -> float:
+    """Integer cents as the float dollars the response schemas carry."""
+    return float(from_cents(cents))
+
+
+def _sum_cents(amounts: Iterable[float]) -> int:
+    """Sum two-place dollar amounts (as built by ``_dollars``) exactly, in cents."""
+    return sum((to_cents(a) for a in amounts), 0)
+
 
 def payment_frequency_of(account: Account) -> PaymentFrequency:
     """The account's payment frequency; unset (or unknown) means monthly."""
@@ -41,6 +67,24 @@ def payment_frequency_of(account: Account) -> PaymentFrequency:
         return PaymentFrequency(account.payment_frequency or PaymentFrequency.MONTHLY)
     except ValueError:
         return PaymentFrequency.MONTHLY
+
+
+def _periodic_rate(
+    annual_rate: float | Decimal | None,
+    compounding: LoanCompounding | None = None,
+    payments_per_year: int = 12,
+) -> Decimal:
+    """``periodic_rate`` as a Decimal, for the cent-exact arithmetic."""
+    if not annual_rate or payments_per_year <= 0:
+        return _ZERO
+    nominal = Decimal(str(annual_rate)) / 100
+    if nominal <= 0:
+        return _ZERO
+    if compounding == LoanCompounding.SEMI_ANNUAL:
+        return (_ONE + nominal / 2) ** (Decimal(2) / payments_per_year) - _ONE
+    if payments_per_year == 12:
+        return nominal / 12
+    return (_ONE + nominal / 12) ** (Decimal(12) / payments_per_year) - _ONE
 
 
 def periodic_rate(
@@ -56,14 +100,7 @@ def periodic_rate(
     (1 + APR/m) ** (m / payments_per_year) - 1, with m compounding periods.
     Monthly compounding with monthly payments is simply APR/12.
     """
-    if annual_rate <= 0 or payments_per_year <= 0:
-        return 0.0
-    nominal = annual_rate / 100.0
-    if compounding == LoanCompounding.SEMI_ANNUAL:
-        return (1.0 + nominal / 2.0) ** (2.0 / payments_per_year) - 1.0
-    if payments_per_year == 12:
-        return nominal / 12.0
-    return (1.0 + nominal / 12.0) ** (12.0 / payments_per_year) - 1.0
+    return float(_periodic_rate(annual_rate, compounding, payments_per_year))
 
 
 def monthly_periodic_rate(annual_rate: float, compounding: LoanCompounding | None = None) -> float:
@@ -85,12 +122,45 @@ def payment_count(term_months: int, frequency: PaymentFrequency = PaymentFrequen
     return max(1, math.ceil(term_months * PAYMENTS_PER_YEAR[frequency] / 12.0 - 1e-9))
 
 
-def _annuity_payment(principal: float, rate: float, periods: int) -> float:
-    if principal <= 0 or periods <= 0:
-        return 0.0
+def _interest_cents(balance_cents: int, rate: Decimal) -> int:
+    """One period's interest on a balance, half-up to the cent."""
     if rate <= 0:
-        return round(principal / periods, 2)
-    return round(principal * (rate * (1 + rate) ** periods) / ((1 + rate) ** periods - 1), 2)
+        return 0
+    return round_half_up_cents(balance_cents * rate)
+
+
+def _annuity_payment_cents(principal_cents: int, rate: Decimal, periods: int) -> int:
+    """The level payment that retires ``principal_cents`` over ``periods``, half-up to the cent."""
+    if principal_cents <= 0 or periods <= 0:
+        return 0
+    if rate <= 0:
+        return round_half_up_cents(Decimal(principal_cents) / periods)
+    growth = (_ONE + rate) ** periods
+    return round_half_up_cents(principal_cents * rate * growth / (growth - _ONE))
+
+
+def _payment_cents(
+    principal_cents: int,
+    annual_rate: float | None,
+    term_months: int,
+    compounding: LoanCompounding | None = None,
+    frequency: PaymentFrequency = PaymentFrequency.MONTHLY,
+) -> int:
+    """The regular principal + interest payment, in cents (see ``calculate_payment``)."""
+    if principal_cents <= 0 or term_months <= 0:
+        return 0
+    if frequency == PaymentFrequency.MONTHLY or frequency in _ACCELERATED_SPLIT:
+        monthly = _annuity_payment_cents(
+            principal_cents, _periodic_rate(annual_rate, compounding, 12), term_months
+        )
+        split = _ACCELERATED_SPLIT.get(frequency)
+        return round_half_up_cents(Decimal(monthly) / split) if split else monthly
+    per_year = PAYMENTS_PER_YEAR[frequency]
+    return _annuity_payment_cents(
+        principal_cents,
+        _periodic_rate(annual_rate, compounding, per_year),
+        payment_count(term_months, frequency),
+    )
 
 
 def calculate_monthly_payment(
@@ -100,11 +170,7 @@ def calculate_monthly_payment(
     compounding: LoanCompounding | None = None,
 ) -> float:
     """Calculates fixed monthly principal + interest payment using standard amortization formula."""
-    if principal <= 0 or term_months <= 0:
-        return 0.0
-    if annual_rate <= 0:
-        return principal / term_months
-    return _annuity_payment(principal, monthly_periodic_rate(annual_rate, compounding), term_months)
+    return _dollars(_payment_cents(to_cents(principal), annual_rate, term_months, compounding))
 
 
 def calculate_payment(
@@ -121,19 +187,33 @@ def calculate_payment(
     (bi-weekly) or quartered (weekly), as Canadian lenders compute them: the
     extra month's worth paid each year goes to principal.
     """
-    if principal <= 0 or term_months <= 0:
-        return 0.0
-    split = _ACCELERATED_SPLIT.get(frequency)
-    if split:
-        monthly = calculate_monthly_payment(principal, annual_rate, term_months, compounding)
-        return round(monthly / split, 2)
-    if frequency == PaymentFrequency.MONTHLY:
-        return calculate_monthly_payment(principal, annual_rate, term_months, compounding)
+    return _dollars(_payment_cents(to_cents(principal), annual_rate, term_months, compounding, frequency))
+
+
+def estimate_payment(
+    principal: float,
+    annual_rate: float,
+    compounding: LoanCompounding | None,
+    frequency: PaymentFrequency,
+    amortization_months: int | None = None,
+) -> LoanPaymentEstimate:
+    """The regular payment and first period's interest for a loan being entered.
+
+    Computed exactly as the schedule computes them, so the figure a person sees
+    while typing is the one the saved loan will use.
+    """
+    principal_cents = abs(to_cents(principal))
     per_year = PAYMENTS_PER_YEAR[frequency]
-    return _annuity_payment(
-        principal,
-        periodic_rate(annual_rate, compounding, per_year),
-        payment_count(term_months, frequency),
+    payment = (
+        _dollars(_payment_cents(principal_cents, annual_rate, amortization_months, compounding, frequency))
+        if amortization_months and amortization_months > 0
+        else None
+    )
+    first_interest = _interest_cents(principal_cents, _periodic_rate(annual_rate, compounding, per_year))
+    return LoanPaymentEstimate(
+        payment=payment,
+        first_period_interest=_dollars(first_interest),
+        payments_per_year=per_year,
     )
 
 
@@ -170,13 +250,13 @@ def _expand_lump_sums(
     prepayments: list[LoanPrepayment],
     start_date: date,
     horizon_end: date,
-) -> list[tuple[date, float, str | None]]:
-    """Expand LUMP_SUM and ANNUAL_LUMP_SUM rules into sorted (date, amount, note) tuples."""
+) -> list[tuple[date, int, str | None]]:
+    """Expand LUMP_SUM and ANNUAL_LUMP_SUM rules into sorted (date, cents, note) tuples."""
     if horizon_end < start_date:
         return []
-    events: list[tuple[date, float, str | None]] = []
+    events: list[tuple[date, int, str | None]] = []
     for prep in prepayments:
-        amt = float(from_cents(prep.amount_cents))
+        amt = prep.amount_cents or 0
         if amt <= 0:
             continue
         if prep.type == PrepaymentType.LUMP_SUM:
@@ -196,15 +276,15 @@ def _expand_lump_sums(
     return events
 
 
-def _recurring_extra_on(prepayments: list[LoanPrepayment], on_date: date) -> float:
-    """Sum active RECURRING_EXTRA prepayment amounts applicable on ``on_date``."""
-    total = 0.0
+def _recurring_extra_cents(prepayments: list[LoanPrepayment], on_date: date) -> int:
+    """Sum active RECURRING_EXTRA prepayment amounts applicable on ``on_date``, in cents."""
+    total = 0
     for prep in prepayments:
         if prep.type != PrepaymentType.RECURRING_EXTRA:
             continue
         if prep.effective_date <= on_date and (prep.end_date is None or on_date <= prep.end_date):
-            total += float(from_cents(prep.amount_cents))
-    return round(total, 2)
+            total += prep.amount_cents or 0
+    return total
 
 
 def _grid_anchor_and_first_forward(
@@ -235,24 +315,26 @@ def _project_segment(
     *,
     start_date: date,
     checkpoint_date: date,
-    checkpoint_balance: float,
+    checkpoint_balance_cents: int,
     next_payment_date: date | None,
     annual_rate: float,
     compounding: LoanCompounding,
     frequency: PaymentFrequency,
-    regular_pi: float,
-    escrow: float,
+    regular_pi_cents: int,
+    escrow_cents: int,
     prepayments: list[LoanPrepayment],
     stop_after_date: date | None = None,
     term_id: str | None = None,
     fixed_total_periods: int | None = None,
     include_past: bool = True,
 ) -> tuple[list[AmortizationScheduleRow], bool]:
-    """Build schedule rows for one term, anchored at (checkpoint_date, checkpoint_balance)."""
+    """Build schedule rows for one term, anchored at (checkpoint_date, checkpoint_balance_cents)."""
     per_year = PAYMENTS_PER_YEAR[frequency]
-    rate = periodic_rate(annual_rate, compounding, per_year)
+    rate = _periodic_rate(annual_rate, compounding, per_year)
     max_periods = fixed_total_periods if fixed_total_periods is not None else MAX_PROJECTION_YEARS * per_year
     anchor, first_k = _grid_anchor_and_first_forward(checkpoint_date, next_payment_date, frequency)
+    regular_pi = regular_pi_cents
+    escrow = _dollars(escrow_cents)
 
     # Bound the lump-sum expansion horizon generously.
     horizon_end = stop_after_date or step_payment_date(anchor, first_k + max_periods + 2, frequency)
@@ -260,7 +342,7 @@ def _project_segment(
     lump_idx = 0
 
     forward_rows: list[AmortizationScheduleRow] = []
-    remaining = round(checkpoint_balance, 2)
+    remaining = checkpoint_balance_cents
     neg_amort = False
 
     def _emit_lumps_up_to(limit_date: date, *, inclusive: bool) -> bool:
@@ -270,10 +352,10 @@ def _project_segment(
             if (lump_d > limit_date) if inclusive else (lump_d >= limit_date):
                 break
             lump_idx += 1
-            applied = round(min(remaining, lump_amt), 2)
+            applied = min(remaining, lump_amt)
             if applied <= 0:
                 continue
-            remaining = max(0.0, round(remaining - applied, 2))
+            remaining -= applied
             forward_rows.append(
                 AmortizationScheduleRow(
                     period=0,
@@ -282,10 +364,10 @@ def _project_segment(
                     principal=0.0,
                     interest=0.0,
                     escrow=0.0,
-                    total_payment=applied,
-                    remaining_balance=remaining,
+                    total_payment=_dollars(applied),
+                    remaining_balance=_dollars(remaining),
                     row_type="LUMP_SUM",
-                    extra_principal=applied,
+                    extra_principal=_dollars(applied),
                     term_id=term_id,
                     note=note,
                 )
@@ -305,41 +387,38 @@ def _project_segment(
         if _emit_lumps_up_to(pay_d, inclusive=False):
             break
 
-        interest_payment = round(remaining * rate, 2) if rate > 0 else 0.0
-        recurring_extra = _recurring_extra_on(prepayments, pay_d)
+        interest_payment = _interest_cents(remaining, rate)
+        recurring_extra = _recurring_extra_cents(prepayments, pay_d)
         if step_offset == 0 and rate > 0 and (regular_pi + recurring_extra) <= interest_payment:
             neg_amort = True
 
-        principal_payment = round(regular_pi - interest_payment, 2)
+        principal_payment = regular_pi - interest_payment
         is_final_fixed = fixed_total_periods is not None and (step_offset + 1 == fixed_total_periods)
 
         if principal_payment >= remaining or is_final_fixed:
+            # The final payment absorbs whatever remains, so the loan ends at exactly zero.
             principal_payment = remaining
-            payment_pi = round(principal_payment + interest_payment, 2)
-            extra_applied = 0.0
-            remaining = 0.0
+            payment_pi = principal_payment + interest_payment
+            extra_applied = 0
+            remaining = 0
         else:
             payment_pi = regular_pi
-            remaining_after_reg = round(remaining - principal_payment, 2)
-            if remaining_after_reg <= 0:
-                extra_applied = 0.0
-                remaining = 0.0
-            else:
-                extra_applied = round(min(remaining_after_reg, recurring_extra), 2) if recurring_extra > 0 else 0.0
-                remaining = max(0.0, round(remaining_after_reg - extra_applied, 2))
+            remaining -= principal_payment
+            extra_applied = min(remaining, recurring_extra) if recurring_extra > 0 else 0
+            remaining -= extra_applied
 
         forward_rows.append(
             AmortizationScheduleRow(
                 period=0,
                 payment_date=pay_d.isoformat(),
-                payment=payment_pi,
-                principal=principal_payment,
-                interest=interest_payment,
+                payment=_dollars(payment_pi),
+                principal=_dollars(principal_payment),
+                interest=_dollars(interest_payment),
                 escrow=escrow,
-                total_payment=round(payment_pi + extra_applied + escrow, 2),
-                remaining_balance=remaining,
+                total_payment=_dollars(payment_pi + extra_applied + escrow_cents),
+                remaining_balance=_dollars(remaining),
                 row_type="PAYMENT",
-                extra_principal=extra_applied,
+                extra_principal=_dollars(extra_applied),
                 term_id=term_id,
             )
         )
@@ -355,7 +434,7 @@ def _project_segment(
     if include_past and checkpoint_date > start_date:
         past_lumps = _expand_lump_sums(prepayments, start_date + timedelta(days=1), checkpoint_date)
         past_lump_idx = len(past_lumps) - 1
-        b_after = round(checkpoint_balance, 2)
+        b_after = checkpoint_balance_cents
         upper_bound = checkpoint_date
 
         def _undo_lumps_down_to(lower_date: date, *, lower_inclusive: bool) -> None:
@@ -368,7 +447,6 @@ def _project_segment(
                 if (lump_d < lower_date) if lower_inclusive else (lump_d <= lower_date):
                     break
                 past_lump_idx -= 1
-                applied = round(lump_amt, 2)
                 backward_rows.append(
                     AmortizationScheduleRow(
                         period=0,
@@ -377,15 +455,15 @@ def _project_segment(
                         principal=0.0,
                         interest=0.0,
                         escrow=0.0,
-                        total_payment=applied,
-                        remaining_balance=b_after,
+                        total_payment=_dollars(lump_amt),
+                        remaining_balance=_dollars(b_after),
                         row_type="LUMP_SUM",
-                        extra_principal=applied,
+                        extra_principal=_dollars(lump_amt),
                         term_id=term_id,
                         note=note,
                     )
                 )
-                b_after = round(b_after + applied, 2)
+                b_after += lump_amt
 
         back_k = first_k - 1
         for _ in range(MAX_PROJECTION_YEARS * per_year):
@@ -394,26 +472,25 @@ def _project_segment(
                 break
             _undo_lumps_down_to(pay_d, lower_inclusive=False)
 
-            extra = _recurring_extra_on(prepayments, pay_d)
-            b_before = (
-                round((b_after + regular_pi + extra) / (1.0 + rate), 2)
-                if rate > 0
-                else round(b_after + regular_pi + extra, 2)
-            )
-            interest = round(b_before * rate, 2) if rate > 0 else 0.0
-            principal = round(regular_pi - interest, 2)
+            extra = _recurring_extra_cents(prepayments, pay_d)
+            gross = b_after + regular_pi + extra
+            b_before = round_half_up_cents(gross / (_ONE + rate)) if rate > 0 else gross
+            # Derive the split from the two balances so the row steps exactly;
+            # the interest is b_before x rate to within a cent.
+            principal = b_before - b_after - extra
+            interest = regular_pi - principal
             backward_rows.append(
                 AmortizationScheduleRow(
                     period=0,
                     payment_date=pay_d.isoformat(),
-                    payment=regular_pi,
-                    principal=principal,
-                    interest=interest,
+                    payment=_dollars(regular_pi),
+                    principal=_dollars(principal),
+                    interest=_dollars(interest),
                     escrow=escrow,
-                    total_payment=round(regular_pi + extra + escrow, 2),
-                    remaining_balance=b_after,
+                    total_payment=_dollars(regular_pi + extra + escrow_cents),
+                    remaining_balance=_dollars(b_after),
                     row_type="PAYMENT",
-                    extra_principal=extra,
+                    extra_principal=_dollars(extra),
                     term_id=term_id,
                 )
             )
@@ -427,6 +504,18 @@ def _project_segment(
     return backward_rows + forward_rows, neg_amort
 
 
+def _minimum_payment_cents(account: Account, balance_cents: int) -> int:
+    """``minimum_payment`` in cents."""
+    if balance_cents <= 0:
+        return 0
+    rate = _periodic_rate(account.interest_rate or 0.0, account.compounding or LoanCompounding.MONTHLY, 12)
+    interest = _interest_cents(balance_cents, rate)
+    pct = account.minimum_payment_percent
+    if not pct:
+        return interest
+    return max(interest, round_half_up_cents(balance_cents * Decimal(str(pct)) / 100))
+
+
 def minimum_payment(account: Account, balance: float) -> float:
     """The minimum monthly payment on a revolving line at the given balance.
 
@@ -434,16 +523,7 @@ def minimum_payment(account: Account, balance: float) -> float:
     then never less than the month's interest, so a minimum payment can't let
     the balance grow.
     """
-    if balance <= 0:
-        return 0.0
-    rate = monthly_periodic_rate(
-        account.interest_rate or 0.0, account.compounding or LoanCompounding.MONTHLY
-    )
-    interest = round(balance * rate, 2)
-    pct = account.minimum_payment_percent
-    if not pct:
-        return interest
-    return max(interest, round(balance * pct / 100.0, 2))
+    return _dollars(_minimum_payment_cents(account, to_cents(balance)))
 
 
 def generate_revolving_schedule(account: Account, months: int = 12) -> AmortizationScheduleResponse:
@@ -455,35 +535,36 @@ def generate_revolving_schedule(account: Account, months: int = 12) -> Amortizat
     """
     annual_rate = account.interest_rate or 0.0
     compounding = account.compounding or LoanCompounding.MONTHLY
-    monthly_rate = monthly_periodic_rate(annual_rate, compounding)
-    balance = abs(float(from_cents(account.current_balance_cents or 0)))
-    start = datetime.now()
+    monthly_rate = _periodic_rate(annual_rate, compounding, 12)
+    balance = abs(account.current_balance_cents or 0)
+    start = clock.today()
 
     rows: list[AmortizationScheduleRow] = []
-    total_interest = 0.0
-    first_payment = minimum_payment(account, balance)
+    total_interest = 0
+    total_paid = 0
+    first_payment = _minimum_payment_cents(account, balance)
     for period in range(1, months + 1):
         if balance <= 0:
             break
-        interest = round(balance * monthly_rate, 2)
-        payment = min(minimum_payment(account, balance), round(balance + interest, 2))
-        principal = round(payment - interest, 2)
-        balance = max(0.0, round(balance - principal, 2))
+        interest = _interest_cents(balance, monthly_rate)
+        payment = min(_minimum_payment_cents(account, balance), balance + interest)
+        principal = payment - interest
+        balance = max(0, balance - principal)
         total_interest += interest
+        total_paid += payment
         rows.append(
             AmortizationScheduleRow(
                 period=period,
-                payment_date=(start + relativedelta(months=period)).strftime("%Y-%m-%d"),
-                payment=payment,
-                principal=principal,
-                interest=interest,
+                payment_date=(start + relativedelta(months=period)).isoformat(),
+                payment=_dollars(payment),
+                principal=_dollars(principal),
+                interest=_dollars(interest),
                 escrow=0.0,
-                total_payment=payment,
-                remaining_balance=balance,
+                total_payment=_dollars(payment),
+                remaining_balance=_dollars(balance),
             )
         )
 
-    total_interest_rounded = round(total_interest, 2)
     return AmortizationScheduleResponse(
         account_id=account.id,
         account_name=account.name,
@@ -492,19 +573,19 @@ def generate_revolving_schedule(account: Account, months: int = 12) -> Amortizat
         interest_rate=annual_rate,
         compounding=compounding.value,
         loan_term_months=None,
-        payment=first_payment,
+        payment=_dollars(first_payment),
         payment_frequency=PaymentFrequency.MONTHLY.value,
         payments_per_year=12,
-        monthly_payment=first_payment,
+        monthly_payment=_dollars(first_payment),
         escrow_payment=0.0,
-        total_interest=total_interest_rounded,
-        total_cost=round(sum(r.payment for r in rows), 2),
+        total_interest=_dollars(total_interest),
+        total_cost=_dollars(total_paid),
         payoff_date=rows[-1].payment_date if rows and rows[-1].remaining_balance <= 0 else None,
         schedule=rows,
         is_revolving=True,
         minimum_payment_percent=account.minimum_payment_percent,
         today_balance=float(from_cents(account.current_balance_cents)),
-        remaining_interest=total_interest_rounded,
+        remaining_interest=_dollars(total_interest),
         remaining_payments=len(rows),
     )
 
@@ -520,19 +601,21 @@ def _term_frequency(term: LoanTerm) -> PaymentFrequency:
         return PaymentFrequency.MONTHLY
 
 
-def _term_regular_payment(term: LoanTerm, account: Account) -> float:
+def _term_regular_payment_cents(term: LoanTerm, account: Account) -> int:
     if term.payment_cents:
-        return float(from_cents(term.payment_cents))
-    compounding = _term_compounding(term, account)
-    frequency = _term_frequency(term)
-    checkpoint_bal = float(from_cents(term.balance_as_of_cents))
-    return calculate_payment(
-        checkpoint_bal,
+        return term.payment_cents
+    return _payment_cents(
+        term.balance_as_of_cents or 0,
         term.interest_rate or 0.0,
         term.amortization_months or term.term_months,
-        compounding,
-        frequency,
+        _term_compounding(term, account),
+        _term_frequency(term),
     )
+
+
+def _start_date_of(account: Account) -> date:
+    """A legacy loan's first day: its origination date, or today when unset."""
+    return account.loan_origination_date.date() if account.loan_origination_date else clock.today()
 
 
 def generate_amortization_schedule(
@@ -551,7 +634,7 @@ def generate_amortization_schedule(
     if account.type in REVOLVING_TYPES:
         return generate_revolving_schedule(account)
 
-    today = as_of_today or date.today()
+    today = as_of_today or clock.today()
     today_str = today.isoformat()
     prepayments = list(account.prepayments or [])
     terms = sorted(list(account.terms or []), key=lambda t: t.start_date)
@@ -564,21 +647,21 @@ def generate_amortization_schedule(
         for idx, term in enumerate(terms):
             compounding = _term_compounding(term, account)
             frequency = _term_frequency(term)
-            regular_pi = _term_regular_payment(term, account)
-            escrow = float(from_cents(term.escrow_cents or 0))
-            checkpoint_bal = float(from_cents(term.balance_as_of_cents))
+            regular_pi = _term_regular_payment_cents(term, account)
+            escrow = term.escrow_cents or 0
+            checkpoint_bal = term.balance_as_of_cents or 0
             stop_after = terms[idx + 1].start_date if idx + 1 < len(terms) else None
 
             seg_rows, seg_neg = _project_segment(
                 start_date=term.start_date,
                 checkpoint_date=term.balance_as_of_date,
-                checkpoint_balance=checkpoint_bal,
+                checkpoint_balance_cents=checkpoint_bal,
                 next_payment_date=term.next_payment_date,
                 annual_rate=term.interest_rate or 0.0,
                 compounding=compounding,
                 frequency=frequency,
-                regular_pi=regular_pi,
-                escrow=escrow,
+                regular_pi_cents=regular_pi,
+                escrow_cents=escrow,
                 prepayments=prepayments,
                 stop_after_date=stop_after,
                 term_id=term.id,
@@ -594,16 +677,16 @@ def generate_amortization_schedule(
                     start_date=term.start_date.isoformat(),
                     maturity_date=maturity_str,
                     balance_as_of_date=term.balance_as_of_date.isoformat(),
-                    balance_as_of=checkpoint_bal,
+                    balance_as_of=_dollars(checkpoint_bal),
                     interest_rate=term.interest_rate,
                     compounding=compounding.value,
                     payment_frequency=frequency.value,
-                    payment=regular_pi,
-                    escrow=escrow,
+                    payment=_dollars(regular_pi),
+                    escrow=_dollars(escrow),
                     term_months=term.term_months,
                     amortization_months=term.amortization_months,
-                    interest_in_term=round(
-                        sum(r.interest for r in seg_rows if r.payment_date <= maturity_str), 2
+                    interest_in_term=_dollars(
+                        _sum_cents(r.interest for r in seg_rows if r.payment_date <= maturity_str)
                     ),
                 )
             )
@@ -612,48 +695,45 @@ def generate_amortization_schedule(
         active_compounding = _term_compounding(active_term, account)
         active_frequency = _term_frequency(active_term)
         active_per_year = PAYMENTS_PER_YEAR[active_frequency]
-        active_pi = _term_regular_payment(active_term, account)
-        active_escrow = float(from_cents(active_term.escrow_cents or 0))
+        active_pi = _term_regular_payment_cents(active_term, account)
+        active_escrow = active_term.escrow_cents or 0
         active_rate = active_term.interest_rate or 0.0
         active_term_months = active_term.term_months
         checkpoint_date = active_term.balance_as_of_date
-        checkpoint_bal = float(from_cents(active_term.balance_as_of_cents))
+        checkpoint_bal = active_term.balance_as_of_cents or 0
         term_start_date_str = active_term.start_date.isoformat()
         term_maturity_date_str = (active_term.start_date + relativedelta(months=active_term.term_months)).isoformat()
-        orig_principal_out = (
-            float(from_cents(account.loan_original_principal_cents))
-            if account.loan_original_principal_cents
-            else checkpoint_bal
-        )
-        base_principal_for_cost = schedule_rows[0].remaining_balance + schedule_rows[0].principal + schedule_rows[0].extra_principal if schedule_rows else checkpoint_bal
+        orig_principal_out = account.loan_original_principal_cents or checkpoint_bal
+        if schedule_rows:
+            first = schedule_rows[0]
+            base_principal_for_cost = _sum_cents((first.remaining_balance, first.principal, first.extra_principal))
+        else:
+            base_principal_for_cost = checkpoint_bal
     else:
-        principal = float(
-            from_cents(account.loan_original_principal_cents or account.current_balance_cents or 0)
-        )
+        principal = account.loan_original_principal_cents or account.current_balance_cents or 0
         active_rate = account.interest_rate or 0.0
         active_term_months = account.loan_term_months or 360
-        active_escrow = float(from_cents(account.escrow_payment_cents or 0))
+        active_escrow = account.escrow_payment_cents or 0
         active_compounding = account.compounding or LoanCompounding.MONTHLY
         active_frequency = payment_frequency_of(account)
         active_per_year = PAYMENTS_PER_YEAR[active_frequency]
-        stored_pi = float(from_cents(account.monthly_payment_cents or 0))
-        active_pi = stored_pi or calculate_payment(
+        active_pi = account.monthly_payment_cents or _payment_cents(
             principal, active_rate, active_term_months, active_compounding, active_frequency
         )
-        start_dt = (account.loan_origination_date or datetime.now()).date()
+        start_dt = _start_date_of(account)
         # Preserve fixed period count for legacy loans without prepayments so
         # rounding differences never shorten/lengthen an untouched schedule.
         fixed_periods = None if prepayments else payment_count(active_term_months, active_frequency)
         schedule_rows, neg_amort = _project_segment(
             start_date=start_dt,
             checkpoint_date=start_dt,
-            checkpoint_balance=principal,
+            checkpoint_balance_cents=principal,
             next_payment_date=None,
             annual_rate=active_rate,
             compounding=active_compounding,
             frequency=active_frequency,
-            regular_pi=active_pi,
-            escrow=active_escrow,
+            regular_pi_cents=active_pi,
+            escrow_cents=active_escrow,
             prepayments=prepayments,
             fixed_total_periods=fixed_periods,
             include_past=False,
@@ -672,8 +752,8 @@ def generate_amortization_schedule(
             period_counter += 1
             row.period = period_counter
 
-    total_interest = round(sum(r.interest for r in schedule_rows), 2)
-    total_escrow = round(sum(r.escrow for r in schedule_rows), 2)
+    total_interest = _sum_cents(r.interest for r in schedule_rows)
+    total_escrow = _sum_cents(r.escrow for r in schedule_rows)
     payoff_date = (
         schedule_rows[-1].payment_date
         if schedule_rows
@@ -681,14 +761,14 @@ def generate_amortization_schedule(
     )
 
     past_or_today = [r for r in schedule_rows if r.payment_date <= today_str]
-    today_balance = past_or_today[-1].remaining_balance if past_or_today else checkpoint_bal
+    today_balance = past_or_today[-1].remaining_balance if past_or_today else _dollars(checkpoint_bal)
     future_rows = [r for r in schedule_rows if r.payment_date > today_str]
-    remaining_interest = round(sum(r.interest for r in future_rows), 2)
+    remaining_interest = _sum_cents(r.interest for r in future_rows)
     remaining_payments = sum(1 for r in future_rows if r.row_type == "PAYMENT")
-    total_prepayments = round(sum(r.extra_principal for r in future_rows), 2)
+    total_prepayments = _sum_cents(r.extra_principal for r in future_rows)
 
     baseline_payoff_date: str | None = None
-    interest_saved = 0.0
+    interest_saved = 0
     months_saved = 0
 
     if total_prepayments > 0 and not neg_amort:
@@ -698,37 +778,35 @@ def generate_amortization_schedule(
             base_rows, base_neg = _project_segment(
                 start_date=active_term.start_date,
                 checkpoint_date=active_term.balance_as_of_date,
-                checkpoint_balance=float(from_cents(active_term.balance_as_of_cents)),
+                checkpoint_balance_cents=active_term.balance_as_of_cents or 0,
                 next_payment_date=active_term.next_payment_date,
                 annual_rate=active_term.interest_rate or 0.0,
                 compounding=active_compounding,
                 frequency=active_frequency,
-                regular_pi=active_pi,
-                escrow=active_escrow,
+                regular_pi_cents=active_pi,
+                escrow_cents=active_escrow,
                 prepayments=[],
                 include_past=False,
             )
         else:
-            start_dt = (account.loan_origination_date or datetime.now()).date()
+            start_dt = _start_date_of(account)
             base_rows, base_neg = _project_segment(
                 start_date=start_dt,
                 checkpoint_date=start_dt,
-                checkpoint_balance=checkpoint_bal,
+                checkpoint_balance_cents=checkpoint_bal,
                 next_payment_date=None,
                 annual_rate=active_rate,
                 compounding=active_compounding,
                 frequency=active_frequency,
-                regular_pi=active_pi,
-                escrow=active_escrow,
+                regular_pi_cents=active_pi,
+                escrow_cents=active_escrow,
                 prepayments=[],
                 include_past=False,
             )
         if base_rows and not base_neg:
             baseline_payoff_date = base_rows[-1].payment_date
-            baseline_rem_interest = round(
-                sum(r.interest for r in base_rows if r.payment_date > today_str), 2
-            )
-            interest_saved = max(0.0, round(baseline_rem_interest - remaining_interest, 2))
+            baseline_rem_interest = _sum_cents(r.interest for r in base_rows if r.payment_date > today_str)
+            interest_saved = max(0, baseline_rem_interest - remaining_interest)
             if payoff_date and baseline_payoff_date:
                 days_saved = (date.fromisoformat(baseline_payoff_date) - date.fromisoformat(payoff_date)).days
                 months_saved = max(0, round(days_saved / 30.4375))
@@ -736,30 +814,30 @@ def generate_amortization_schedule(
     return AmortizationScheduleResponse(
         account_id=account.id,
         account_name=account.name,
-        original_principal=orig_principal_out,
+        original_principal=_dollars(orig_principal_out),
         current_balance=float(from_cents(account.current_balance_cents)),
         interest_rate=active_rate,
         compounding=active_compounding.value,
         loan_term_months=active_term_months,
-        payment=active_pi,
+        payment=_dollars(active_pi),
         payment_frequency=active_frequency.value,
         payments_per_year=active_per_year,
-        monthly_payment=round(active_pi * active_per_year / 12.0, 2),
-        escrow_payment=active_escrow,
-        total_interest=total_interest,
-        total_cost=round(base_principal_for_cost + total_interest + total_escrow, 2),
+        monthly_payment=_dollars(round_half_up_cents(Decimal(active_pi * active_per_year) / 12)),
+        escrow_payment=_dollars(active_escrow),
+        total_interest=_dollars(total_interest),
+        total_cost=_dollars(base_principal_for_cost + total_interest + total_escrow),
         payoff_date=payoff_date,
         schedule=schedule_rows,
         today_balance=today_balance,
         balance_as_of_date=checkpoint_date.isoformat(),
-        balance_as_of=checkpoint_bal,
+        balance_as_of=_dollars(checkpoint_bal),
         term_start_date=term_start_date_str,
         term_maturity_date=term_maturity_date_str,
-        remaining_interest=remaining_interest,
+        remaining_interest=_dollars(remaining_interest),
         remaining_payments=remaining_payments,
-        total_prepayments=total_prepayments,
+        total_prepayments=_dollars(total_prepayments),
         baseline_payoff_date=baseline_payoff_date,
-        interest_saved_by_prepayments=interest_saved,
+        interest_saved_by_prepayments=_dollars(interest_saved),
         months_saved_by_prepayments=months_saved,
         negative_amortization=neg_amort,
         terms=term_summaries,
@@ -771,7 +849,7 @@ def build_renewal_draft(account: Account, *, as_of_today: date | None = None) ->
     """Pre-fill a new LoanTerm at the maturity of the current term (or today for legacy loans)."""
     sched = generate_amortization_schedule(account, as_of_today=as_of_today)
     current = account.current_term
-    today = as_of_today or date.today()
+    today = as_of_today or clock.today()
 
     if current is not None:
         maturity_date = current.start_date + relativedelta(months=current.term_months)
@@ -779,15 +857,15 @@ def build_renewal_draft(account: Account, *, as_of_today: date | None = None) ->
         frequency = _term_frequency(current)
         interest_rate = current.interest_rate
         term_months = current.term_months
-        escrow = float(from_cents(current.escrow_cents)) if current.escrow_cents is not None else None
-        payment = float(from_cents(current.payment_cents)) if current.payment_cents else sched.payment
+        escrow = _dollars(current.escrow_cents) if current.escrow_cents is not None else None
+        payment = _dollars(current.payment_cents) if current.payment_cents else sched.payment
     else:
         maturity_date = today
         compounding = account.compounding or LoanCompounding.MONTHLY
         frequency = payment_frequency_of(account)
         interest_rate = account.interest_rate or 0.0
         term_months = account.loan_term_months or 60
-        escrow = float(from_cents(account.escrow_payment_cents)) if account.escrow_payment_cents else None
+        escrow = _dollars(account.escrow_payment_cents) if account.escrow_payment_cents else None
         payment = sched.payment or None
 
     maturity_str = maturity_date.isoformat()
@@ -795,7 +873,7 @@ def build_renewal_draft(account: Account, *, as_of_today: date | None = None) ->
     balance_at_maturity = (
         up_to_maturity[-1].remaining_balance
         if up_to_maturity
-        else float(from_cents(account.current_balance_cents or 0))
+        else _dollars(account.current_balance_cents or 0)
     )
 
     remaining_amort: int | None = None
@@ -817,7 +895,7 @@ def build_renewal_draft(account: Account, *, as_of_today: date | None = None) ->
     return LoanRenewalDraft(
         start_date=maturity_date,
         balance_as_of_date=maturity_date,
-        balance_as_of=round(balance_at_maturity, 2),
+        balance_as_of=balance_at_maturity,
         next_payment_date=next_pay,
         interest_rate=interest_rate,
         compounding=compounding,
@@ -842,31 +920,31 @@ def suggest_loan_split(account: Account, payment_amount: float | None = None) ->
         compounding = _term_compounding(current_term, account)
         frequency = _term_frequency(current_term)
         per_year = PAYMENTS_PER_YEAR[frequency]
-        escrow = float(from_cents(current_term.escrow_cents or 0))
-        stored_pi = _term_regular_payment(current_term, account)
+        escrow = current_term.escrow_cents or 0
+        stored_pi = _term_regular_payment_cents(current_term, account)
     else:
         annual_rate = account.interest_rate or 0.0
         compounding = account.compounding or LoanCompounding.MONTHLY
         per_year = 12 if revolving else PAYMENTS_PER_YEAR[payment_frequency_of(account)]
-        escrow = float(from_cents(account.escrow_payment_cents or 0))
-        stored_pi = float(from_cents(account.monthly_payment_cents or 0))
+        escrow = account.escrow_payment_cents or 0
+        stored_pi = account.monthly_payment_cents or 0
 
-    rate = periodic_rate(annual_rate, compounding, per_year)
-    current_balance = abs(float(from_cents(account.current_balance_cents or 0)))
-    interest_amount = round(current_balance * rate, 2)
+    rate = _periodic_rate(annual_rate, compounding, per_year)
+    current_balance = abs(account.current_balance_cents or 0)
+    interest_amount = _interest_cents(current_balance, rate)
 
     if payment_amount:
-        total_pmt = payment_amount
+        total_pmt = to_cents(payment_amount)
     elif revolving:
-        total_pmt = minimum_payment(account, abs(current_balance))
+        total_pmt = _minimum_payment_cents(account, current_balance)
     else:
         # Stored payment is principal + interest; add escrow and active recurring extra.
-        extra = _recurring_extra_on(list(account.prepayments or []), date.today())
+        extra = _recurring_extra_cents(list(account.prepayments or []), clock.today())
         total_pmt = stored_pi + escrow + extra
-    principal_amount = max(0.0, round(total_pmt - interest_amount - escrow, 2))
+    principal_amount = max(0, total_pmt - interest_amount - escrow)
 
     return LoanSplitSuggestion(
-        principal_amount=principal_amount,
-        interest_amount=interest_amount,
-        escrow_amount=escrow,
+        principal_amount=_dollars(principal_amount),
+        interest_amount=_dollars(interest_amount),
+        escrow_amount=_dollars(escrow),
     )

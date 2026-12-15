@@ -23,6 +23,7 @@ from app.schemas.loans import (
     LoanPrepaymentResponse,
     LoanPrepaymentUpdate,
     LoanRenewalDraft,
+    LoanPaymentEstimate,
     LoanSplitSuggestion,
     LoanTermCreate,
     LoanTermResponse,
@@ -30,6 +31,7 @@ from app.schemas.loans import (
 )
 from app.services.loans.amortization import (
     build_renewal_draft,
+    estimate_payment,
     generate_amortization_schedule,
     suggest_loan_split,
 )
@@ -246,6 +248,20 @@ def create_account(
     db.commit()
     db.refresh(account)
     return account
+
+
+# Declared before the /{account_id} routes so "loans" is never read as an account id.
+@router.get("/loans/payment-estimate", response_model=LoanPaymentEstimate)
+def get_loan_payment_estimate(
+    principal: float = Query(..., ge=0, le=1_000_000_000, description="Balance to amortize"),
+    interest_rate: float = Query(..., ge=0, le=100, description="Nominal annual rate, in percent"),
+    compounding: LoanCompounding = Query(LoanCompounding.MONTHLY),
+    payment_frequency: PaymentFrequency = Query(PaymentFrequency.MONTHLY),
+    amortization_months: int | None = Query(None, ge=1, le=1200),
+):
+    """The regular payment and first period's interest for a loan as it is typed,
+    computed by the same arithmetic as the amortization schedule."""
+    return estimate_payment(principal, interest_rate, compounding, payment_frequency, amortization_months)
 
 
 @router.get("/{account_id}", response_model=AccountResponse)

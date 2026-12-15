@@ -11,7 +11,9 @@ from dateutil.relativedelta import relativedelta
 from sqlalchemy import and_, func
 from sqlalchemy.orm import Session
 
+from app.core import clock
 from app.core.money import from_cents
+from app.services.fx import household_amount_cents
 from app.models.account import LIABILITY_TYPES, Account
 from app.models.snapshot import AccountBalanceSnapshot
 from app.models.transaction import Transaction
@@ -19,7 +21,7 @@ from app.models.transaction import Transaction
 
 def record_snapshot(db: Session, account_id: str, balance_cents: int, as_of: date | None = None) -> None:
     """Upsert today's balance (in exact cents) for an account. Caller owns the commit."""
-    as_of = as_of or datetime.now().date()
+    as_of = as_of or clock.today()
     existing = (
         db.query(AccountBalanceSnapshot)
         .filter(
@@ -41,7 +43,7 @@ def backfill_account_history(db: Session, account: Account, months: int = 24) ->
     activity to recover what the balance was at the end of the preceding month.
     Returns the number of snapshots written.
     """
-    today = datetime.now().date()
+    today = clock.today()
     balance_cents = account.current_balance_cents or 0
     # A liability's balance is the ledger sum negated (see balance_from_ledger_cents),
     # so undoing a month's activity moves it the other way.
@@ -88,12 +90,14 @@ def net_worth_series(
     liability_types: set,
     months: int = 12,
     exclude_account_ids=(),
+    rates=None,
 ) -> list[tuple[str, float, float, float]]:
     """Build (label, assets, liabilities, net_worth) points from recorded snapshots.
 
     For each month the most recent snapshot at or before month end is used, so a
     month with no activity carries the last known balance forward rather than
-    dropping to zero.
+    dropping to zero. Other-currency accounts are converted with ``rates``
+    (the stored rates; none stored leaves them as they are).
     """
     excluded = set(exclude_account_ids)
     accounts = [
@@ -102,7 +106,7 @@ def net_worth_series(
     if not accounts:
         return []
 
-    now = datetime.now()
+    now = clock.now_local()
     month_ends: list[tuple[str, date]] = []
     for i in range(months - 1, -1, -1):
         month_ref = now - relativedelta(months=i)
@@ -159,7 +163,7 @@ def net_worth_series(
             pos = bisect_right(series[0], month_end)
             if pos == 0:
                 continue
-            balance = series[1][pos - 1]
+            balance = household_amount_cents(series[1][pos - 1], account.currency, rates or {})
             if account.type in asset_types:
                 assets_cents += balance
             elif account.type in liability_types:

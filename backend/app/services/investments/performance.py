@@ -19,6 +19,7 @@ from dateutil.relativedelta import relativedelta
 from sqlalchemy import and_, func
 from sqlalchemy.orm import Session, selectinload
 
+from app.core import clock
 from app.models.investment import (
     AssetClass,
     Holding,
@@ -154,7 +155,7 @@ def holding_valuation(
 
     if holding.security is not None and holding.security.asset_class == AssetClass.CASH:
         # Uninvested cash is worth its face value on any date.
-        price_cents, price_date, quote = 100, as_of or date.today(), None
+        price_cents, price_date, quote = 100, as_of or clock.today(), None
     if price_cents is None:
         # No price entered yet: report cost rather than pretending the value is
         # zero, and flag it so the UI can say the valuation is unpriced.
@@ -328,7 +329,7 @@ def _period_start(db: Session, account_id: str, label: str, end: date) -> date:
 
 def account_performance(db: Session, account_id: str, as_of: date | None = None) -> dict:
     """Valuation plus money-weighted and time-weighted returns per period."""
-    end = as_of or date.today()
+    end = as_of or clock.today()
 
     holdings = load_holdings(db, [account_id])
     valuations = value_holdings(db, holdings, end)
@@ -428,7 +429,7 @@ def monthly_return_history(
     statistics are drawn from monthly log returns; with fewer than
     ``MIN_MONTHS_FOR_STATS`` returns they are ``None``.
     """
-    end = end or date.today()
+    end = end or clock.today()
     holdings = load_holdings(db, [account_id])
     security_ids = [h.security_id for h in holdings]
 

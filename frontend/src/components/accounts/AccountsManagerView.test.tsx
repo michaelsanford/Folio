@@ -12,6 +12,9 @@ vi.mock("../../services/api", () => ({
     createAccount: vi.fn().mockResolvedValue({}),
     updateAccount: vi.fn().mockResolvedValue({}),
     deleteAccount: vi.fn().mockResolvedValue({}),
+    getLoanPaymentEstimate: vi
+      .fn()
+      .mockResolvedValue({ payment: null, first_period_interest: 0, payments_per_year: 12 }),
   },
 }));
 
@@ -482,5 +485,76 @@ describe("AccountsManagerView balance date", () => {
     fireEvent.submit(screen.getByRole("button", { name: "Save changes" }).closest("form")!);
     await waitFor(() => expect(api.updateAccount).toHaveBeenCalled());
     expect(lastUpdate()).toMatchObject({ current_balance: 9000, balance_as_of_date: "2026-03-31" });
+  });
+});
+
+describe("AccountsManagerView payment estimate", () => {
+  const carLoan: Account = {
+    id: "car-1",
+    name: "Car loan",
+    type: "VEHICLE_LOAN",
+    currency: "CAD",
+    current_balance: 38995,
+    interest_rate: 7.49,
+    compounding: "MONTHLY",
+    payment_frequency: "MONTHLY",
+    loan_term_months: 60,
+    is_active: true,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+  };
+  const estimate = vi.mocked(api.getLoanPaymentEstimate);
+
+  afterEach(() => {
+    estimate.mockReset();
+    estimate.mockResolvedValue({ payment: null, first_period_interest: 0, payments_per_year: 12 });
+  });
+
+  it("asks the server once typing pauses, keeps the last figure meanwhile, and shows nothing on error", async () => {
+    estimate.mockResolvedValueOnce({ payment: 781.19, first_period_interest: 243.39, payments_per_year: 12 });
+    openEdit(carLoan);
+
+    // Debounced: nothing is asked for the moment the form opens.
+    expect(estimate).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(screen.getByText(/Estimated from remaining amortization: \$781\.19/)).toBeDefined(),
+    );
+    expect(estimate).toHaveBeenCalledTimes(1);
+    expect(estimate.mock.calls[0][0]).toEqual({
+      principal: 38995,
+      interest_rate: 7.49,
+      compounding: "MONTHLY",
+      payment_frequency: "MONTHLY",
+      amortization_months: 60,
+    });
+
+    // Typing a new rate keystroke by keystroke asks once, for the final value,
+    // and the previous estimate stays on screen until the new one arrives.
+    estimate.mockResolvedValueOnce({ payment: 790.02, first_period_interest: 251.51, payments_per_year: 12 });
+    const rate = screen.getByLabelText("Interest rate (APR %)");
+    fireEvent.change(rate, { target: { value: "7.7" } });
+    fireEvent.change(rate, { target: { value: "7.74" } });
+    expect(screen.getByText(/Estimated from remaining amortization: \$781\.19/)).toBeDefined();
+    await waitFor(() =>
+      expect(screen.getByText(/Estimated from remaining amortization: \$790\.02/)).toBeDefined(),
+    );
+    expect(estimate).toHaveBeenCalledTimes(2);
+    expect(estimate.mock.calls[1][0]).toMatchObject({ interest_rate: 7.74 });
+
+    // When the estimate can't be had, none is shown.
+    estimate.mockRejectedValueOnce(new Error("offline"));
+    fireEvent.change(rate, { target: { value: "8" } });
+    await waitFor(() => expect(estimate).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(screen.queryByText(/Estimated from remaining amortization/)).toBeNull());
+  });
+
+  it("warns when the payment entered doesn't cover a period's interest", async () => {
+    estimate.mockResolvedValue({ payment: null, first_period_interest: 243.39, payments_per_year: 12 });
+    openEdit({ ...carLoan, monthly_payment: 200 });
+
+    await waitFor(() =>
+      expect(screen.getByText(/doesn.t cover one period.s interest \(~\$243\.39\)/)).toBeDefined(),
+    );
+    expect(estimate.mock.calls.at(-1)?.[0]).toMatchObject({ amortization_months: null });
   });
 });

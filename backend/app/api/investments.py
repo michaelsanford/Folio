@@ -5,6 +5,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, sta
 from pydantic import BaseModel
 from sqlalchemy.orm import Session, joinedload
 
+from app.core import clock
 from app.core.database import get_db
 from app.core.money import from_cents, to_cents
 from app.core.visibility import is_restricted, unrestricted
@@ -32,6 +33,7 @@ from app.schemas.investment import (
     SymbolLookupResponse,
     SecurityResponse,
 )
+from app.services.fx import record_rate
 from app.services.investments.performance import (
     account_performance,
     holding_valuation,
@@ -178,7 +180,7 @@ def _record_price_with_holding(db: Session, security: Security, payload: Holding
     looked-up price keeps its source so a later refresh can update it, and
     never replaces a price typed by hand earlier today.
     """
-    today = date.today()
+    today = clock.today()
     quote = (
         db.query(PriceQuote)
         .filter(PriceQuote.security_id == security.id, PriceQuote.as_of_date == today)
@@ -510,7 +512,10 @@ def symbol_lookup(
 
 
 @router.get("/fx-rate", response_model=FxRateResponse)
-def get_boc_fx_rate(pair: str = "USDCAD"):
-    """Returns official Bank of Canada USD/CAD daily exchange rate."""
+def get_boc_fx_rate(pair: str = "USDCAD", db: Session = Depends(get_db)):
+    """Returns official Bank of Canada USD/CAD daily exchange rate (and keeps it for household totals)."""
     rate = fetch_boc_usdcad_rate()
-    return FxRateResponse(pair=pair, rate=rate, source="Bank of Canada", as_of_date=date.today().isoformat())
+    if rate:
+        record_rate(db, "USD", rate)
+        db.commit()
+    return FxRateResponse(pair=pair, rate=rate, source="Bank of Canada", as_of_date=clock.today().isoformat())

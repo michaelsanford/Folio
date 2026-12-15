@@ -2,6 +2,7 @@ import io
 import re
 from datetime import date, timedelta
 from sqlalchemy.orm import Session
+from app.core import clock
 from app.core.config import settings
 from app.models.account import Account, AccountType
 from app.schemas.ingestion import (
@@ -81,7 +82,7 @@ def _statement_reference_date(header_texts: list[str]) -> date:
     date). Dates far in the future are ignored as noise; with nothing usable,
     today is used, so a year-less row resolves to its nearest past occurrence.
     """
-    today = date.today()
+    today = clock.today()
     horizon = today + timedelta(days=62)
     candidates = [d for d in collect_full_dates(header_texts) if d <= horizon]
     return max(candidates) if candidates else today

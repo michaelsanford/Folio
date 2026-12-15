@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, s
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core import clock
 from app.api.accounts import default_owners
 from app.api.categories import seed_default_categories
 from app.api.rules import auto_learn_rules_bulk, seed_default_rules
@@ -219,7 +220,7 @@ def _holdings_preview(db: Session, account_id: str | None, text: str, filename: 
     holdings = HoldingsImportPreview(
         **comparison.model_dump(),
         account=detected,
-        as_of_date=parsed.as_of_date or datetime.now().date(),
+        as_of_date=parsed.as_of_date or clock.today(),
     )
     return IngestionPreviewResponse(
         kind="HOLDINGS",

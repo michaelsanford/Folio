@@ -26,7 +26,7 @@ import { InfoTip } from "../common/InfoTip";
 import { Money } from "../common/Money";
 import { Figures } from "../common/Figures";
 import { NumberField } from "../common/NumberField";
-import { formatMoney, getDateLocale } from "../../utils/format";
+import { formatMoney, getDateLocale, parseIsoDate } from "../../utils/format";
 import { useCanEdit } from "../../hooks/useSession";
 import { getSession } from "../../utils/session";
 import { useIsPhone } from "../../hooks/useMediaQuery";
@@ -694,7 +694,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                     {g.target_date && (
                       <div className="flex items-center gap-2">
                         <Calendar className="w-4 h-4 text-sub" strokeWidth={1.5} />
-                        <span>Target {new Date(g.target_date).toLocaleDateString(getDateLocale())}</span>
+                        <span>Target {parseIsoDate(g.target_date).toLocaleDateString(getDateLocale())}</span>
                       </div>
                     )}
 

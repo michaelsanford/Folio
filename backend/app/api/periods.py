@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from sqlalchemy import extract, func, select
 from sqlalchemy.orm import Session
 
+from app.core import clock
 from app.core.actor import Actor, attribution_labels, require_owner
 from app.core.database import get_db
 from app.core.period_lock import closed_through_year
@@ -83,7 +84,7 @@ def list_periods(db: Session = Depends(get_db)):
     rows = db.scalars(select(PeriodClosure).order_by(PeriodClosure.year.desc())).all()
     labels = attribution_labels(db, [r.closed_by for r in rows])
     through = closed_through_year(db)
-    current_year = date.today().year
+    current_year = clock.today().year
     closable = [
         y
         for y in _transaction_years(db)
@@ -106,7 +107,7 @@ def close_year(
     """Lock the year and archive it. Only a year that has ended can be closed."""
     # The archive is written outside the vault; never build it twice.
     request.state.no_replay = True
-    if year >= date.today().year:
+    if year >= clock.today().year:
         raise _error(status.HTTP_400_BAD_REQUEST, "year_not_over", f"{year} isn't over yet.")
     if year < 1900:
         raise _error(status.HTTP_400_BAD_REQUEST, "invalid_year", "That year can't be closed.")

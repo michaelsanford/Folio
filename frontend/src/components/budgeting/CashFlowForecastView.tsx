@@ -5,7 +5,7 @@ import { Money } from "../common/Money";
 import { Stat, Stats } from "../common/Stat";
 import { NumberField } from "../common/NumberField";
 import { useChartTheme } from "../../hooks/useChartTheme";
-import { formatMoney, formatMoneyCompact, escapeHtml } from "../../utils/format";
+import { formatMoney, formatMoneyCompact, escapeHtml, localIsoDate } from "../../utils/format";
 import type { CashFlowForecastResponse } from "../../types";
 import { api } from "../../services/api";
 import {
@@ -45,7 +45,7 @@ export const CashFlowForecastView: React.FC = () => {
     const day = d.getDay();
     const diff = (5 - day + 7) % 7 || 7;
     d.setDate(d.getDate() + diff);
-    return d.toISOString().split("T")[0];
+    return localIsoDate(d);
   });
 
   const [forecast, setForecast] = useState<CashFlowForecastResponse | null>(null);

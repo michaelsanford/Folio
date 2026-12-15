@@ -30,7 +30,7 @@ import { CategoryChip } from "../common/CategoryChip";
 import { MemberName } from "../common/MemberName";
 import { ListRow } from "../common/ListRow";
 import { ToggleChip } from "../common/FilterChips";
-import { formatMoney, formatNumber } from "../../utils/format";
+import { formatMoney, formatNumber, todayIsoDate } from "../../utils/format";
 import { setShownColumns, useShownColumns } from "../../utils/tableColumnsPref";
 import { useCanEdit, useSession } from "../../hooks/useSession";
 import { attributionLine, getSession, isClosedDate } from "../../utils/session";
@@ -242,7 +242,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
     assigned_member_id: string;
   }>({
     account_id: accounts[0]?.id || "",
-    transaction_date: new Date().toISOString().split("T")[0],
+    transaction_date: todayIsoDate(),
     raw_payee: "",
     normalized_payee: "",
     amount: null,
@@ -255,7 +255,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
     setEditingTxn(null);
     setTxnFormData({
       account_id: accounts[0]?.id || "",
-      transaction_date: new Date().toISOString().split("T")[0],
+      transaction_date: todayIsoDate(),
       raw_payee: "",
       normalized_payee: "",
       amount: null,
@@ -273,7 +273,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
       account_id: txn.account_id,
       transaction_date: txn.transaction_date
         ? txn.transaction_date.split("T")[0]
-        : new Date().toISOString().split("T")[0],
+        : todayIsoDate(),
       raw_payee: txn.raw_payee,
       normalized_payee: txn.normalized_payee || "",
       amount: txn.amount,
