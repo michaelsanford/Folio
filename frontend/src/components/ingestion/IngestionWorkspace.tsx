@@ -1,4 +1,4 @@
-import React, { useState, useRef, useMemo } from "react";
+import React, { useState, useRef, useMemo, useEffect, useId } from "react";
 import {
   UploadCloud,
   FileText,
@@ -14,14 +14,15 @@ import type {
   IngestionPreviewResponse,
   ParsedTransactionItem,
 } from "../../types";
-import { api } from "../../services/api";
+import { api, ApiError, errorMessage } from "../../services/api";
 import { Money } from "../common/Money";
 import { HoldingsImportReview } from "./HoldingsImportReview";
 import { Picker, type PickerOption } from "../common/Picker";
-import { formatMoney } from "../../utils/format";
+import { formatDate, formatMoney } from "../../utils/format";
 import {
   type AccountResolutionDraft,
   DestinationSelect,
+  DiscardPrompt,
   NewAccountFields,
 } from "./AccountDraftFields";
 import {
@@ -59,6 +60,26 @@ const formatMegabytes = (bytes: number) => {
 const fileTooLargeMessage = (fileName: string, maxUploadMb: number, size?: number) =>
   `${fileName}${size !== undefined ? ` is ${formatMegabytes(size)}, which` : ""} is over the ${maxUploadMb} MB upload limit. ` +
   "Export a shorter date range or split the statement into smaller files, then try again.";
+
+/** The lead sentence plus the reason, unless the API layer already showed it. */
+const failure = (lead: string, err: unknown) =>
+  err instanceof ApiError && err.reported ? lead : `${lead} ${errorMessage(err)}`.trim();
+
+/** A touch screen has no drag and drop to speak of: say "Choose". */
+const usePrimaryTouch = (): boolean => {
+  const query = "(pointer: coarse)";
+  const read = () => typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia(query).matches;
+  const [coarse, setCoarse] = useState(read);
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mql = window.matchMedia(query);
+    const onChange = () => setCoarse(mql.matches);
+    onChange();
+    mql.addEventListener?.("change", onChange);
+    return () => mql.removeEventListener?.("change", onChange);
+  }, []);
+  return coarse;
+};
 
 function makeRowKey(item: ParsedTransactionItem, idx: number): string {
   return `${item.import_hash}::${idx}`;
@@ -206,9 +227,33 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
   const [activeAccountFilter, setActiveAccountFilter] = useState<string>("ALL");
   const [autoDetectTransfers, setAutoDetectTransfers] = useState<boolean>(true);
   const [propagationNote, setPropagationNote] = useState<string | null>(null);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const inputId = useId();
+  const dropTitleId = useId();
+  const dropHelpId = useId();
+  const isTouch = usePrimaryTouch();
+  // Anything in the review changed by hand: ask before throwing it away.
+  const [isEdited, setIsEdited] = useState(false);
+  const [askDiscard, setAskDiscard] = useState(false);
+
+  useEffect(() => {
+    const previous = document.title;
+    document.title = "Import · Folio";
+    return () => {
+      document.title = previous;
+    };
+  }, []);
+
+  const closeReview = () => {
+    setPreview(null);
+    setError(null);
+    setPropagationNote(null);
+    setIsEdited(false);
+    setAskDiscard(false);
+  };
+  const requestCancel = () => (isEdited ? setAskDiscard(true) : closeReview());
 
   const activeAccount = accounts.find((a) => a.id === selectedAccountId);
   const detectedAccounts = preview?.detected_accounts ?? [];
@@ -243,12 +288,12 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
 
   const handleFileUpload = async (file: File) => {
     setSuccessMessage(null);
-    setErrorMessage(null);
+    setError(null);
     setPropagationNote(null);
     // Check the size before sending: an oversized body is rejected by the
     // gateway after the whole file has been uploaded.
     if (file.size > maxUploadMb * 1024 * 1024) {
-      setErrorMessage(fileTooLargeMessage(file.name, maxUploadMb, file.size));
+      setError(fileTooLargeMessage(file.name, maxUploadMb, file.size));
       if (fileInputRef.current) {
         fileInputRef.current.value = "";
       }
@@ -258,6 +303,8 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
     try {
       const resp = await api.uploadStatementPreview(selectedAccountId || null, file);
       setPreview(resp);
+      setIsEdited(false);
+      setAskDiscard(false);
       setActiveAccountFilter("ALL");
 
       const initialSelected = new Set<string>();
@@ -297,9 +344,9 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
       setAccountResolutions(initialResolutions);
     } catch (err: any) {
       if (err?.status === 413) {
-        setErrorMessage(fileTooLargeMessage(file.name, maxUploadMb));
+        setError(fileTooLargeMessage(file.name, maxUploadMb));
       } else {
-        setErrorMessage(`Ingestion failed: ${err.message}`);
+        setError(failure("Couldn't read the statement.", err));
       }
     } finally {
       setIsLoading(false);
@@ -328,6 +375,7 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
 
   const handleToggleSelectAll = () => {
     if (!preview || visibleItems.length === 0) return;
+    setIsEdited(true);
     const allVisibleSelected = visibleItems.every(({ rowKey }) =>
       selectedRowKeys.has(rowKey)
     );
@@ -341,6 +389,7 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
   };
 
   const handleToggleRowKey = (rowKey: string) => {
+    setIsEdited(true);
     const next = new Set(selectedRowKeys);
     if (next.has(rowKey)) {
       next.delete(rowKey);
@@ -355,6 +404,7 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
       ({ item }) => item.source_account_key === sourceKey
     );
     if (accountItems.length === 0) return;
+    setIsEdited(true);
 
     const anySelected = accountItems.some(({ rowKey }) =>
       selectedRowKeys.has(rowKey)
@@ -371,6 +421,7 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
   };
 
   const handleCategoryChange = (rowKey: string, categoryId: string) => {
+    setIsEdited(true);
     const targetEntry = indexedItems.find((entry) => entry.rowKey === rowKey);
 
     if (!categoryId || !targetEntry) {
@@ -429,6 +480,7 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
     sourceKey: string,
     patch: Partial<AccountResolutionDraft>
   ) => {
+    setIsEdited(true);
     setAccountResolutions((prev) => ({
       ...prev,
       [sourceKey]: {
@@ -439,8 +491,8 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
   };
 
   const handleCommit = async () => {
-    if (!preview || selectedRowKeys.size === 0) return;
-    setErrorMessage(null);
+    if (!preview || selectedRowKeys.size === 0 || isCommitting) return;
+    setError(null);
 
     const chosenEntries = indexedItems.filter(({ rowKey }) =>
       selectedRowKeys.has(rowKey)
@@ -471,7 +523,7 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
           });
         } else {
           if (!draft.name.trim()) {
-            setErrorMessage(
+            setError(
               `Please enter a name for "${det.suggested_name}" before importing.`
             );
             return;
@@ -558,6 +610,8 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
 
       setSuccessMessage(parts.join(" "));
       setPreview(null);
+      setIsEdited(false);
+      setAskDiscard(false);
       setSelectedRowKeys(new Set());
       setRowCategories({});
       setAccountResolutions({});
@@ -565,7 +619,7 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
       setPropagationNote(null);
       onCommitSuccess();
     } catch (err: any) {
-      setErrorMessage(`Commit error: ${err.message}`);
+      setError(failure("Couldn't import the transactions.", err));
     } finally {
       setIsCommitting(false);
     }
@@ -586,7 +640,7 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
       {/* Header & account selection */}
       <header className="flex flex-col sm:flex-row items-stretch sm:items-end justify-between gap-4">
         <div>
-          <h1 className="text-3xl md:text-4xl leading-tight font-semibold text-main">Import statements</h1>
+          <h1 className="text-3xl md:text-4xl leading-tight font-semibold text-main break-words">Import statements</h1>
           <p className="mt-1 text-sm text-sub">
             Upload CSV exports, PDF statements, OFX/QFX downloads, or a broker holdings export.
             Accounts are detected and created automatically when needed.
@@ -615,18 +669,18 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
       </header>
 
       {/* Error notification */}
-      {errorMessage && (
+      {error && (
         <div
           role="alert"
           className="px-4 py-3 rounded-lg bg-negative-subtle flex items-center justify-between gap-3 text-base md:text-sm animate-in fade-in"
         >
           <div className="flex items-center gap-2 text-main">
             <AlertCircle className="w-4 h-4 text-negative shrink-0" strokeWidth={1.5} />
-            <span>{errorMessage}</span>
+            <span>{error}</span>
           </div>
           <button
             type="button"
-            onClick={() => setErrorMessage(null)}
+            onClick={() => setError(null)}
             className="min-h-11 md:min-h-0 text-sub hover:text-main text-base md:text-sm transition-colors cursor-pointer"
           >
             Dismiss
@@ -653,20 +707,24 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
 
       {/* Upload dropzone */}
       {!preview && (
-        <div
+        <label
+          htmlFor={inputId}
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
-          onClick={() => fileInputRef.current?.click()}
-          className={`relative cursor-pointer border border-dashed rounded-xl p-6 sm:p-12 text-center transition-colors ${
+          className={`relative block cursor-pointer border border-dashed rounded-xl p-6 sm:p-12 text-center transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-[var(--accent-primary)] ${
             isDragging ? "border-accent-main bg-accent-subtle" : "border-default bg-surface-hover"
           }`}
         >
           <input
+            id={inputId}
             type="file"
             ref={fileInputRef}
-            className="hidden"
+            className="sr-only"
             accept=".csv,.pdf,.ofx,.qfx,.qbo,.txt"
+            disabled={isLoading}
+            aria-labelledby={dropTitleId}
+            aria-describedby={dropHelpId}
             onChange={(e) => {
               if (e.target.files && e.target.files[0]) {
                 handleFileUpload(e.target.files[0]);
@@ -682,10 +740,10 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
             )}
 
             <div className="space-y-1">
-              <p className="text-lg font-medium text-main">
-                {isLoading ? "Reading statement…" : "Drop a statement here, or browse"}
+              <p id={dropTitleId} className="text-lg font-medium text-main">
+                {isLoading ? "Reading statement…" : isTouch ? "Choose a statement" : "Drop a statement here, or browse"}
               </p>
-              <p className="text-base text-sub">
+              <p id={dropHelpId} className="text-base text-sub">
                 Single or multi-account CSV exports, PDF statements, and OFX, QFX or QBO files,
                 or a broker holdings export (CSV) to load an investment account
               </p>
@@ -696,7 +754,7 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
               Missing accounts are detected for review, duplicates are flagged, and transfers can be paired automatically
             </p>
           </div>
-        </div>
+        </label>
       )}
 
       {/* Holdings export: positions, cash and destination */}
@@ -706,13 +764,10 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
           filename={preview.filename}
           fileId={preview.file_id}
           accounts={accounts}
-          onCancel={() => {
-            setPreview(null);
-            setErrorMessage(null);
-          }}
-          onError={setErrorMessage}
+          onCancel={closeReview}
+          onError={setError}
           onCommitted={(message) => {
-            setErrorMessage(null);
+            setError(null);
             setSuccessMessage(message);
             setPreview(null);
             onCommitSuccess();
@@ -766,11 +821,7 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
             <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
               <button
                 type="button"
-                onClick={() => {
-                  setPreview(null);
-                  setErrorMessage(null);
-                  setPropagationNote(null);
-                }}
+                onClick={requestCancel}
                 className={`flex-1 sm:flex-none ${secondaryButton}`}
               >
                 Cancel
@@ -793,6 +844,8 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
               </button>
             </div>
           </div>
+
+          {askDiscard && <DiscardPrompt onDiscard={closeReview} onKeep={() => setAskDiscard(false)} />}
 
           {/* Rows the parser could not read: shown so nothing is skipped silently */}
           {(preview.row_errors?.length ?? 0) > 0 && (
@@ -837,7 +890,10 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
                   <input
                     type="checkbox"
                     checked={autoDetectTransfers}
-                    onChange={(e) => setAutoDetectTransfers(e.target.checked)}
+                    onChange={(e) => {
+                      setIsEdited(true);
+                      setAutoDetectTransfers(e.target.checked);
+                    }}
                     className={checkboxClass}
                   />
                   Auto-link offsetting transfers
@@ -969,7 +1025,7 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
                       type="checkbox"
                       checked={isChecked}
                       onChange={() => handleToggleRowKey(rowKey)}
-                      aria-label="Include transaction"
+                      aria-label={`Include ${item.normalized_payee} on ${formatDate(item.transaction_date)}`}
                       className={`mt-0.5 shrink-0 ${checkboxClass}`}
                     />
 
@@ -999,7 +1055,7 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
 
                       <div className="flex flex-wrap items-center gap-2 mt-2 text-sm">
                         <span className="text-sub tabular-nums">
-                          {item.transaction_date}
+                          {formatDate(item.transaction_date)}
                         </span>
                         {showAccountColumn && (
                           <>
@@ -1013,7 +1069,11 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
 
                         <Picker
                           variant="field"
-                          label="Category"
+                          label={
+                            <>
+                              Category<span className="sr-only"> for {item.normalized_payee} on {formatDate(item.transaction_date)}</span>
+                            </>
+                          }
                           value={assignedCat}
                           onChange={(v) => handleCategoryChange(rowKey, v)}
                           options={categoryOptions(assignedCat, item, categories)}
@@ -1087,13 +1147,13 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
                           type="checkbox"
                           checked={isChecked}
                           onChange={() => handleToggleRowKey(rowKey)}
-                          aria-label="Include transaction"
+                          aria-label={`Include ${item.normalized_payee} on ${formatDate(item.transaction_date)}`}
                           className={checkboxClass}
                         />
                       </div>
 
                       <div className="hidden lg:block w-[100px] shrink-0 tabular-nums text-sub pt-0.5">
-                        {item.transaction_date}
+                        {formatDate(item.transaction_date)}
                       </div>
 
                       {showAccountColumn && (
@@ -1107,7 +1167,7 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
                           {item.normalized_payee}
                         </div>
                         <div className="lg:hidden text-sm text-sub whitespace-normal break-words">
-                          <span className="tabular-nums">{item.transaction_date}</span>
+                          <span className="tabular-nums">{formatDate(item.transaction_date)}</span>
                           {showAccountColumn && <> · {accountLabel}</>}
                         </div>
                         {showDetailLine && (
@@ -1123,7 +1183,7 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
                       <div className="w-[132px] lg:w-[156px] shrink-0">
                         <Picker
                           variant="inline"
-                          ariaLabel={`Category for ${item.normalized_payee}`}
+                          ariaLabel={`Category for ${item.normalized_payee} on ${formatDate(item.transaction_date)}`}
                           value={assignedCat}
                           onChange={(v) => handleCategoryChange(rowKey, v)}
                           options={categoryOptions(assignedCat, item, categories)}
@@ -1153,7 +1213,7 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
                         )}
                       </div>
 
-                      <div className="w-[96px] shrink-0 text-right tabular-nums whitespace-nowrap pt-0.5">
+                      <div className="w-[96px] shrink-0 text-right tabular-nums pt-0.5">
                         <Money
                           value={item.amount}
                           signed

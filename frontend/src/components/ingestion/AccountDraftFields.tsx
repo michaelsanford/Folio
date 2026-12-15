@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import React, { useId, useMemo } from "react";
 import type { Account, AccountType } from "../../types";
 import {
   ACCOUNT_CATEGORY_LABELS,
@@ -6,7 +6,7 @@ import {
   type AccountCategoryGroup,
 } from "../../constants/canadianAccountTypes";
 
-import { compactSelectClass, labelText } from "../common/ui";
+import { compactSelectClass, labelText, primaryButton, secondaryButton } from "../common/ui";
 
 // Kept as exports for existing importers; 44px and 16px on phones (see ui.ts).
 export { compactSelectClass };
@@ -25,6 +25,24 @@ export interface AccountResolutionDraft {
   account_number_mask: string;
   currency: string;
 }
+
+/** Asks, inline, before an edited import review is thrown away. */
+export const DiscardPrompt: React.FC<{ onDiscard: () => void; onKeep: () => void }> = ({ onDiscard, onKeep }) => (
+  <div
+    role="alert"
+    className="px-4 py-3 rounded-lg bg-warning-subtle flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-base md:text-sm"
+  >
+    <span className="text-main">Discard your changes to this import?</span>
+    <div className="flex items-center gap-2 justify-end">
+      <button type="button" onClick={onKeep} className={`flex-1 sm:flex-none ${secondaryButton}`}>
+        Keep editing
+      </button>
+      <button type="button" onClick={onDiscard} className={`flex-1 sm:flex-none ${primaryButton}`}>
+        Discard
+      </button>
+    </div>
+  </div>
+);
 
 interface DestinationSelectProps {
   id: string;
@@ -92,11 +110,14 @@ export const NewAccountFields: React.FC<NewAccountFieldsProps> = ({ draft, label
     return groups;
   }, [allowedTypes]);
 
+  const ids = { name: useId(), type: useId(), institution: useId(), currency: useId() };
+
   return (
     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-4 gap-y-3 pl-0 sm:pl-6">
       <div>
-        <label className={`block ${labelText} mb-1`}>Name</label>
+        <label htmlFor={ids.name} className={`block ${labelText} mb-1`}>Name</label>
         <input
+          id={ids.name}
           type="text"
           value={draft.name}
           maxLength={100}
@@ -107,8 +128,9 @@ export const NewAccountFields: React.FC<NewAccountFieldsProps> = ({ draft, label
       </div>
 
       <div>
-        <label className={`block ${labelText} mb-1`}>Type</label>
+        <label htmlFor={ids.type} className={`block ${labelText} mb-1`}>Type</label>
         <select
+          id={ids.type}
           value={draft.type}
           aria-label={`Account type for ${label}`}
           onChange={(e) => onChange({ type: e.target.value as AccountType })}
@@ -127,8 +149,9 @@ export const NewAccountFields: React.FC<NewAccountFieldsProps> = ({ draft, label
       </div>
 
       <div>
-        <label className={`block ${labelText} mb-1`}>Institution</label>
+        <label htmlFor={ids.institution} className={`block ${labelText} mb-1`}>Institution</label>
         <input
+          id={ids.institution}
           type="text"
           value={draft.institution}
           maxLength={100}
@@ -140,8 +163,9 @@ export const NewAccountFields: React.FC<NewAccountFieldsProps> = ({ draft, label
       </div>
 
       <div>
-        <label className={`block ${labelText} mb-1`}>Currency</label>
+        <label htmlFor={ids.currency} className={`block ${labelText} mb-1`}>Currency</label>
         <input
+          id={ids.currency}
           type="text"
           value={draft.currency}
           maxLength={3}

@@ -1,11 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import React from "react";
+import { ApiError } from "../../services/api";
 import { IngestionWorkspace } from "./IngestionWorkspace";
 import { api } from "../../services/api";
 import type { Account, Category, IngestionPreviewResponse } from "../../types";
 
-vi.mock("../../services/api", () => ({
+vi.mock("../../services/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../services/api")>()),
   api: {
     uploadStatementPreview: vi.fn(),
     commitIngestionBatch: vi.fn(),
@@ -407,7 +409,7 @@ describe("IngestionWorkspace Auto-Account Creation", () => {
     ) as HTMLElement;
     const pickers = within(desktopReview).getAllByRole("button", { name: /^Category for / });
     expect(pickers).toHaveLength(5);
-    expect(pickers[0].getAttribute("aria-label")).toBe("Category for Local Bakery");
+    expect(pickers[0].getAttribute("aria-label")).toMatch(/^Category for Local Bakery on /);
     expect(pickers[0].textContent).toBe("Uncategorized");
 
     // Assign Restaurants to the first uncategorized LOCAL BAKERY row -> propagates to 2nd uncategorized row, leaves 3rd categorized row intact
@@ -494,7 +496,7 @@ describe("IngestionWorkspace Auto-Account Creation", () => {
     const desktopReview = container.querySelector(
       '[data-testid="ingestion-desktop-review"]'
     ) as HTMLElement;
-    const picker = within(desktopReview).getByRole("button", { name: "Category for Metro" });
+    const picker = within(desktopReview).getByRole("button", { name: /^Category for Metro on / });
     expect(picker.textContent).toBe("Groceries");
 
     fireEvent.click(screen.getByRole("button", { name: /Import 1/i }));
@@ -587,5 +589,96 @@ describe("IngestionWorkspace unreadable rows", () => {
       expect(screen.getByText(/1 row skipped because it couldn't be read/)).toBeDefined();
     });
     expect(screen.getByText("Date could not be read")).toBeDefined();
+  });
+});
+
+describe("IngestionWorkspace import flow", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const csv = () => new File(["x"], "rbc_multi.csv", { type: "text/csv" });
+  const renderIt = () =>
+    render(<IngestionWorkspace accounts={[]} categories={mockCategories} onCommitSuccess={vi.fn()} />);
+  const upload = async () => {
+    vi.mocked(api.uploadStatementPreview).mockResolvedValue(mockMultiAccountPreview);
+    fireEvent.change(screen.getByLabelText(/Drop a statement here/), { target: { files: [csv()] } });
+    await screen.findByText("rbc_multi.csv");
+  };
+
+  it("has a heading, sets the page title and restores it", () => {
+    document.title = "Before";
+    const { unmount } = renderIt();
+    expect(screen.getByRole("heading", { level: 1 })).toBeDefined();
+    expect(document.title).toBe("Import · Folio");
+    unmount();
+    expect(document.title).toBe("Before");
+  });
+
+  it("offers a labelled file input that starts the upload", async () => {
+    renderIt();
+    const input = screen.getByLabelText(/Drop a statement here/) as HTMLInputElement;
+    expect(input.type).toBe("file");
+    expect(input.className).toContain("sr-only");
+    await upload();
+    expect(api.uploadStatementPreview).toHaveBeenCalledTimes(1);
+  });
+
+  it("says Choose a statement on a touch screen", () => {
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn((query: string) => ({
+        matches: query.includes("pointer: coarse"),
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }))
+    );
+    renderIt();
+    expect(screen.getByLabelText("Choose a statement")).toBeDefined();
+    expect(screen.queryByText(/Drop a statement here/)).toBeNull();
+  });
+
+  it("shows a plain alert when the upload fails", async () => {
+    vi.mocked(api.uploadStatementPreview).mockRejectedValue(new ApiError("That file isn't a statement.", 400));
+    renderIt();
+    fireEvent.change(screen.getByLabelText(/Drop a statement here/), { target: { files: [csv()] } });
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Couldn't read the statement. That file isn't a statement.");
+    expect(alert.textContent).not.toMatch(/Ingestion failed/);
+  });
+
+  it("cancels an untouched review without asking", async () => {
+    renderIt();
+    await upload();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByText("Discard your changes to this import?")).toBeNull();
+    expect(screen.queryByText("rbc_multi.csv")).toBeNull();
+  });
+
+  it("asks before discarding an edited review", async () => {
+    renderIt();
+    await upload();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Include all transactions" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByText("Discard your changes to this import?")).toBeDefined();
+
+    fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+    expect(screen.queryByText("Discard your changes to this import?")).toBeNull();
+    expect(screen.getByText("rbc_multi.csv")).toBeDefined();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    expect(screen.queryByText("rbc_multi.csv")).toBeNull();
+  });
+
+  it("disables the import button while importing", async () => {
+    vi.mocked(api.commitIngestionBatch).mockReturnValue(new Promise(() => {}));
+    renderIt();
+    await upload();
+    fireEvent.click(screen.getByRole("button", { name: /^Import \d/ }));
+    const busy = await screen.findByRole("button", { name: /Importing…/ });
+    expect((busy as HTMLButtonElement).disabled).toBe(true);
   });
 });
