@@ -5,7 +5,8 @@ import { IngestionWorkspace } from "./IngestionWorkspace";
 import { api } from "../../services/api";
 import type { Account, IngestionPreviewResponse } from "../../types";
 
-vi.mock("../../services/api", () => ({
+vi.mock("../../services/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../services/api")>()),
   api: {
     uploadStatementPreview: vi.fn(),
     commitIngestionBatch: vi.fn(),
@@ -158,5 +159,25 @@ describe("Holdings export import", () => {
     const values = Array.from(type.options).map((o) => o.value);
     expect(values).toContain("TFSA");
     expect(values).not.toContain("CHECKING");
+  });
+});
+
+describe("Holdings review cancel", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("cancels untouched straight away and asks once something is ticked", async () => {
+    const { container } = render(
+      <IngestionWorkspace accounts={[tfsa]} categories={[]} onCommitSuccess={vi.fn()} />
+    );
+    await uploadHoldings(container);
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Remove ABC" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByText("Discard your changes to this import?")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+    expect(screen.getByText("Positions")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    expect(screen.queryByText("Positions")).toBeNull();
   });
 });

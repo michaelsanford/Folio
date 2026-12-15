@@ -9,11 +9,11 @@ import type {
   HoldingsPositionPreview,
   IngestionAccountResolution,
 } from "../../types";
-import { api } from "../../services/api";
-import { formatMoney, formatNumber } from "../../utils/format";
+import { api, errorMessage } from "../../services/api";
+import { formatDate, formatMoney, formatNumber } from "../../utils/format";
 import { Money } from "../common/Money";
 import { isInvestmentAccount } from "../../constants/canadianAccountTypes";
-import { type AccountResolutionDraft, DestinationSelect, NewAccountFields } from "./AccountDraftFields";
+import { type AccountResolutionDraft, DestinationSelect, DiscardPrompt, NewAccountFields } from "./AccountDraftFields";
 import {
   checkboxClass,
   pageStack,
@@ -42,12 +42,7 @@ const quantityText = (q: string | number) => {
   return Number.isFinite(n) ? formatNumber(n, 8) : String(q);
 };
 
-const formatAsOf = (iso: string) => {
-  const d = new Date(`${iso}T12:00:00`);
-  return Number.isNaN(d.getTime())
-    ? iso
-    : d.toLocaleDateString("en-CA", { year: "numeric", month: "short", day: "numeric" });
-};
+const formatAsOf = (iso: string) => formatDate(iso) || iso;
 
 function toCommitPositions(positions: HoldingsPositionPreview[]): HoldingsCommitPosition[] {
   return positions.map((p) => ({
@@ -103,6 +98,9 @@ export const HoldingsImportReview: React.FC<HoldingsImportReviewProps> = ({
   const [isComparing, setIsComparing] = useState(false);
   const [removeIds, setRemoveIds] = useState<Set<string>>(new Set());
   const [isCommitting, setIsCommitting] = useState(false);
+  const [askDiscard, setAskDiscard] = useState(false);
+  const initialDraft = useRef(JSON.stringify(draft));
+  const isEdited = removeIds.size > 0 || JSON.stringify(draft) !== initialDraft.current;
 
   const commitPositions = useMemo(() => toCommitPositions(holdings.positions), [holdings.positions]);
 
@@ -131,7 +129,7 @@ export const HoldingsImportReview: React.FC<HoldingsImportReviewProps> = ({
         setComparison(res);
         setRemoveIds(new Set());
       })
-      .catch((err: any) => !cancelled && onError(`Could not compare with that account: ${err.message}`))
+      .catch((err: any) => !cancelled && onError(`Couldn't compare the file with that account. ${errorMessage(err)}`))
       .finally(() => !cancelled && setIsComparing(false));
     return () => {
       cancelled = true;
@@ -201,7 +199,7 @@ export const HoldingsImportReview: React.FC<HoldingsImportReviewProps> = ({
           `Balance ${money(res.new_account_balance)}`
       );
     } catch (err: any) {
-      onError(`Import error: ${err.message}`);
+      onError(`Couldn't import the holdings. ${errorMessage(err)}`);
     } finally {
       setIsCommitting(false);
     }
@@ -228,7 +226,7 @@ export const HoldingsImportReview: React.FC<HoldingsImportReviewProps> = ({
         <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
           <button
             type="button"
-            onClick={onCancel}
+            onClick={() => (isEdited ? setAskDiscard(true) : onCancel())}
             className={`flex-1 sm:flex-none ${secondaryButton}`}
           >
             Cancel
@@ -251,6 +249,8 @@ export const HoldingsImportReview: React.FC<HoldingsImportReviewProps> = ({
           </button>
         </div>
       </div>
+
+      {askDiscard && <DiscardPrompt onDiscard={onCancel} onKeep={() => setAskDiscard(false)} />}
 
       {/* Destination */}
       <section className={`${section} space-y-4`}>
