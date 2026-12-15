@@ -1,3 +1,5 @@
+from bisect import bisect_left, bisect_right
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any
 from sqlalchemy import and_, func
@@ -46,6 +48,9 @@ def find_potential_transfers(
             Transaction.transfer_transaction_id.is_(None),  # Not already paired
             *_open_dates(db, Transaction),
         )
+        # Deterministic: the earliest candidate (then lowest id) wins, which is
+        # also what ``find_potential_transfers_bulk`` picks.
+        .order_by(Transaction.transaction_date.asc(), Transaction.id.asc())
         .first()
     )
 
@@ -62,6 +67,91 @@ def find_potential_transfers(
 
 
 _ID_CHUNK = 500
+
+
+def find_potential_transfers_bulk(
+    db: Session,
+    rows: Sequence[tuple[str, datetime, float]],
+    window_days: int = 3,
+) -> list[TransferMatch | None]:
+    """``find_potential_transfers`` for a whole statement in one query.
+
+    ``rows`` are ``(current_account_id, transaction_date, amount)``; the result
+    has one entry per row, identical to calling the per-row function for each.
+    The per-row version ran a query per statement line (1,000+ round trips for
+    a large file). Here one query (per 500 distinct amounts) fetches every
+    unpaired transaction with an opposing amount inside the batch's overall
+    date range, and each row is matched in Python against a per-amount bucket
+    sorted the same way the per-row query orders its candidates.
+    """
+    if not rows:
+        return []
+
+    window = timedelta(days=window_days)
+    wanted = sorted({-to_cents(amount) for _, _, amount in rows})
+    start = min(dt for _, dt, _ in rows) - window
+    end = max(dt for _, dt, _ in rows) + window
+
+    buckets: dict[int, list[tuple[datetime, str, str, str]]] = {}
+    open_dates = _open_dates(db, Transaction)
+    for i in range(0, len(wanted), _ID_CHUNK):
+        found = (
+            db.query(
+                Transaction.transaction_date,
+                Transaction.id,
+                Transaction.account_id,
+                Transaction.amount_cents,
+                Account.name,
+            )
+            .join(Account, Transaction.account_id == Account.id)
+            .filter(
+                Transaction.transaction_date >= start,
+                Transaction.transaction_date <= end,
+                Transaction.amount_cents.in_(wanted[i : i + _ID_CHUNK]),
+                Transaction.transfer_transaction_id.is_(None),
+                *open_dates,
+            )
+            .all()
+        )
+        for txn_date, txn_id, account_id, cents, account_name in found:
+            buckets.setdefault(cents, []).append((txn_date, txn_id, account_id, account_name))
+
+    dates_by_cents: dict[int, list[datetime]] = {}
+    for cents, bucket in buckets.items():
+        bucket.sort(key=lambda c: (c[0], c[1]))
+        dates_by_cents[cents] = [c[0] for c in bucket]
+
+    results: list[TransferMatch | None] = []
+    for current_account_id, dt, amount in rows:
+        cents = -to_cents(amount)
+        bucket = buckets.get(cents)
+        match: TransferMatch | None = None
+        if bucket:
+            dates = dates_by_cents[cents]
+            lo = bisect_left(dates, dt - window)
+            hi = bisect_right(dates, dt + window)
+            for _, txn_id, account_id, account_name in bucket[lo:hi]:
+                if account_id != current_account_id:
+                    match = TransferMatch(
+                        account_id=account_id,
+                        account_name=account_name,
+                        transaction_id=txn_id,
+                    )
+                    break
+        results.append(match)
+    return results
+
+
+def apply_potential_transfers(
+    db: Session,
+    items: Sequence[Any],
+    rows: Sequence[tuple[str, datetime, float]],
+    window_days: int = 3,
+) -> None:
+    """Fill each preview item's potential transfer from the matching ``rows`` entry."""
+    for item, match in zip(items, find_potential_transfers_bulk(db, rows, window_days), strict=True):
+        item.potential_transfer_account_id = match.account_id if match else None
+        item.potential_transfer_account_name = match.account_name if match else None
 
 
 def _open_dates(db: Session, *tables) -> list:
@@ -203,14 +293,26 @@ def annotate_in_batch_transfers(
             continue
         parsed_meta.append((idx, key, dt, cents))
 
+    # Inflow positions bucketed by cents: each outflow scans only the later
+    # rows with the exact opposing amount, in the same order the former nested
+    # loop over every row visited them.
+    inflows_by_cents: dict[int, list[int]] = {}
+    for pos, (_, _, _, cents) in enumerate(parsed_meta):
+        if cents > 0:
+            inflows_by_cents.setdefault(cents, []).append(pos)
+
     paired_indices: set[int] = set()
     for pos, (idx_a, key_a, dt_a, cents_a) in enumerate(parsed_meta):
         if idx_a in paired_indices or cents_a >= 0:
             continue
-        for idx_b, key_b, dt_b, cents_b in parsed_meta[pos + 1 :]:
+        positions = inflows_by_cents.get(-cents_a)
+        if not positions:
+            continue
+        for pos_b in positions[bisect_right(positions, pos) :]:
+            idx_b, key_b, dt_b, _ = parsed_meta[pos_b]
             if idx_b in paired_indices or key_a == key_b:
                 continue
-            if cents_a == -cents_b and abs((dt_a - dt_b).days) <= window_days:
+            if abs((dt_a - dt_b).days) <= window_days:
                 item_a = items[idx_a]
                 item_b = items[idx_b]
                 if not item_a.potential_transfer_account_name:

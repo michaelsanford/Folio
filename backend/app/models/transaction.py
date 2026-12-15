@@ -24,7 +24,9 @@ class Transaction(AttributedMixin, Base):
     account_id = Column(String(36), ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False)
     transfer_transaction_id = Column(String(36), ForeignKey("transactions.id", ondelete="SET NULL"), nullable=True, index=True)
     statement_file_id = Column(String(36), ForeignKey("statement_files.id", ondelete="SET NULL"), nullable=True, index=True)
-    assigned_member_id = Column(String(36), ForeignKey("household_members.id", ondelete="SET NULL"), nullable=True)
+    assigned_member_id = Column(
+        String(36), ForeignKey("household_members.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     
     transaction_date = Column(DateTime, nullable=False, index=True)
     posted_date = Column(DateTime, nullable=True)
@@ -54,10 +56,9 @@ class Transaction(AttributedMixin, Base):
 
     __table_args__ = (
         Index("ix_transactions_account_date", "account_id", "transaction_date"),
-        # Deduplication looks up (account, hash) on every imported row.
-        Index("ix_transactions_account_import_hash", "account_id", "import_hash"),
-        # The database refuses a second copy of an imported row. NULLs are
-        # distinct in a unique index, so manual rows (no hash) never collide.
+        # Deduplication looks up (account, hash) on every imported row, and the
+        # database refuses a second copy of it. NULLs are distinct in a unique
+        # index, so manual rows (no hash) never collide.
         Index(
             "uq_transactions_account_import_hash",
             "account_id",

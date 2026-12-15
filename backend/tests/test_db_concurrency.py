@@ -35,7 +35,7 @@ def _app(fail_times: int, *, no_replay: bool = False):
         request.state.db_conflict = True
         return write_conflict_response()
 
-    @app.post("/save")
+    @app.post("/api/save")
     async def save(request: Request):
         calls["n"] += 1
         calls["bodies"].append(await request.body())
@@ -51,7 +51,7 @@ def _app(fail_times: int, *, no_replay: bool = False):
 
 def test_a_conflict_is_replayed_with_the_same_body():
     app, calls = _app(fail_times=2)
-    resp = TestClient(app).post("/save", content=b'{"amount": 12}', headers={"content-type": "application/json"})
+    resp = TestClient(app).post("/api/save", content=b'{"amount": 12}', headers={"content-type": "application/json"})
     assert resp.status_code == 200
     assert resp.json() == {"ok": True, "attempt": 3}
     assert calls["bodies"] == [b'{"amount": 12}'] * 3
@@ -59,7 +59,7 @@ def test_a_conflict_is_replayed_with_the_same_body():
 
 def test_every_attempt_losing_answers_write_conflict():
     app, calls = _app(fail_times=10)
-    resp = TestClient(app).post("/save", json={})
+    resp = TestClient(app).post("/api/save", json={})
     assert resp.status_code == 409
     assert resp.json()["detail"]["code"] == "write_conflict"
     assert calls["n"] == 3
@@ -67,7 +67,7 @@ def test_every_attempt_losing_answers_write_conflict():
 
 def test_no_replay_routes_are_not_repeated():
     app, calls = _app(fail_times=1, no_replay=True)
-    resp = TestClient(app).post("/save", json={})
+    resp = TestClient(app).post("/api/save", json={})
     assert resp.status_code == 409
     assert calls["n"] == 1
 

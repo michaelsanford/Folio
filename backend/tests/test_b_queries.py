@@ -187,7 +187,8 @@ def test_net_worth_series_is_one_query_per_call(db_session):
     with count_queries(db_session) as statements:
         points = net_worth_series(db_session, ASSET_TYPES, LIABILITY_TYPES, months=12)
     assert len(points) == 12
-    assert len(statements) <= 2, statements  # accounts + one grouped snapshot query
+    # accounts + in-window grouped snapshots + the balance carried in from before the window
+    assert len(statements) <= 3, statements
     # Latest point carries the most recent snapshot of every account.
     assert points[-1][1] == 6 * 10.0
 

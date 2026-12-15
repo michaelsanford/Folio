@@ -510,6 +510,7 @@ def update_quotes_for_securities(
     by_id = {s.id: s for s in securities}
     updated: list[dict] = []
     failures: list[dict] = []
+    answered: list[tuple[Security, object, object, date]] = []
     for sec_id in to_fetch:
         sec = by_id[sec_id]
         result = results.get(sec_id)
@@ -529,11 +530,23 @@ def update_quotes_for_securities(
             sec.name = quote.name
 
         quote_date = as_of or trading_date(quote.quoted_at, sec.exchange_timezone, now.date())
-        row = (
+        answered.append((sec, result, quote, quote_date))
+
+    # The rows already stored for those (security, date) pairs, in one query.
+    stored: dict[tuple[str, date], PriceQuote] = {}
+    if answered:
+        for q in (
             db.query(PriceQuote)
-            .filter(PriceQuote.security_id == sec.id, PriceQuote.as_of_date == quote_date)
-            .first()
-        )
+            .filter(
+                PriceQuote.security_id.in_({a[0].id for a in answered}),
+                PriceQuote.as_of_date.in_({a[3] for a in answered}),
+            )
+            .all()
+        ):
+            stored[(q.security_id, q.as_of_date)] = q
+
+    for sec, result, quote, quote_date in answered:
+        row = stored.get((sec.id, quote_date))
         if row is not None and row.source == QuoteSource.MANUAL.value:
             skipped_manual.append(sec.symbol)
             continue

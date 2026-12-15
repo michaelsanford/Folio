@@ -18,10 +18,24 @@ from app.services.goals.cra_rules import calculate_emergency_fund, get_cra_contr
 router = APIRouter(prefix="/goals", tags=["Goals"])
 
 
-def _to_goal_response(goal: Goal, db: Session) -> GoalResponse:
+def _goal_context(goals: list[Goal], db: Session) -> tuple[dict[str, Account], set[str]]:
+    """Linked accounts (one IN lookup) and the visible account ids (one query) for ``goals``."""
+    linked_ids = {g.linked_account_id for g in goals if g.linked_account_id}
+    if not linked_ids:
+        return {}, set()
+    accounts = {a.id: a for a in db.query(Account).filter(Account.id.in_(linked_ids)).all()}
+    return accounts, visible_account_ids(db)
+
+
+def _to_goal_response(
+    goal: Goal,
+    db: Session,
+    context: tuple[dict[str, Account], set[str]] | None = None,
+) -> GoalResponse:
+    accounts, visible = context if context is not None else _goal_context([goal], db)
     # If linked to an account, current balance is drawn from the account
     if goal.linked_account_id:
-        acc = db.query(Account).filter(Account.id == goal.linked_account_id).first()
+        acc = accounts.get(goal.linked_account_id)
         effective_current = float(acc.current_balance) if acc else 0.0
     else:
         effective_current = float(from_cents(goal.current_amount_cents)) if goal.current_amount_cents is not None else 0.0
@@ -41,7 +55,7 @@ def _to_goal_response(goal: Goal, db: Session) -> GoalResponse:
         emergency_fund_months=goal.emergency_fund_months,
         excluded_category_ids=goal.excluded_category_ids,
         linked_account_id=goal.linked_account_id
-        if goal.linked_account_id and goal.linked_account_id in visible_account_ids(db)
+        if goal.linked_account_id and goal.linked_account_id in visible
         else None,
         owner_member_id=goal.owner_member_id,
         notes=goal.notes,
@@ -60,7 +74,8 @@ def list_goals(
     if owner_member_id:
         query = query.filter(Goal.owner_member_id == owner_member_id)
     goals = query.order_by(Goal.created_at.asc()).all()
-    return [_to_goal_response(g, db) for g in goals]
+    context = _goal_context(goals, db)
+    return [_to_goal_response(g, db, context) for g in goals]
 
 
 @router.post("", response_model=GoalResponse, status_code=status.HTTP_201_CREATED)

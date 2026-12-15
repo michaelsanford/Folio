@@ -5,7 +5,6 @@ import logging
 import urllib.parse
 from typing import Any
 
-import boto3
 import segno
 from botocore import UNSIGNED
 from botocore.config import Config
@@ -28,6 +27,8 @@ class CognitoAuthError(Exception):
 
 def get_cognito_client():
     """Create an unsigned boto3 Cognito IDP client for public App Client flows."""
+    import boto3  # lazy: keeps cold start fast
+
     return boto3.client(
         "cognito-idp",
         region_name=settings.COGNITO_REGION,
@@ -549,6 +550,8 @@ def get_cognito_admin_client():
     """Signed Cognito IDP client for the Admin* APIs (cached per process)."""
     global _admin_client
     if _admin_client is None:
+        import boto3  # lazy: keeps cold start fast
+
         _admin_client = boto3.client(
             "cognito-idp",
             region_name=settings.COGNITO_REGION,

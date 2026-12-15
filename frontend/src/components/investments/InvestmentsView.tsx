@@ -181,8 +181,26 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
     }
   }, [investmentAccounts, accountId]);
 
+  // The account to (re)load after an asynchronous refresh, which may finish
+  // after the selection changed or before the first selection rendered.
+  const accountIdRef = useRef(accountId);
+  accountIdRef.current = accountId || investmentAccounts[0]?.id || "";
+
+  // Once per browser session the page refreshes quotes as it opens, and that
+  // refresh reloads the report when it ends. Until then the page skips its own
+  // load, so opening it fetches the report once, with the fresh prices.
+  // Refreshing stores prices, which a view-only person may not do.
+  // A ref as well as the session flag: storage may be blocked.
+  const autoRefreshStartedRef = useRef(false);
+  const autoRefreshPendingRef = useRef(false);
+  const autoRefreshDue = () =>
+    !autoRefreshStartedRef.current && canEdit && investmentAccounts.length > 0 && !sessionGet(AUTO_REFRESH_KEY);
+
   const load = async (id = accountId) => {
-    if (!id) return;
+    if (!id) {
+      setIsLoading(false);
+      return;
+    }
     setIsLoading(true);
     try {
       setPerformance(await api.getPerformance(id));
@@ -210,7 +228,9 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
   }, []);
 
   useEffect(() => {
-    if (accountId) load(accountId);
+    if (!accountId || autoRefreshPendingRef.current || autoRefreshDue()) return;
+    load(accountId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accountId]);
 
   // Largest positions first; weights are shares of total market value.
@@ -245,10 +265,17 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
       sessionSet(REFRESHED_AT_KEY, at);
       if (!automatic || res.failed_count > 0) setNotice(summarizeRefresh(res));
 
-      await load();
+      if (automatic) autoRefreshPendingRef.current = false;
+      await load(accountIdRef.current);
       onDataModified();
     } catch (err: any) {
-      if (!automatic) setError(err?.message || "Could not refresh quotes.");
+      if (!automatic) {
+        setError(err?.message || "Could not refresh quotes.");
+      } else {
+        // The page skipped its first load for this refresh, so load it now.
+        autoRefreshPendingRef.current = false;
+        await load(accountIdRef.current);
+      }
     } finally {
       setIsFetchingQuotes(false);
     }
@@ -256,8 +283,10 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
 
   // Once per browser session, refresh quotes when the page first opens.
   useEffect(() => {
-    // Refreshing stores prices, which a view-only person may not do.
-    if (!canEdit || investmentAccounts.length === 0 || sessionGet(AUTO_REFRESH_KEY)) return;
+    if (!autoRefreshDue()) return;
+    autoRefreshStartedRef.current = true;
+    autoRefreshPendingRef.current = true;
+    setIsLoading(true); // the refresh's reload ends it
     sessionSet(AUTO_REFRESH_KEY, "1");
     void refreshQuotes({ automatic: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps

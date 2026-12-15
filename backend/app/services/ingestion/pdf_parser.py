@@ -1,6 +1,6 @@
 import io
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from sqlalchemy.orm import Session
 from app.core import clock
 from app.core.config import settings
@@ -29,7 +29,7 @@ from app.services.ingestion.preview_common import (
     row_error,
 )
 from app.services.categorization.normalizer import normalize_payee
-from app.services.categorization.transfer_matcher import find_potential_transfers
+from app.services.categorization.transfer_matcher import apply_potential_transfers
 
 # Pages read from one statement; a longer file is read up to here and flagged.
 MAX_PDF_PAGES = 200
@@ -263,6 +263,7 @@ def parse_pdf_content(
     hashes: list[str] = []
     row_errors: list[ParsedRowError] = [page_limit_error] if page_limit_error else []
     sequencer = HashSequencer()
+    transfer_rows: list[tuple[str, datetime, float]] = []
     # Statement lines usually omit the year ("08/15"): infer it from the
     # statement's own dates rather than assuming the current year.
     reference_date = _statement_reference_date(page_texts[:1])
@@ -278,7 +279,7 @@ def parse_pdf_content(
         item_hash = sequencer.next_hash(hash_scope, iso_date, amount, desc_raw)
         hashes.append(item_hash)
 
-        transfer_match = find_potential_transfers(db, effective_account_id or "__new__", dt, amount)
+        transfer_rows.append((effective_account_id or "__new__", dt, amount))
         parsed_items.append(
             ParsedTransactionItem(
                 transaction_date=iso_date,
@@ -291,11 +292,10 @@ def parse_pdf_content(
                 source_account_key=source_key,
                 account_id=effective_account_id,
                 account_label=account_label,
-                potential_transfer_account_id=transfer_match.account_id if transfer_match else None,
-                potential_transfer_account_name=transfer_match.account_name if transfer_match else None,
             )
         )
 
+    apply_potential_transfers(db, parsed_items, transfer_rows)
     classify_preview_items(db, parsed_items, [effective_account_type] * len(parsed_items))
 
     duplicates_count = 0

@@ -3,7 +3,7 @@ from contextlib import contextmanager
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import asc, desc, or_, select
+from sqlalchemy import asc, desc, func, or_, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.core.database import get_db
@@ -83,6 +83,7 @@ def list_transactions(
     if end_date:
         query = query.filter(Transaction.transaction_date <= end_date)
 
+    category_join = bool(category_id)
     if category_id:
         query = query.join(Transaction.splits).filter(TransactionSplit.category_id == category_id)
 
@@ -113,7 +114,12 @@ def list_transactions(
         )
         query = query.filter(search_filter)
 
-    total_count = query.distinct().count()
+    # Only the category filter joins splits (several rows per transaction), so
+    # only then do ids need de-duplicating; otherwise a plain count suffices.
+    count_expr = func.count(func.distinct(Transaction.id)) if category_join else func.count(Transaction.id)
+    total_count = (
+        query.enable_eagerloads(False).with_entities(count_expr).order_by(None).scalar() or 0
+    )
 
     # Dynamic sorting
     order_col = _SORT_COLUMNS[sort_by]

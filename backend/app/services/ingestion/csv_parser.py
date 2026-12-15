@@ -31,7 +31,7 @@ from app.services.ingestion.preview_common import (
 from app.services.categorization.normalizer import normalize_payee
 from app.services.categorization.transfer_matcher import (
     annotate_in_batch_transfers,
-    find_potential_transfers,
+    apply_potential_transfers,
 )
 
 
@@ -398,11 +398,12 @@ def _build_single_account_csv_preview(
     hashes: list[str] = []
     sequencer = HashSequencer()
 
+    transfer_rows: list[tuple[str, datetime, float]] = []
+
     for _, _, iso_date, dt, raw_payee, row_notes, amount, row_currency in extracted_rows:
         item_hash = sequencer.next_hash(account_id, iso_date, amount, raw_payee)
         hashes.append(item_hash)
-
-        transfer_match = find_potential_transfers(db, account_id, dt, amount)
+        transfer_rows.append((account_id, dt, amount))
 
         parsed_items.append(
             ParsedTransactionItem(
@@ -416,11 +417,10 @@ def _build_single_account_csv_preview(
                 notes=row_notes,
                 account_id=account_id,
                 account_label=account_label,
-                potential_transfer_account_id=transfer_match.account_id if transfer_match else None,
-                potential_transfer_account_name=transfer_match.account_name if transfer_match else None,
             )
         )
 
+    apply_potential_transfers(db, parsed_items, transfer_rows)
     classify_preview_items(db, parsed_items, [account_type_str] * len(parsed_items))
 
     existing_hashes = check_existing_duplicates(db, account_id, hashes)
@@ -532,6 +532,7 @@ def _build_auto_detected_csv_preview(
 
     parsed_items: list[ParsedTransactionItem] = []
     account_types: list[str | None] = []
+    transfer_rows: list[tuple[str, datetime, float]] = []
     sequencer = HashSequencer()
     for (_, _, iso_date, dt, raw_payee, row_notes, amount, row_currency), key in zip(
         extracted_rows, row_group_keys
@@ -544,7 +545,7 @@ def _build_auto_detected_csv_preview(
         if matched_id:
             hashes_by_matched_account.setdefault(matched_id, []).append(item_hash)
 
-        transfer_match = find_potential_transfers(db, matched_id or "__new__", dt, amount)
+        transfer_rows.append((matched_id or "__new__", dt, amount))
 
         parsed_items.append(
             ParsedTransactionItem(
@@ -559,12 +560,11 @@ def _build_auto_detected_csv_preview(
                 source_account_key=key,
                 account_id=matched_id,
                 account_label=account_labels[key],
-                potential_transfer_account_id=transfer_match.account_id if transfer_match else None,
-                potential_transfer_account_name=transfer_match.account_name if transfer_match else None,
             )
         )
         account_types.append(acc_preview.suggested_type.value)
 
+    apply_potential_transfers(db, parsed_items, transfer_rows)
     classify_preview_items(db, parsed_items, account_types)
 
     # Batch duplicate lookup per matched existing account

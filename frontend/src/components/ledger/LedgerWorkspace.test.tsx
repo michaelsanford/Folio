@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { cleanup, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import React from "react";
-import { LedgerWorkspace } from "./LedgerWorkspace";
+import { LedgerWorkspace, editStaysInPlace } from "./LedgerWorkspace";
 import { api } from "../../services/api";
 import type { Account, Category, HouseholdMember, Transaction } from "../../types";
 import { mockViewport } from "../../test/viewport";
@@ -504,5 +504,75 @@ describe("LedgerWorkspace saving splits", () => {
     fireEvent.submit(form);
     await waitFor(() => expect(update).toHaveBeenCalled());
     expect(update.mock.calls[0][1]).toMatchObject({ splits: [{ category_id: null, amount: -85.5 }] });
+  });
+});
+
+describe("LedgerWorkspace edits in place", () => {
+  const filters = { categoryId: "", memberId: "", search: "" };
+  const hydro = mockTransactions[1];
+
+  beforeEach(() => {
+    mockViewport("desktop");
+  });
+
+  it("patches the edited row from the response instead of reloading the list", async () => {
+    const list = mockList();
+    const onDataModified = vi.fn();
+    const updated: Transaction = {
+      ...hydro,
+      splits: [{ category_id: "cat-1", amount: -120 }],
+      updated_at: "2026-10-26T09:00:00Z",
+    };
+    vi.spyOn(api, "updateTransaction").mockResolvedValue(updated);
+    renderLedger({ onDataModified });
+    await screen.findByText("Hydro One");
+    expect(list).toHaveBeenCalledTimes(1);
+
+    pick(screen.getByRole("button", { name: "Category for Hydro One" }), "Groceries");
+    await waitFor(() => expect(onDataModified).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Category for Hydro One" }).textContent).toContain("Groceries")
+    );
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it("reloads when the edit moves the row to another account", async () => {
+    const list = mockList();
+    vi.spyOn(api, "updateTransaction").mockResolvedValue({ ...hydro, account_id: "acc-2" });
+    renderLedger();
+    await screen.findByText("Hydro One");
+    pick(screen.getByRole("button", { name: "Category for Hydro One" }), "Groceries");
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+  });
+
+  it("reloads when the response is not the edited row", async () => {
+    const list = mockList();
+    vi.spyOn(api, "updateTransaction").mockResolvedValue({} as Transaction);
+    renderLedger();
+    await screen.findByText("Hydro One");
+    pick(screen.getByRole("button", { name: "Category for Hydro One" }), "Groceries");
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+  });
+
+  it("keeps a row in place only while it still matches the filters and its date", () => {
+    expect(editStaysInPlace(hydro, { ...hydro, notes: "paid" }, filters)).toBe(true);
+    expect(editStaysInPlace(hydro, undefined, filters)).toBe(false);
+    expect(editStaysInPlace(hydro, { ...hydro, id: "other" }, filters)).toBe(false);
+    expect(editStaysInPlace(hydro, { ...hydro, transaction_date: "2026-10-01T00:00:00Z" }, filters)).toBe(false);
+
+    const inGroceries = { ...filters, categoryId: "cat-1" };
+    expect(editStaysInPlace(hydro, { ...hydro, splits: [{ category_id: "cat-1", amount: -120 }] }, inGroceries)).toBe(true);
+    expect(editStaysInPlace(hydro, { ...hydro, splits: [] }, inGroceries)).toBe(false);
+
+    const joint = { ...filters, memberId: "unassigned" };
+    expect(editStaysInPlace(hydro, hydro, joint)).toBe(true);
+    expect(editStaysInPlace(hydro, { ...hydro, assigned_member_id: "member-1" }, joint)).toBe(false);
+    const michael = { ...filters, memberId: "member-1" };
+    expect(editStaysInPlace(hydro, { ...hydro, assigned_member_id: "member-1" }, michael)).toBe(true);
+    expect(editStaysInPlace(hydro, { ...hydro, assigned_member_id: "member-2" }, michael)).toBe(false);
+
+    const searching = { ...filters, search: "hydro" };
+    expect(editStaysInPlace(hydro, { ...hydro, status: "RECONCILED" }, searching)).toBe(true);
+    expect(editStaysInPlace(hydro, { ...hydro, normalized_payee: "Toronto Hydro" }, searching)).toBe(false);
   });
 });

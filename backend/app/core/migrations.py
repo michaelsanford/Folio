@@ -1,37 +1,24 @@
-"""Schema migrations at startup.
-
-Local and Docker installs bring their Postgres database to head on startup:
-each Alembic revision runs as one transaction, so a failed upgrade rolls back.
-
-On AWS the schema belongs to the deploy step (deploy.ps1 runs `alembic upgrade
-head` as the database admin), never to a request-serving container: the app's
-own role cannot change the schema, and several cold starts must not race to
-migrate. There the app only checks that the database is at a revision it knows.
-"""
 import logging
-
-from alembic import command
-from alembic.config import Config
-from alembic.ddl.postgresql import PostgresqlImpl
-from alembic.runtime.migration import MigrationContext
-from alembic.script import ScriptDirectory
+import sys
 from pathlib import Path
+
+from sqlalchemy import text
+from sqlalchemy.exc import ProgrammingError
 
 from app.core.config import settings
 
+# Alembic is only imported when the database is not already at head: importing
+# it costs a noticeable part of a cold start. The head revision is recorded here
+# so the common case needs a single query; tests/test_a_migrations.py fails when
+# a new migration is added without bumping it.
+HEAD_REVISION = "0009"
+
 logger = logging.getLogger("folio.migrations")
 
-
-class AuroraDSQLImpl(PostgresqlImpl):
-    """Alembic's Postgres operations for the serverless database's dialect.
-
-    Defining the subclass registers it for the "auroradsql" dialect name, for
-    both migrations (env.py) and the startup revision check. DDL is not
-    transactional there: the dialect commits after every statement.
-    """
-
-    __dialect__ = "auroradsql"
-    transactional_ddl = False
+# env.py imports this module to get the serverless dialect registered; Alembic
+# is necessarily loaded then. Elsewhere the registration happens on demand.
+if "alembic" in sys.modules:
+    from app.core import dsql_alembic  # noqa: F401
 
 
 ALEMBIC_INI = Path(__file__).resolve().parent.parent.parent / "alembic.ini"
@@ -41,7 +28,11 @@ class SchemaOutOfDateError(RuntimeError):
     """The database is behind this build and this process may not migrate it."""
 
 
-def alembic_config(url: str | None = None) -> Config:
+def alembic_config(url: str | None = None):
+    from alembic.config import Config
+
+    from app.core import dsql_alembic  # noqa: F401 - registers the serverless dialect
+
     cfg = Config(str(ALEMBIC_INI))
     cfg.set_main_option("script_location", str(ALEMBIC_INI.parent / "migrations"))
     if url:
@@ -57,16 +48,25 @@ def current_revision(engine=None) -> str | None:
     if engine is None:
         from app.core.database import engine
     with engine.connect() as connection:
-        return MigrationContext.configure(connection).get_current_revision()
+        try:
+            return connection.execute(text("SELECT version_num FROM alembic_version")).scalar()
+        except ProgrammingError:
+            return None  # no alembic_version table yet: an empty database
 
 
 def run_migrations(engine=None, url: str | None = None) -> bool:
     """Bring the database to head where allowed. Returns True when an upgrade ran."""
+    current = current_revision(engine)
+    if current == HEAD_REVISION:
+        logger.info(f"Database schema already at head ({HEAD_REVISION}).")
+        return False
+
+    from alembic import command
+    from alembic.script import ScriptDirectory
+
     cfg = alembic_config(url)
     script = ScriptDirectory.from_config(cfg)
     head = script.get_current_head()
-    current = current_revision(engine)
-
     if current == head:
         logger.info(f"Database schema already at head ({head}).")
         return False

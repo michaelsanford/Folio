@@ -374,3 +374,34 @@ def test_api_status_endpoint(client):
     assert "bedrock_region" in data
     assert "total_rules" in data
     assert "historical_learned_count" in data
+
+
+def test_batch_ai_answers_are_saved_together_and_point_at_their_rule(
+    db_session, sample_checking_account, monkeypatch
+):
+    """AI answers in a batch are learned in one pass; each result names the rule
+    it taught, and a private account's payee teaches nothing."""
+    from app.models.account import Account, AccountType
+
+    monkeypatch.setattr(settings, "FOLIO_BEDROCK_ENABLED", True)
+    sub_cat = db_session.query(Category).filter(Category.slug == "subscriptions").first()
+    private = Account(name="Mine", type=AccountType.CHECKING, visibility="PRIVATE")
+    db_session.add(private)
+    db_session.commit()
+
+    items = [
+        {"raw_payee": "ZORBLAX CLOUD 11", "amount": -10.0, "account_id": sample_checking_account.id},
+        {"raw_payee": "QUIBBLE SECRET 22", "amount": -10.0, "account_id": private.id},
+    ]
+    answers = [
+        BedrockClassificationResult(category_slug="subscriptions", confidence=0.95, reasoning="x", normalized_payee="Zorblax Cloud"),
+        BedrockClassificationResult(category_slug="subscriptions", confidence=0.95, reasoning="x", normalized_payee="Quibble Secret"),
+    ]
+    with patch("app.services.categorization.engine.classify_with_bedrock", return_value=answers):
+        results = ClassificationEngine.classify_batch(db=db_session, items=items, enable_bedrock=True)
+
+    assert [r.category_id for r in results] == [sub_cat.id, sub_cat.id]
+    learned = db_session.query(CategorizationRule).filter(CategorizationRule.pattern.like("%ZORBLAX%")).one()
+    assert results[0].rule_id == learned.id
+    assert results[1].rule_id is None
+    assert not db_session.query(CategorizationRule).filter(CategorizationRule.pattern.like("%QUIBBLE%")).count()
