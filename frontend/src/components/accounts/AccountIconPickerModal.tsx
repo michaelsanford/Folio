@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { X, Check } from "lucide-react";
+import React, { useId, useState } from "react";
+import { Check } from "lucide-react";
 import type { AccountType } from "../../types";
 import { getAccountTypeMeta } from "../../constants/canadianAccountTypes";
 import {
@@ -10,7 +10,9 @@ import {
 } from "../../constants/iconPalette";
 import { AccountIcon } from "../common/AccountIcon";
 import { Money } from "../common/Money";
-import { chipTab, iconButton, labelText, primaryButton, scrollList, secondaryButton } from "../common/ui";
+import { Dialog } from "../common/Dialog";
+import { errorMessage } from "../../services/api";
+import { chipTab, labelText, primaryButton, scrollList, secondaryButton } from "../common/ui";
 
 interface AccountIconPickerModalProps {
   isOpen: boolean;
@@ -21,7 +23,8 @@ interface AccountIconPickerModalProps {
   balance?: number;
   currentIcon?: string | null;
   currentColor?: string | null;
-  onSave: (icon: string, color: string) => void;
+  /** May reject: the picker stays open and says why. */
+  onSave: (icon: string, color: string) => void | Promise<void>;
 }
 
 const sectionLabel = `block ${labelText}`;
@@ -51,6 +54,11 @@ export const AccountIconPickerModal: React.FC<AccountIconPickerModalProps> = ({
     "all" | "banking" | "registered" | "growth" | "debt" | "assets"
   >("all");
 
+  const previewId = useId();
+  const colourId = useId();
+  const iconId = useId();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   if (!isOpen) return null;
 
   const categories = [
@@ -67,40 +75,53 @@ export const AccountIconPickerModal: React.FC<AccountIconPickerModalProps> = ({
       ? ICON_PALETTE
       : ICON_PALETTE.filter((i) => i.category === activeCategory);
 
-  const handleApply = () => {
-    onSave(selectedIcon, selectedColor);
-    onClose();
+  const handleApply = async () => {
+    if (saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await onSave(selectedIcon, selectedColor);
+      onClose();
+    } catch (err) {
+      setError(`Couldn't save the icon. ${errorMessage(err)}`);
+      setSaving(false);
+    }
   };
 
   return (
-    <div className="fixed inset-0 z-[120] flex items-end md:items-center justify-center md:p-4 bg-scrim animate-in fade-in">
-      <div className="w-full md:max-w-xl rounded-t-2xl md:rounded-2xl bg-surface elevation-3 overflow-hidden flex flex-col max-h-[92dvh] md:max-h-[90vh] pb-[env(safe-area-inset-bottom)] animate-in sheet-enter">
-        {/* Header */}
-        <div className="px-6 pt-6 pb-2 md:px-8 md:pt-8 flex items-start justify-between gap-4">
-          <div className="min-w-0">
-            <h3 className="font-display text-xl font-semibold text-main">Account icon and colour</h3>
-            <p className="text-sm text-sub mt-1">
-              Pick an icon and a color to tell this account apart
+    <Dialog
+      onClose={onClose}
+      size="lg"
+      title="Account icon and colour"
+      description="Pick an icon and a colour to tell this account apart"
+      footer={
+        <>
+          {error && (
+            <p role="alert" className="w-full text-base md:text-sm text-negative break-words">
+              {error}
             </p>
-          </div>
-
+          )}
+          <button type="button" onClick={onClose} className={secondaryButton}>
+            Cancel
+          </button>
           <button
             type="button"
-            onClick={onClose}
-            aria-label="Close"
-            className={iconButton}
+            onClick={handleApply}
+            disabled={saving}
+            aria-busy={saving}
+            className={`${primaryButton} disabled:opacity-50 disabled:cursor-default`}
           >
-            <X className="w-5 h-5" strokeWidth={1.75} />
+            {saving ? "Saving…" : "Apply"}
           </button>
-        </div>
-
-        {/* Modal Body */}
-        <div className="px-6 py-4 md:px-8 overflow-y-auto space-y-8 text-base">
+        </>
+      }
+    >
+      <div className="space-y-8 text-base">
           {/* Live Card Preview */}
           <div>
-            <label className={`${sectionLabel} mb-2`}>Preview</label>
+            <div id={previewId} className={`${sectionLabel} mb-2`}>Preview</div>
             <div className="flex flex-wrap items-center justify-between gap-4">
-              <div className="flex items-center gap-3 min-w-0">
+              <div role="group" aria-labelledby={previewId} className="flex items-center gap-3 min-w-0">
                 <AccountIcon
                   type={accountType}
                   icon={selectedIcon}
@@ -127,7 +148,7 @@ export const AccountIconPickerModal: React.FC<AccountIconPickerModalProps> = ({
           {/* Color Palette Swatches */}
           <div>
             <div className="flex flex-wrap items-center justify-between gap-x-4 mb-2">
-              <label className={sectionLabel}>Color</label>
+              <div id={colourId} className={sectionLabel}>Colour</div>
               <button
                 type="button"
                 onClick={() => setSelectedColor(meta.defaultColor)}
@@ -137,7 +158,7 @@ export const AccountIconPickerModal: React.FC<AccountIconPickerModalProps> = ({
               </button>
             </div>
 
-            <div className="grid grid-cols-6 sm:grid-cols-12 gap-2">
+            <div role="group" aria-labelledby={colourId} className="grid grid-cols-6 sm:grid-cols-12 gap-2">
               {COLOR_SWATCHES.map((swatch: ColorSwatch) => {
                 const isSelected =
                   selectedColor.toLowerCase() === swatch.hex.toLowerCase();
@@ -166,7 +187,7 @@ export const AccountIconPickerModal: React.FC<AccountIconPickerModalProps> = ({
           {/* Icon Category Tabs & Glyphs Grid */}
           <div>
             <div className="flex flex-wrap items-center justify-between gap-x-4 mb-2">
-              <label className={sectionLabel}>Icon</label>
+              <div id={iconId} className={sectionLabel}>Icon</div>
               <button
                 type="button"
                 onClick={() => setSelectedIcon(meta.defaultIcon)}
@@ -177,12 +198,13 @@ export const AccountIconPickerModal: React.FC<AccountIconPickerModalProps> = ({
             </div>
 
             {/* Category Tabs */}
-            <div className="flex flex-wrap gap-x-1 mb-3">
+            <div role="group" aria-label="Icon category" className="flex flex-wrap gap-x-1 mb-3">
               {categories.map((c) => (
                 <button
                   key={c.id}
                   type="button"
                   onClick={() => setActiveCategory(c.id)}
+                  aria-pressed={activeCategory === c.id}
                   className={chipTab(activeCategory === c.id)}
                 >
                   {c.label}
@@ -191,7 +213,7 @@ export const AccountIconPickerModal: React.FC<AccountIconPickerModalProps> = ({
             </div>
 
             {/* Icons Grid */}
-            <div className={`grid grid-cols-4 sm:grid-cols-6 gap-2 md:max-h-64 md:overflow-y-auto p-1 ${scrollList}`}>
+            <div role="group" aria-labelledby={iconId} className={`grid grid-cols-4 sm:grid-cols-6 gap-2 md:max-h-64 md:overflow-y-auto p-1 ${scrollList}`}>
               {filteredIcons.map((opt: IconOption) => {
                 const isSelected = selectedIcon === opt.id;
                 const IconComponent = opt.icon;
@@ -200,6 +222,7 @@ export const AccountIconPickerModal: React.FC<AccountIconPickerModalProps> = ({
                     key={opt.id}
                     type="button"
                     title={opt.name}
+                    aria-label={opt.name}
                     aria-pressed={isSelected}
                     onClick={() => setSelectedIcon(opt.id)}
                     className={`min-h-16 min-w-0 flex flex-col items-center justify-center gap-1.5 px-1 py-2 rounded-lg transition-colors cursor-pointer ${
@@ -210,7 +233,7 @@ export const AccountIconPickerModal: React.FC<AccountIconPickerModalProps> = ({
                       className="w-7 h-7 shrink-0"
                       style={{ color: isSelected ? selectedColor : undefined, strokeWidth: 1.5 }}
                     />
-                    <span className="text-[11px] leading-tight truncate w-full text-center">
+                    <span className="text-[11px] leading-tight break-words w-full text-center">
                       {opt.name.split(" ")[0]}
                     </span>
                   </button>
@@ -219,25 +242,6 @@ export const AccountIconPickerModal: React.FC<AccountIconPickerModalProps> = ({
             </div>
           </div>
         </div>
-
-        {/* Footer */}
-        <div className="px-6 py-4 md:px-8 md:pb-6 flex flex-wrap items-center justify-end gap-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className={secondaryButton}
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            onClick={handleApply}
-            className={primaryButton}
-          >
-            Apply
-          </button>
-        </div>
-      </div>
-    </div>
+    </Dialog>
   );
 };

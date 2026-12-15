@@ -3,11 +3,12 @@ import { render, screen, fireEvent, waitFor, within } from "@testing-library/rea
 import React from "react";
 import { AccountsManagerView } from "./AccountsManagerView";
 import type { Account, HouseholdMember } from "../../types";
-import { api } from "../../services/api";
+import { api, ApiError } from "../../services/api";
 import { mockViewport } from "../../test/viewport";
 import { clearSession, setSession } from "../../utils/session";
 
-vi.mock("../../services/api", () => ({
+vi.mock("../../services/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../services/api")>()),
   api: {
     createAccount: vi.fn().mockResolvedValue({}),
     updateAccount: vi.fn().mockResolvedValue({}),
@@ -143,7 +144,7 @@ describe("AccountsManagerView Household Features", () => {
         onAccountsModified={vi.fn()}
       />
     );
-    fireEvent.click(screen.getAllByRole("button", { name: "Edit account" })[1]);
+    fireEvent.click(screen.getAllByRole("button", { name: /^Edit / })[1]);
     const owners = screen.getByRole("group", { name: "Owners" });
     const save = screen.getByRole("button", { name: "Save changes" }) as HTMLButtonElement;
     expect(save.disabled).toBe(false);
@@ -172,11 +173,13 @@ const heloc: Account = {
   updated_at: "2026-01-01T00:00:00Z",
 };
 
+const submitForm = () => fireEvent.submit(document.getElementById("account-form")!);
+
 function openEdit(account: Account) {
   render(
     <AccountsManagerView accounts={[account]} householdMembers={[]} onAccountsModified={vi.fn()} />
   );
-  fireEvent.click(screen.getByRole("button", { name: "Edit account" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Edit / }));
 }
 
 describe("AccountsManagerView line of credit", () => {
@@ -184,7 +187,7 @@ describe("AccountsManagerView line of credit", () => {
     openEdit(heloc);
     expect(screen.queryByText("Term (months)")).toBeNull();
     expect(screen.queryByText("Original principal")).toBeNull();
-    expect(screen.getByRole("radio", { name: "Interest only" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("button", { name: "Interest only" }).getAttribute("aria-pressed")).toBe("true");
     expect(screen.queryByLabelText("Minimum payment, percent of balance")).toBeNull();
     // 24,000 at 6% is 120 a month in interest.
     expect(screen.getByText(/At today's balance the minimum is about/).textContent).toMatch(/120/);
@@ -192,12 +195,12 @@ describe("AccountsManagerView line of credit", () => {
 
   it("saves a percentage minimum and clears the term-loan fields", async () => {
     openEdit(heloc);
-    fireEvent.click(screen.getByRole("radio", { name: "% of balance" }));
+    fireEvent.click(screen.getByRole("button", { name: "% of balance" }));
     fireEvent.change(screen.getByLabelText("Minimum payment, percent of balance"), {
       target: { value: "3" },
     });
     // Submit the form directly: jsdom's step validation misjudges 6 as off a 0.01 step.
-    fireEvent.submit(screen.getByRole("button", { name: "Save changes" }).closest("form")!);
+    submitForm();
 
     await waitFor(() => expect(api.updateAccount).toHaveBeenCalled());
     expect(vi.mocked(api.updateAccount).mock.calls.at(-1)?.[1]).toMatchObject({
@@ -227,11 +230,10 @@ describe("Canadian rules modal", () => {
     fireEvent.click(screen.getByRole("button", { expanded: false, name: /Line of Credit/ }));
     fireEvent.click(screen.getByRole("button", { name: "Canadian rules for Line of Credit" }));
 
-    const heading = screen.getAllByRole("heading", { name: "Line of Credit" }).at(-1)!;
-    const overlay = heading.closest(".fixed.inset-0") as HTMLElement;
-    // Portaled to <body>, so the form modal's stacking context can't trap it.
-    expect(overlay.parentElement).toBe(document.body);
-    expect(within(overlay).getAllByRole("button", { name: "Close" }).length).toBeGreaterThan(0);
+    const rules = screen.getByRole("dialog", { name: /Line of Credit/ });
+    // A dialog of its own, above the account form and the dropdown.
+    expect(within(rules).getAllByRole("button", { name: "Close" }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole("dialog").length).toBe(2);
   });
 });
 
@@ -277,13 +279,13 @@ describe("AccountsManagerView on a phone", () => {
     mockViewport("phone");
     render(<AccountsManagerView accounts={mockAccounts} householdMembers={mockMembers} onAccountsModified={vi.fn()} />);
 
-    expect(screen.queryByRole("button", { name: "Delete account" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Edit account" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Delete account/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Edit / })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Joint Chequing: details and actions" }));
     const sheet = screen.getByRole("dialog", { name: "Joint Chequing" });
-    expect(within(sheet).getByRole("button", { name: "Edit account" })).toBeDefined();
-    expect(within(sheet).queryByRole("button", { name: "Delete account" })).toBeNull();
+    expect(within(sheet).getByRole("button", { name: /^Edit / })).toBeDefined();
+    expect(within(sheet).queryByRole("button", { name: /^Delete account/ })).toBeNull();
   });
 
   it("opens a card's sheet with a tap anywhere on the card", () => {
@@ -296,8 +298,8 @@ describe("AccountsManagerView on a phone", () => {
   it("shows the inline actions on a tablet, without a delete button", () => {
     mockViewport("tablet");
     render(<AccountsManagerView accounts={mockAccounts} householdMembers={mockMembers} onAccountsModified={vi.fn()} />);
-    expect(screen.getAllByRole("button", { name: "Edit account" }).length).toBe(2);
-    expect(screen.queryByRole("button", { name: "Delete account" })).toBeNull();
+    expect(screen.getAllByRole("button", { name: /^Edit / }).length).toBe(2);
+    expect(screen.queryByRole("button", { name: /^Delete account/ })).toBeNull();
   });
 });
 
@@ -339,7 +341,7 @@ describe("AccountsManagerView cards", () => {
       []
     );
     render(<AccountsManagerView accounts={[mockAccounts[0]]} householdMembers={mockMembers} onAccountsModified={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: "Edit account" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Edit / }));
     const group = screen.getByRole("group", { name: "Who can see it" });
     const rows = within(group).getAllByRole("radio").map((r) => r.closest("label")!);
     expect(rows).toHaveLength(3);
@@ -352,10 +354,10 @@ describe("AccountsManagerView deleting", () => {
     vi.mocked(api.deleteAccount).mockClear();
     const onAccountsModified = vi.fn();
     render(<AccountsManagerView accounts={[mockAccounts[1]]} householdMembers={[]} onAccountsModified={onAccountsModified} />);
-    expect(screen.queryByRole("button", { name: "Delete account" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Delete account/ })).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Edit account" }));
-    fireEvent.click(screen.getByRole("button", { name: "Delete account" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Edit / }));
+    fireEvent.click(screen.getByRole("button", { name: /^Delete account/ }));
     expect(screen.getByRole("alert").textContent).toMatch(/Delete Joint Chequing\?/);
     expect(api.deleteAccount).not.toHaveBeenCalled();
 
@@ -363,19 +365,19 @@ describe("AccountsManagerView deleting", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(api.deleteAccount).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: "Delete account" }));
-    fireEvent.click(screen.getByRole("button", { name: "Delete for good" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Delete account/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Delete for good/ }));
     await waitFor(() => expect(api.deleteAccount).toHaveBeenCalledWith("acc-2"));
     expect(api.deleteAccount).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(onAccountsModified).toHaveBeenCalled());
   });
 
   it("shows why a delete was refused, in the dialog", async () => {
-    vi.mocked(api.deleteAccount).mockRejectedValueOnce(new Error("2025 is closed."));
+    vi.mocked(api.deleteAccount).mockRejectedValueOnce(new ApiError("2025 is closed.", 409));
     render(<AccountsManagerView accounts={[mockAccounts[1]]} householdMembers={[]} onAccountsModified={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: "Edit account" }));
-    fireEvent.click(screen.getByRole("button", { name: "Delete account" }));
-    fireEvent.click(screen.getByRole("button", { name: "Delete for good" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Edit / }));
+    fireEvent.click(screen.getByRole("button", { name: /^Delete account/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Delete for good/ }));
     await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/2025 is closed\./));
   });
 });
@@ -434,7 +436,7 @@ describe("AccountsManagerView mortgage frequencies and current term", () => {
     fireEvent.change(screen.getByLabelText("Weekly payment (P&I)"), {
       target: { value: "690" },
     });
-    fireEvent.submit(screen.getByRole("button", { name: "Save changes" }).closest("form")!);
+    submitForm();
 
     await waitFor(() => expect(api.updateAccount).toHaveBeenCalled());
     expect(vi.mocked(api.updateAccount).mock.calls.at(-1)?.[1]).toMatchObject({
@@ -471,7 +473,7 @@ describe("AccountsManagerView balance date", () => {
     vi.mocked(api.updateAccount).mockClear();
     openEdit(chequing);
     fireEvent.change(screen.getByDisplayValue("Joint Chequing"), { target: { value: "Renamed" } });
-    fireEvent.submit(screen.getByRole("button", { name: "Save changes" }).closest("form")!);
+    submitForm();
     await waitFor(() => expect(api.updateAccount).toHaveBeenCalled());
     expect(lastUpdate().name).toBe("Renamed");
     expect(lastUpdate()).not.toHaveProperty("balance_as_of_date");
@@ -482,7 +484,7 @@ describe("AccountsManagerView balance date", () => {
     openEdit(chequing);
     fireEvent.change(screen.getByLabelText("Current balance"), { target: { value: "9000" } });
     fireEvent.change(screen.getByLabelText("As of date"), { target: { value: "2026-03-31" } });
-    fireEvent.submit(screen.getByRole("button", { name: "Save changes" }).closest("form")!);
+    submitForm();
     await waitFor(() => expect(api.updateAccount).toHaveBeenCalled());
     expect(lastUpdate()).toMatchObject({ current_balance: 9000, balance_as_of_date: "2026-03-31" });
   });
@@ -556,5 +558,126 @@ describe("AccountsManagerView payment estimate", () => {
       expect(screen.getByText(/doesn.t cover one period.s interest \(~\$243\.39\)/)).toBeDefined(),
     );
     expect(estimate.mock.calls.at(-1)?.[0]).toMatchObject({ amortization_months: null });
+  });
+});
+
+describe("AccountsManagerView account dialog", () => {
+  const stubAlert = () => {
+    const alert = vi.fn();
+    vi.stubGlobal("alert", alert);
+    return alert;
+  };
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("is a dialog named by its title, closes on Escape and gives focus back", () => {
+    render(<AccountsManagerView accounts={[mockAccounts[1]]} householdMembers={[]} onAccountsModified={vi.fn()} />);
+    const edit = screen.getByRole("button", { name: /^Edit / });
+    edit.focus();
+    fireEvent.click(edit);
+    const dialog = screen.getByRole("dialog", { name: "Edit account" });
+    fireEvent(dialog, new Event("cancel", { cancelable: true }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(edit);
+  });
+
+  it("shows a failed save inline and never calls alert()", async () => {
+    const alert = stubAlert();
+    vi.mocked(api.updateAccount).mockRejectedValueOnce(new ApiError("That name is taken.", 409));
+    openEdit(mockAccounts[1]);
+    submitForm();
+    const message = await screen.findByRole("alert");
+    expect(message.textContent).toBe("Couldn't save the account. That name is taken.");
+    expect(alert).not.toHaveBeenCalled();
+  });
+
+  it("says Saving… and disables Save while the request runs", async () => {
+    let finish: (v?: unknown) => void = () => {};
+    vi.mocked(api.updateAccount).mockImplementationOnce(() => new Promise((r) => (finish = r)) as never);
+    openEdit(mockAccounts[1]);
+    submitForm();
+    const save = await screen.findByRole("button", { name: "Saving…" });
+    expect((save as HTMLButtonElement).disabled).toBe(true);
+    finish({});
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("names the account in its delete button", () => {
+    openEdit(mockAccounts[1]);
+    expect(screen.getByRole("button", { name: "Delete account Joint Chequing" })).toBeDefined();
+  });
+
+  it("opens the icon picker as a dialog over the form", async () => {
+    const alert = stubAlert();
+    openEdit(mockAccounts[1]);
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Edit account" })).getByRole("button", { name: "Change icon and colour" }));
+    const picker = screen.getByRole("dialog", { name: "Account icon and colour" });
+    expect(screen.getAllByRole("dialog").length).toBe(2);
+    fireEvent.click(within(picker).getByRole("button", { name: "Apply" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Account icon and colour" })).toBeNull());
+    expect(screen.getByRole("dialog", { name: "Edit account" })).toBeDefined();
+    expect(alert).not.toHaveBeenCalled();
+  });
+
+  it("reports a failed icon change on a card inside the picker", async () => {
+    const alert = stubAlert();
+    vi.mocked(api.updateAccount).mockRejectedValueOnce(new ApiError("Try again later.", 500));
+    render(<AccountsManagerView accounts={[mockAccounts[1]]} householdMembers={[]} onAccountsModified={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Change icon and colour" }));
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    const message = await screen.findByRole("alert");
+    expect(message.textContent).toBe("Couldn't save the icon. Try again later.");
+    expect(screen.getByRole("dialog", { name: "Account icon and colour" })).toBeDefined();
+    expect(alert).not.toHaveBeenCalled();
+  });
+
+  it("marks the chosen visibility and owners", () => {
+    setSession({ member_id: "member-1", shared_household: true } as never, []);
+    render(<AccountsManagerView accounts={[mockAccounts[1]]} householdMembers={mockMembers} onAccountsModified={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: /^Edit / }));
+    const group = screen.getByRole("group", { name: "Who can see it" });
+    const radios = within(group).getAllByRole("radio") as HTMLInputElement[];
+    expect(radios.filter((r) => r.checked).length).toBe(1);
+    fireEvent.click(radios[1]);
+    expect(radios[1].checked).toBe(true);
+    expect(screen.getByRole("button", { name: /Sarah/ }).getAttribute("aria-pressed")).toBe("true");
+    clearSession();
+  });
+
+  it("operates the institution autocomplete by keyboard and closes it on Escape", () => {
+    openEdit(mockAccounts[1]);
+    const input = screen.getByRole("combobox", { name: "Institution" }) as HTMLInputElement;
+    expect(input.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(input.getAttribute("aria-expanded")).toBe("true");
+    const listbox = screen.getByRole("listbox", { name: "Institutions" });
+    expect(input.getAttribute("aria-controls")).toBe(listbox.id);
+    const options = within(listbox).getAllByRole("option");
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(input.getAttribute("aria-activedescendant")).toBe(options[0].id);
+    expect(options[0].getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(input.getAttribute("aria-activedescendant")).toBe(options[1].id);
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(input.value.length).toBeGreaterThan(0);
+
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(screen.getByRole("listbox")).toBeDefined();
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByRole("listbox")).toBeNull();
+    // Escape closed the list only: the dialog is still up.
+    expect(screen.getByRole("dialog", { name: "Edit account" })).toBeDefined();
+  });
+
+  it("closes the account type list on Escape, keeping the dialog", () => {
+    openEdit(mockAccounts[1]);
+    const trigger = screen.getByRole("button", { name: /Account type/ });
+    fireEvent.click(trigger);
+    expect(screen.getByRole("listbox", { name: "Account types" })).toBeDefined();
+    expect(screen.getAllByRole("option").some((o) => o.getAttribute("aria-selected") === "true")).toBe(true);
+    fireEvent.keyDown(screen.getByPlaceholderText("Search account types"), { key: "Escape" });
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(screen.getByRole("dialog", { name: "Edit account" })).toBeDefined();
   });
 });

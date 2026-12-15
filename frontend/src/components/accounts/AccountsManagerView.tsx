@@ -1,5 +1,5 @@
-import React, { useRef, useState } from "react";
-import { Plus, Edit2, Trash2, Info, Users, Check, X, Lock, Eye, EyeOff, MoreHorizontal, Palette, type LucideIcon } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { Plus, Edit2, Trash2, Info, Users, Check, Lock, Eye, EyeOff, MoreHorizontal, Palette, type LucideIcon } from "lucide-react";
 import type {
   Account,
   AccountType,
@@ -9,7 +9,7 @@ import type {
   LoanTermInput,
   PaymentFrequency,
 } from "../../types";
-import { api } from "../../services/api";
+import { api, errorMessage } from "../../services/api";
 import {
   getAccountTypeMeta,
   isAssetAccount,
@@ -19,10 +19,11 @@ import {
 } from "../../constants/canadianAccountTypes";
 import { PAYMENT_FREQUENCIES, paymentFrequencyMeta } from "../../constants/paymentFrequency";
 import { addMonthsIso, formatYearsMonths, todayIsoDate } from "../../utils/loanMath";
-import { formatMoney } from "../../utils/format";
+import { formatDate, formatMoney, formatPercent } from "../../utils/format";
 import { RenewTermModal } from "../loans/LoanTermDialogs";
 import { useLoanPaymentEstimate } from "../loans/useLoanPaymentEstimate";
 import { AccountIcon } from "../common/AccountIcon";
+import { Dialog } from "../common/Dialog";
 import { AccountTypePicker } from "./AccountTypePicker";
 import { AccountIconPickerModal } from "./AccountIconPickerModal";
 import { CanadianRulesModal } from "./CanadianRulesModal";
@@ -40,8 +41,6 @@ import {
   iconButton,
   inputClass,
   loneText,
-  modalOverlay,
-  modalPanel,
   pageStack,
   primaryButton,
   secondaryButton,
@@ -50,6 +49,10 @@ import {
 } from "../common/ui";
 
 const fieldLabel = "block text-sm text-sub mb-2";
+
+/** An interest rate with only the decimals it has, up to two. */
+const rateText = (rate: number) =>
+  formatPercent(rate, { digits: Number.isInteger(rate) ? 0 : Number.isInteger(rate * 10) ? 1 : 2 });
 
 /** An account's balance: the biggest thing on its card. Colour comes from the card. */
 const balanceFigure = "font-display text-3xl md:text-4xl font-medium leading-none";
@@ -209,6 +212,14 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
   onAccountsModified,
   onManageHousehold,
 }) => {
+  useEffect(() => {
+    const previous = document.title;
+    document.title = "Accounts · Folio";
+    return () => {
+      document.title = previous;
+    };
+  }, []);
+
   const canEdit = useCanEdit();
   const { me } = useSession();
   const myMemberId = me?.member_id ?? null;
@@ -225,6 +236,11 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
   const [renewingAccount, setRenewingAccount] = useState<Account | null>(null);
   const isPhone = useIsPhone();
   const [sheetAccount, setSheetAccount] = useState<Account | null>(null);
+
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const nameRef = useRef<HTMLInputElement>(null);
+  const deleteButtonRef = useRef<HTMLButtonElement>(null);
 
   const [formData, setFormData] = useState<AccountForm>(() => emptyForm("CHECKING"));
   const estimatedMinimum = estimateMinimumPayment(formData);
@@ -256,6 +272,7 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
     const form = { ...emptyForm("CHECKING"), owner_member_ids: myMemberId ? [myMemberId] : [] };
     initialBalance.current = { balance: form.current_balance, date: form.balance_as_of_date };
     setFormData(form);
+    setSaveError(null);
     setIsModalOpen(true);
   };
 
@@ -280,6 +297,7 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
 
   const handleOpenEdit = (acc: Account) => {
     setEditingAccount(acc);
+    setSaveError(null);
     const meta = getAccountTypeMeta(acc.type);
     const ct = acc.current_term;
     const totalAmort = ct?.amortization_months ?? acc.loan_term_months ?? null;
@@ -392,6 +410,7 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
     const balance = formData.current_balance ?? 0;
     const anchorChanged =
       (initialBalance.current.balance ?? 0) !== balance ||
@@ -409,6 +428,8 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
       ...(sendAnchor ? { balance_as_of_date: formData.balance_as_of_date || todayIsoDate() } : {}),
       ...typeSpecificFields(),
     };
+    setSaving(true);
+    setSaveError(null);
     try {
       if (editingAccount) {
         await api.updateAccount(editingAccount.id, common);
@@ -417,23 +438,22 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
       }
       closeModal();
       onAccountsModified();
-    } catch (err: any) {
-      alert(`Error saving account: ${err.message}`);
+    } catch (err) {
+      setSaveError(`Couldn't save the account. ${errorMessage(err)}`);
+    } finally {
+      setSaving(false);
     }
   };
 
   const handleDirectGlyphSave = async (newIcon: string, newColor: string) => {
     if (!directCustomizingAccount) return;
-    try {
-      await api.updateAccount(directCustomizingAccount.id, {
-        icon: newIcon,
-        color: newColor,
-      });
-      setDirectCustomizingAccount(null);
-      onAccountsModified();
-    } catch (err: any) {
-      alert(`Error saving customized glyph: ${err.message}`);
-    }
+    // A failure is thrown to the picker, which says so inside its own dialog.
+    await api.updateAccount(directCustomizingAccount.id, {
+      icon: newIcon,
+      color: newColor,
+    });
+    setDirectCustomizingAccount(null);
+    onAccountsModified();
   };
 
   // Deleting lives inside Edit, behind a confirmation in the dialog itself.
@@ -443,6 +463,7 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
 
   const closeModal = () => {
     setIsModalOpen(false);
+    setSaveError(null);
     setConfirmingDelete(false);
     setDeleteError(null);
   };
@@ -456,7 +477,7 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
       closeModal();
       onAccountsModified();
     } catch (err: any) {
-      setDeleteError(err?.message || "The account could not be deleted.");
+      setDeleteError(errorMessage(err, "The account could not be deleted."));
     } finally {
       setDeleting(false);
     }
@@ -530,6 +551,80 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
     return getAccountTypeMeta(a.type).category === activeFilterCategory;
   });
 
+  const dialogFooter =
+    confirmingDelete && editingAccount ? (
+      <div role="alert" className="w-full rounded-lg bg-negative-subtle p-4">
+        <p className="text-base text-main break-words">
+          <span className="font-semibold">Delete {editingAccount.name}?</span> This removes the account and
+          every transaction in it. It can&rsquo;t be undone.
+        </p>
+        {deleteError && <p className="mt-2 text-base md:text-sm text-negative break-words">{deleteError}</p>}
+        <div className="mt-4 flex flex-wrap justify-end gap-2">
+          <button
+            type="button"
+            autoFocus
+            onClick={() => {
+              setConfirmingDelete(false);
+              setDeleteError(null);
+              requestAnimationFrame(() => deleteButtonRef.current?.focus());
+            }}
+            className={secondaryButton}
+          >
+            Keep account
+          </button>
+          <button
+            type="button"
+            onClick={handleDelete}
+            disabled={deleting}
+            aria-busy={deleting}
+            aria-label={deleting ? undefined : `Delete for good: ${editingAccount.name}`}
+            className="h-11 md:h-10 px-5 inline-flex items-center justify-center gap-2 rounded-lg bg-[var(--fin-negative)] text-white text-base md:text-sm font-semibold transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer"
+          >
+            <Trash2 className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+            {deleting ? "Deleting…" : "Delete for good"}
+          </button>
+        </div>
+      </div>
+    ) : (
+      <>
+        {saveError && (
+          <p role="alert" className="w-full text-base md:text-sm text-negative break-words">
+            {saveError}
+          </p>
+        )}
+        <div className="w-full flex flex-wrap items-center justify-between gap-2">
+          {editingAccount && canEdit ? (
+            <button
+              ref={deleteButtonRef}
+              type="button"
+              onClick={() => setConfirmingDelete(true)}
+              aria-label={`Delete account ${editingAccount.name}`}
+              className="h-11 md:h-10 px-3 -ml-3 inline-flex items-center gap-2 rounded-lg text-negative hover:bg-negative-subtle text-base md:text-sm font-semibold transition-colors cursor-pointer"
+            >
+              <Trash2 className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+              Delete account
+            </button>
+          ) : (
+            <span />
+          )}
+          <div className="flex flex-wrap justify-end gap-2">
+            <button type="button" onClick={closeModal} className={secondaryButton}>
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="account-form"
+              className={`${primaryButton} disabled:opacity-50 disabled:cursor-default`}
+              disabled={saving || needsOwner || (sharedHousehold && canChangeVisibility && hidingNeedsMe)}
+              aria-busy={saving}
+            >
+              {saving ? "Saving…" : editingAccount ? "Save changes" : "Create account"}
+            </button>
+          </div>
+        </div>
+      </>
+    );
+
   return (
     <div className={`max-w-7xl mx-auto ${pageStack}`}>
       {/* Header */}
@@ -564,12 +659,13 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
 
       <section className={section}>
       {/* Filter Category Tabs */}
-      <div className="flex flex-wrap items-center gap-x-1 border-b border-subtle">
+      <div role="group" aria-label="Filter accounts" className="flex flex-wrap items-center gap-x-1 border-b border-subtle">
         {filterTabs.map((tab) => {
           const isActive = activeFilterCategory === tab.id;
           return (
             <button
               key={tab.id}
+              type="button"
               onClick={() => setActiveFilterCategory(tab.id)}
               aria-pressed={isActive}
               className={chipTab(isActive)}
@@ -666,7 +762,7 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
                       <button
                         type="button"
                         title="Canadian rules"
-                        aria-label="Canadian rules"
+                        aria-label={`Canadian rules for ${acc.name}`}
                         onClick={() => setRuleModalType(acc.type)}
                         className={iconButton}
                       >
@@ -676,7 +772,7 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
                       <button
                         type="button"
                         title="Edit account"
-                        aria-label="Edit account"
+                        aria-label={`Edit ${acc.name}`}
                         onClick={() => handleOpenEdit(acc)}
                         className={iconButton}
                       >
@@ -722,7 +818,7 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
                   {acc.interest_rate ? (
                     <div className="flex flex-wrap items-center justify-between gap-x-2 text-sm text-sub">
                       <span>Interest rate (APR)</span>
-                      <span className="tabular-nums text-main">{acc.interest_rate}%</span>
+                      <span className="tabular-nums text-main">{rateText(acc.interest_rate)}</span>
                     </div>
                   ) : null}
 
@@ -750,33 +846,21 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
 
       {/* Create / Edit Modal */}
       {isModalOpen && (
-        <div className={modalOverlay}>
-          <form
-            onSubmit={handleSubmit}
-            className={`${modalPanel} md:max-w-xl`}
-          >
-            <div className="flex items-start justify-between gap-4 mb-6">
-              <div className="min-w-0">
-                <h3 className="font-display text-xl md:text-2xl font-semibold text-main">
-                  {editingAccount ? "Edit account" : "Add account"}
-                </h3>
-              </div>
-
-              <button
-                type="button"
-                onClick={closeModal}
-                aria-label="Close"
-                className={`${iconButton} shrink-0`}
-              >
-                <X className="w-5 h-5" strokeWidth={1.75} />
-              </button>
-            </div>
-
+        <Dialog
+          onClose={closeModal}
+          size="lg"
+          dismissOnBackdrop={false}
+          initialFocusRef={nameRef}
+          title={editingAccount ? "Edit account" : "Add account"}
+          footer={dialogFooter}
+        >
+          <form id="account-form" onSubmit={handleSubmit}>
             <div className="space-y-6 text-base">
               {/* Account Type Picker */}
               <div>
-                <label className={fieldLabel}>Account type</label>
+                <span id="acc-type-label" className={fieldLabel}>Account type</span>
                 <AccountTypePicker
+                  labelledBy="acc-type-label"
                   value={formData.type}
                   onChange={handleTypeChange}
                 />
@@ -865,7 +949,7 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
 
               {/* Account Name with Integrated Glyph Trigger */}
               <div>
-                <label className={fieldLabel}>Name and icon</label>
+                <label htmlFor="acc-name" className={fieldLabel}>Account name</label>
                 <div className="flex items-center gap-3">
                   <AccountIcon
                     type={formData.type}
@@ -878,6 +962,8 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
                   />
                   <div className="flex-1 min-w-0">
                     <input
+                      id="acc-name"
+                      ref={nameRef}
                       type="text"
                       placeholder="Account name"
                       value={formData.name}
@@ -892,15 +978,17 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
               {/* Institution & Account Mask */}
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label className={fieldLabel}>Institution</label>
+                  <label htmlFor="acc-institution" className={fieldLabel}>Institution</label>
                   <InstitutionAutocomplete
+                    id="acc-institution"
                     value={formData.institution}
                     onChange={(val) => setFormData({ ...formData, institution: val })}
                   />
                 </div>
                 <div>
-                  <label className={fieldLabel}>Account mask</label>
+                  <label htmlFor="acc-mask" className={fieldLabel}>Account mask</label>
                   <input
+                    id="acc-mask"
                     type="text"
                     placeholder="*1234"
                     value={formData.account_number_mask}
@@ -968,8 +1056,9 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
               {/* Credit Limit for Credit Cards */}
               {formData.type === "CREDIT_CARD" && (
                 <div>
-                  <label className={fieldLabel}>Credit limit</label>
+                  <label htmlFor="acc-credit-limit" className={fieldLabel}>Credit limit</label>
                   <NumberField
+                    id="acc-credit-limit"
                     step="0.01"
                     min="0"
                     placeholder="10000"
@@ -984,8 +1073,9 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
               {isRevolvingAccount(formData.type) && (
                 <>
                   <div>
-                    <label className={fieldLabel}>Interest rate (APR %)</label>
+                    <label htmlFor="acc-revolving-rate" className={fieldLabel}>Interest rate (APR %)</label>
                     <NumberField
+                      id="acc-revolving-rate"
                       step="0.01"
                       placeholder="7.2"
                       value={formData.interest_rate}
@@ -998,7 +1088,7 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
                     <span className={fieldLabel} id="min-payment-label">Minimum payment</span>
                     <div className="flex flex-wrap items-center gap-3">
                       <div
-                        role="radiogroup"
+                        role="group"
                         aria-labelledby="min-payment-label"
                         className="inline-flex flex-wrap gap-1 p-1 rounded-lg bg-surface-subtle"
                       >
@@ -1006,8 +1096,7 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
                           <button
                             key={mode}
                             type="button"
-                            role="radio"
-                            aria-checked={formData.minimum_payment_mode === mode}
+                            aria-pressed={formData.minimum_payment_mode === mode}
                             onClick={() => setFormData({ ...formData, minimum_payment_mode: mode })}
                             className={`min-h-11 md:min-h-9 px-3 rounded-md text-base md:text-sm transition-colors cursor-pointer ${
                               formData.minimum_payment_mode === mode
@@ -1226,7 +1315,7 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
                         />
                         {maturityPreview && formData.term_length_months && (
                           <p className="text-xs text-sub mt-1">
-                            {formatYearsMonths(formData.term_length_months)} · matures {maturityPreview}
+                            {formatYearsMonths(formData.term_length_months)} · matures {formatDate(maturityPreview)}
                           </p>
                         )}
                       </div>
@@ -1234,8 +1323,8 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div>
-                        <label className={fieldLabel}>Total remaining amortization</label>
-                        <div className="grid grid-cols-2 gap-2">
+                        <span id="acc-amort-label" className={fieldLabel}>Total remaining amortization</span>
+                        <div role="group" aria-labelledby="acc-amort-label" className="grid grid-cols-2 gap-2">
                           <NumberField
                             integer
                             min="0"
@@ -1321,70 +1410,8 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
               })()}
             </div>
 
-            {confirmingDelete && editingAccount ? (
-              <div role="alert" className="mt-8 rounded-lg bg-negative-subtle p-4">
-                <p className="text-base text-main">
-                  <span className="font-semibold">Delete {editingAccount.name}?</span> This removes the account and
-                  every transaction in it. It can&rsquo;t be undone.
-                </p>
-                {deleteError && <p className="mt-2 text-base md:text-sm text-negative">{deleteError}</p>}
-                <div className="mt-4 flex flex-wrap justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setConfirmingDelete(false);
-                      setDeleteError(null);
-                    }}
-                    className={secondaryButton}
-                  >
-                    Keep account
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleDelete}
-                    disabled={deleting}
-                    aria-busy={deleting}
-                    className="h-11 md:h-10 px-5 inline-flex items-center justify-center gap-2 rounded-lg bg-[var(--fin-negative)] text-white text-base md:text-sm font-semibold transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer"
-                  >
-                    <Trash2 className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
-                    Delete for good
-                  </button>
-                </div>
-              </div>
-            ) : (
-            <div className="flex flex-wrap items-center justify-between gap-2 mt-8">
-              {editingAccount && canEdit ? (
-                <button
-                  type="button"
-                  onClick={() => setConfirmingDelete(true)}
-                  className="h-11 md:h-10 px-3 -ml-3 inline-flex items-center gap-2 rounded-lg text-negative hover:bg-negative-subtle text-base md:text-sm font-semibold transition-colors cursor-pointer"
-                >
-                  <Trash2 className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
-                  Delete account
-                </button>
-              ) : (
-                <span />
-              )}
-              <div className="flex flex-wrap justify-end gap-2">
-              <button
-                type="button"
-                onClick={closeModal}
-                className={secondaryButton}
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className={`${primaryButton} disabled:opacity-50 disabled:cursor-default`}
-                disabled={needsOwner || (sharedHousehold && canChangeVisibility && hidingNeedsMe)}
-              >
-                {editingAccount ? "Save changes" : "Create account"}
-              </button>
-              </div>
-            </div>
-            )}
           </form>
-        </div>
+        </Dialog>
       )}
 
       {/* Form Icon & Color Picker Modal */}
