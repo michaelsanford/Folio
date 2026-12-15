@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 import enum
-from sqlalchemy import Column, String, Float, Integer, Boolean, DateTime, Enum, ForeignKey, Index, Table
+from sqlalchemy import Column, String, Float, Integer, Boolean, Date, DateTime, Enum, ForeignKey, Index, Table
 from sqlalchemy.orm import relationship
 from app.core.database import Base
 from app.models.attribution import AttributedMixin
@@ -123,6 +123,11 @@ def balance_from_ledger_cents(account_type: "AccountType", ledger_sum_cents: int
     return -ledger_sum_cents if account_type in LIABILITY_TYPES else ledger_sum_cents
 
 
+def ledger_from_balance_cents(account_type: "AccountType", balance_cents: int) -> int:
+    """The inverse of ``balance_from_ledger_cents``: a balance in ledger sign."""
+    return balance_from_ledger_cents(account_type, balance_cents)
+
+
 @with_money(
     current_balance=False,
     credit_limit=True,
@@ -142,6 +147,13 @@ class Account(AttributedMixin, Base):
     color = Column(String(20), nullable=True)
     currency = Column(String(3), nullable=False, default=settings.DEFAULT_CURRENCY)
     current_balance_cents = Column(Integer, nullable=False, default=0)
+    # The balance the person entered, as of the end of ``balance_anchor_date``,
+    # in ledger sign (see ``balance_from_ledger_cents``). The balance is this
+    # plus every transaction dated after that day, so importing part of an
+    # account's history doesn't leave it at the sum of those rows. NULL: no
+    # anchor, the balance is the sum of all transactions.
+    balance_anchor_cents = Column(Integer, nullable=True)
+    balance_anchor_date = Column(Date, nullable=True)
     
     # Credit Card specific
     credit_limit_cents = Column(Integer, nullable=True)

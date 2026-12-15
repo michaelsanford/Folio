@@ -130,6 +130,11 @@ Folio is architected for Canadian legal, tax, and banking realities:
   - **Mid-life Terms & Arbitrary Balance Checkpoints**: anchor any term loan to the amount owing on any statement or renewal date (plus an optional next payment date to match your debit day), track renewals in term history, and keep the Loans view centered on today's balance and upcoming schedule.
   - **Prepayments & Lump Sums**: model one-time lump sums, annual recurring lump sums, and recurring extra principal per payment, with exact-date schedule entries, cash-flow forecast integration, and live interest and time saved calculations. Note: checkpoints dated between scheduled payments step from the preceding payment date on the payment grid.
 
+- **Starting Balances That Survive Imports**:
+  - Enter an account's balance with the day it is for (Accounts > edit > balance and "As of date"), such as the closing balance on a statement or today's balance on your bank's site. The balance is that amount plus every transaction dated after that day, so importing only part of an account's history no longer leaves it at the sum of those rows. Transactions on or before that day, imported earlier or later, are taken as already in it.
+  - Without a date the balance is the sum of all the account's transactions. A term loan's balance follows its current term's checkpoint. The anchor is not a transaction, so it never counts as income or spending.
+  - Migration `0007` anchors term loans to their latest checkpoint, and accounts that have a balance but no transactions to that balance as of the day it runs.
+
 - **Liability Balances Are the Amount Owed**:
   - Transactions keep cash-flow signs on every account (a card purchase is negative, a payment to the card positive), but a card, loan, line or mortgage balance is stored as the positive amount owed. A card paid beyond its balance shows as in credit.
   - Imported statements (including RBC CSV exports with Visa, MasterCard and Royal Credit Line rows) produce positive balances for those accounts. Migration `0008` flips balances recorded negative before this change; balances typed in by hand as positive are left alone.

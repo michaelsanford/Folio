@@ -17,8 +17,9 @@ transactions; the two must agree.
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
+from datetime import date, datetime, time, timedelta
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, literal, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.money import from_cents, to_cents
@@ -51,9 +52,12 @@ class LedgerError(Exception):
 def recalculate_account_balances(db: Session, account_ids: Iterable[str], *, commit: bool = True) -> dict[str, float]:
     """Recalculate several accounts' balances with one grouped SUM.
 
-    Records today's snapshot for each. Commits unless ``commit=False``, which
-    leaves the caller to commit together with the change that moved the
-    balance. Returns ``{account_id: balance_dollars}``.
+    An account's balance is its anchor (the balance entered for the end of
+    ``balance_anchor_date``) plus every transaction dated after that day; with
+    no anchor it is the sum of all its transactions. Records today's snapshot
+    for each. Commits unless ``commit=False``, which leaves the caller to
+    commit together with the change that moved the balance. Returns
+    ``{account_id: balance_dollars}``.
     """
     from app.models.account import balance_from_ledger_cents
     from app.services.snapshots.balance_history import record_snapshot
@@ -65,8 +69,21 @@ def recalculate_account_balances(db: Session, account_ids: Iterable[str], *, com
     accounts = db.query(Account).filter(Account.id.in_(ids)).all()
     if not accounts:
         return {}
+
+    # Per account, the first moment that counts: midnight after its anchor day.
+    cutoffs = {
+        a.id: datetime.combine(a.balance_anchor_date + timedelta(days=1), time.min)
+        for a in accounts
+        if a.balance_anchor_date is not None
+    }
+    amount = Transaction.amount_cents
+    if cutoffs:
+        cutoff = case(cutoffs, value=Transaction.account_id, else_=literal(datetime.min))
+        counted = func.sum(case((Transaction.transaction_date >= cutoff, amount), else_=0))
+    else:
+        counted = func.sum(amount)
     sums = dict(
-        db.query(Transaction.account_id, func.sum(Transaction.amount_cents))
+        db.query(Transaction.account_id, counted)
         .filter(Transaction.account_id.in_(ids))
         .group_by(Transaction.account_id)
         .all()
@@ -74,8 +91,9 @@ def recalculate_account_balances(db: Session, account_ids: Iterable[str], *, com
 
     balances: dict[str, float] = {}
     for account in accounts:
+        ledger_cents = (account.balance_anchor_cents or 0) + int(sums.get(account.id) or 0)
         # Liabilities are stored as the positive amount owed.
-        balance_cents = balance_from_ledger_cents(account.type, int(sums.get(account.id) or 0))
+        balance_cents = balance_from_ledger_cents(account.type, ledger_cents)
         account.current_balance_cents = balance_cents
         record_snapshot(db, account.id, balance_cents)
         balances[account.id] = float(from_cents(balance_cents))
@@ -84,6 +102,20 @@ def recalculate_account_balances(db: Session, account_ids: Iterable[str], *, com
     else:
         db.flush()
     return balances
+
+
+def anchor_account_balance(account: Account, balance_cents: int, as_of: date | None = None) -> None:
+    """Pin an account's balance: ``balance_cents`` (positive owed on a
+    liability) at the end of ``as_of`` (default today).
+
+    Transactions dated after that day then move it; earlier ones, imported
+    before or after, are taken as already in it. Recalculate the account
+    afterwards to apply it.
+    """
+    from app.models.account import ledger_from_balance_cents
+
+    account.balance_anchor_cents = ledger_from_balance_cents(account.type, balance_cents)
+    account.balance_anchor_date = as_of or date.today()
 
 
 def recalculate_account_balance(db: Session, account_id: str, *, commit: bool = True) -> None:

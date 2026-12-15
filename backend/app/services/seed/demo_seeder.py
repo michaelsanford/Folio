@@ -20,6 +20,7 @@ from app.models.transaction import Transaction, TransactionSplit, TransactionSta
 from app.api.categories import seed_default_categories
 from app.api.rules import seed_default_rules
 from app.api.transactions import recalculate_account_balance
+from app.services.ledger.transactions import anchor_account_balance
 from app.services.snapshots.balance_history import backfill_all
 
 
@@ -446,15 +447,6 @@ def seed_canadian_demo_dataset(db: Session, force: bool = False) -> dict:
 
         txns_to_add.extend([t_out, t_in])
 
-    # A. Initial Opening Balances at Day -90
-    add_txn(chequing, 90, "OPENING BALANCE", "Opening Balance", 4500.0, None, None, "Starting ledger balance")
-    add_txn(hisa, 90, "OPENING BALANCE", "Opening Balance", 13500.0, None, None, "Starting HISA savings balance")
-    add_txn(tfsa, 90, "OPENING BALANCE", "Opening Balance", 23000.0, None, m_michael, "Starting TFSA balance")
-    add_txn(rrsp, 90, "OPENING BALANCE", "Opening Balance", 36700.0, None, m_sarah, "Starting RRSP balance")
-    add_txn(visa, 90, "OPENING BALANCE", "Opening Balance", -650.0, None, None, "Starting credit card balance")
-    add_txn(mortgage, 90, "OPENING BALANCE", "Opening Balance", -383450.0, None, None, "Mortgage principal starting balance")
-    add_txn(car_loan, 90, "OPENING BALANCE", "Opening Balance", -26011.46, None, None, "Auto loan starting balance")
-
     # B. Bi-weekly Payroll deposits (every 14 days)
     for days_ago in [84, 70, 56, 42, 28, 14, 0]:
         add_txn(chequing, days_ago, "ADP / ACME TECH PAYROLL", "Acme Tech Payroll", 2850.0, "salary", m_michael)
@@ -646,6 +638,21 @@ def seed_canadian_demo_dataset(db: Session, force: bool = False) -> dict:
 
     # Insert all transactions
     db.add_all(txns_to_add)
+
+    # Opening balances: each account's balance the day before its first demo
+    # transaction (amount owed on liabilities). Anchors, not transactions, so
+    # they don't count as income or spending.
+    opening_day = min(t.transaction_date for t in txns_to_add).date() - timedelta(days=1)
+    for acc, balance in [
+        (chequing, 4500.0),
+        (hisa, 13500.0),
+        (tfsa, 23000.0),
+        (rrsp, 36700.0),
+        (visa, 650.0),
+        (mortgage, 383450.0),
+        (car_loan, 26011.46),
+    ]:
+        anchor_account_balance(acc, to_cents(balance), opening_day)
     db.commit()
 
     # Recalculate account balances so current_balance_cents matches ledger exactly

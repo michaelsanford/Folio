@@ -45,6 +45,8 @@ export interface Account extends Attributed {
   color?: string | null;
   currency: string;
   current_balance: number;
+  /** The date the entered balance is for; later transactions move it. */
+  balance_anchor_date?: string | null;
   credit_limit?: number;
   interest_rate?: number;
   loan_origination_date?: string;
