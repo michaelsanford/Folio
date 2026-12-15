@@ -239,3 +239,12 @@ export const formatNumber = (value: number, maxFractionDigits = 0, prefs: Number
   const body = formatDigits(Math.abs(v), 0, maxFractionDigits, prefs);
   return v < 0 ? `${MINUS}${body}` : body;
 };
+
+/** Escape text for interpolation into an HTML string (e.g. a chart tooltip). */
+export const escapeHtml = (text: unknown): string =>
+  String(text ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");

@@ -599,7 +599,7 @@ def commit_ingestion_batch(
 
             if cat_id:
                 note_key = (item.notes or "").strip() or None
-                learned[(raw_name, note_key)] = (cat_id, norm_name, note_key)
+                learned[(raw_name, note_key)] = (cat_id, norm_name, note_key, target_account.id)
 
         if (committed_count - saved_count) * 2 + len(learned) > TRANSACTION_ROW_BUDGET:
             # Keep the learned rules out of a transaction that is already full.

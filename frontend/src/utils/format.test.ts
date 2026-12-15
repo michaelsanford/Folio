@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_FORMAT_PREFS,
   FORMAT_PRESETS,
+  escapeHtml,
   formatMoney,
   moneyParts,
   formatMoneyCompact,
@@ -160,5 +161,19 @@ describe("moneyParts", () => {
         }
       }
     }
+  });
+});
+
+describe("escapeHtml", () => {
+  it("escapes markup characters so text cannot inject HTML", () => {
+    expect(escapeHtml(`<img src=x onerror="a('b')">&`)).toBe(
+      "&lt;img src=x onerror=&quot;a(&#39;b&#39;)&quot;&gt;&amp;",
+    );
+  });
+
+  it("leaves plain text alone and tolerates missing values", () => {
+    expect(escapeHtml("Rent – March")).toBe("Rent – March");
+    expect(escapeHtml(undefined)).toBe("");
+    expect(escapeHtml(42)).toBe("42");
   });
 });

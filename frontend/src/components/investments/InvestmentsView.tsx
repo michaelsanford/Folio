@@ -8,7 +8,7 @@ import { QuoteBadge, formatQuoteTime } from "./QuoteBadge";
 import { QuoteTicker } from "./QuoteTicker";
 import { isInvestmentAccount } from "../../constants/canadianAccountTypes";
 import { useChartTheme } from "../../hooks/useChartTheme";
-import { formatMoney, formatMoneyCompact, formatNumber } from "../../utils/format";
+import { formatMoney, formatMoneyCompact, formatNumber, escapeHtml } from "../../utils/format";
 import type {
   Account,
   HoldingValuation,
@@ -422,7 +422,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
         ...tooltipBase,
         trigger: "item",
         formatter: (p: any) =>
-          `${p.name}<div style="margin-top:4px;font-family:${chartTheme.figureFontFamily}">${formatMoney(p.value, { currency })} · ${p.percent}%</div>`,
+          `${escapeHtml(p.name)}<div style="margin-top:4px;font-family:${chartTheme.figureFontFamily}">${formatMoney(p.value, { currency })} · ${p.percent}%</div>`,
       },
       series: [
         {
@@ -454,7 +454,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
         ...tooltipBase,
         trigger: "item",
         formatter: (p: any) =>
-          `${p.name}<div style="margin-top:4px;font-family:${chartTheme.figureFontFamily}">${formatMoney(p.value, { currency })} · ${p.percent}%</div>`,
+          `${escapeHtml(p.name)}<div style="margin-top:4px;font-family:${chartTheme.figureFontFamily}">${formatMoney(p.value, { currency })} · ${p.percent}%</div>`,
       },
       series: [
         {
@@ -481,7 +481,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
         formatter: (params: any[]) => {
           const h = rows[params[0]?.dataIndex ?? 0];
           if (!h) return "";
-          return `${h.symbol}<div style="margin-top:4px;font-family:${chartTheme.figureFontFamily}">${formatMoney(h.unrealized_gain, { currency, signed: true })} · ${percent(h.unrealized_gain_pct)}</div>`;
+          return `${escapeHtml(h.symbol)}<div style="margin-top:4px;font-family:${chartTheme.figureFontFamily}">${formatMoney(h.unrealized_gain, { currency, signed: true })} · ${percent(h.unrealized_gain_pct)}</div>`;
         },
       },
       grid: { left: 8, right: 24, bottom: 8, top: 8, containLabel: true },

@@ -5,6 +5,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload, selectinload
 from app.core.batching import batched_commits
 from app.core.database import get_db
+from app.core.visibility import unrestricted
+from app.models.account import Account, AccountVisibility
 from app.models.rule import CategorizationRule, RulePatternType
 from app.models.category import Category
 from app.core.period_lock import open_period
@@ -394,12 +396,27 @@ def seed_default_rules(db: Session):
         db.commit()
 
 
+def _non_household_account_ids(db: Session, account_ids: set[str]) -> set[str]:
+    """Ids among ``account_ids`` whose visibility is not HOUSEHOLD (NULL counts as HOUSEHOLD).
+
+    Rules are readable by the whole household, so a payee seen only on a
+    PRIVATE or TOTALS account must never be turned into one. The lookup runs
+    unrestricted: the answer must not depend on who is asking.
+    """
+    if not account_ids:
+        return set()
+    with unrestricted():
+        accounts = db.query(Account).filter(Account.id.in_(account_ids)).all()
+    return {a.id for a in accounts if a.effective_visibility != AccountVisibility.HOUSEHOLD}
+
+
 def auto_learn_rule(
     db: Session,
     raw_payee: str,
     category_id: str,
     normalized_payee: str | None = None,
     notes: str | None = None,
+    account_id: str | None = None,
 ) -> CategorizationRule | None:
     """
     Adaptive Learning: When a user assigns a category to a transaction,
@@ -414,6 +431,9 @@ def auto_learn_rule(
     permanently committed despite the surrounding rollback.
     """
     if not raw_payee or not category_id:
+        return None
+
+    if account_id is not None and _non_household_account_ids(db, {account_id}):
         return None
 
     cat = db.query(Category).filter(Category.id == category_id).first()
@@ -471,15 +491,25 @@ def auto_learn_rules_bulk(
     # Same outcome as calling auto_learn_rule per entry in order, but with one
     # category query and one rule query per chunk of patterns rather than two
     # queries per entry.
+    # A value may carry a trailing account id as a 4th element; learning from a
+    # non-HOUSEHOLD account is skipped (see _non_household_account_ids).
+    blocked = _non_household_account_ids(
+        db, {v[3] for v in learned.values() if len(v) == 4 and v[3] is not None}
+    )
     entries: list[tuple[str, str, str]] = []
     for key, val in learned.items():
         raw_payee = key[0] if isinstance(key, tuple) else key
-        if len(val) == 3:
+        account_id = None
+        if len(val) == 4:
+            category_id, normalized_payee, notes, account_id = val
+        elif len(val) == 3:
             category_id, normalized_payee, notes = val
         else:
             category_id, normalized_payee = val
             notes = key[1] if isinstance(key, tuple) and len(key) > 1 else None
         if not raw_payee or not category_id:
+            continue
+        if account_id in blocked:
             continue
         extracted = extract_learnable_pattern(raw_payee, normalized_payee=normalized_payee, notes=notes)
         if not extracted:

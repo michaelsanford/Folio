@@ -54,7 +54,7 @@ services:
       # Docker is for local development: the vault lives in the db service's
       # volume and closed-year archives in ./backend/data/archives.
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/health"]
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=4).status == 200 else 1)"]
       interval: 30s
       timeout: 5s
       start_period: 30s

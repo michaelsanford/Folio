@@ -194,7 +194,8 @@ class Settings(BaseSettings):
     # FOLIO_SECRET_KEY / FOLIO_ORIGIN_VERIFY_SECRET, which still work for Docker.
     FOLIO_SESSION_SECRET_ARN: str = os.getenv("FOLIO_SESSION_SECRET_ARN", "")
     FOLIO_ORIGIN_SECRET_ARN: str = os.getenv("FOLIO_ORIGIN_SECRET_ARN", "")
-    SESSION_EXPIRE_DAYS: int = 30
+    # Passphrase sessions slide: they last this long after the last visit.
+    SESSION_EXPIRE_DAYS: int = 7
     JWT_ALGORITHM: str = "HS256"
     
     # AWS Cognito Zero-Trust Identity

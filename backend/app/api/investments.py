@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.core.database import get_db
 from app.core.money import from_cents, to_cents
+from app.core.visibility import is_restricted, unrestricted
 from app.models.account import Account
 from app.models.investment import (
     Holding,
@@ -99,7 +100,16 @@ def _valuation_to_schema(v: dict) -> HoldingValuation:
 
 @router.get("/securities", response_model=list[SecurityResponse])
 def list_securities(db: Session = Depends(get_db)):
-    return db.query(Security).order_by(Security.symbol.asc()).all()
+    query = db.query(Security).order_by(Security.symbol.asc())
+    if not is_restricted():
+        return query.all()
+    # A ticker held only in accounts the viewer can't see would reveal what
+    # those accounts hold. Securities nobody holds are neutral reference data.
+    # (Holding rows are filtered to visible accounts by the request's viewer.)
+    visible = {sid for (sid,) in db.query(Holding.security_id).distinct()}
+    with unrestricted():
+        held_anywhere = {sid for (sid,) in db.query(Holding.security_id).distinct()}
+    return [s for s in query.all() if s.id in visible or s.id not in held_anywhere]
 
 
 @router.post("/securities", response_model=SecurityResponse, status_code=status.HTTP_201_CREATED)

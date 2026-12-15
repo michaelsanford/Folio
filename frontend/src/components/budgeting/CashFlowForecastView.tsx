@@ -5,7 +5,7 @@ import { Money } from "../common/Money";
 import { Stat, Stats } from "../common/Stat";
 import { NumberField } from "../common/NumberField";
 import { useChartTheme } from "../../hooks/useChartTheme";
-import { formatMoney, formatMoneyCompact } from "../../utils/format";
+import { formatMoney, formatMoneyCompact, escapeHtml } from "../../utils/format";
 import type { CashFlowForecastResponse } from "../../types";
 import { api } from "../../services/api";
 import {
@@ -110,7 +110,7 @@ export const CashFlowForecastView: React.FC = () => {
           if (pt.notes.length > 0) {
             html += `<div style="margin-top:6px;padding-top:6px;border-top:1px solid ${chartTheme.gridLineColor};font-size:11px;color:${chartTheme.subtleTextColor}">Scheduled</div>`;
             pt.notes.forEach((note) => {
-              html += `<div style="font-size:11px">${note}</div>`;
+              html += `<div style="font-size:11px">${escapeHtml(note)}</div>`;
             });
           }
           return html;

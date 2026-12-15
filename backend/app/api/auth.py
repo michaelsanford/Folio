@@ -31,6 +31,7 @@ from app.core.security import (
     get_token_from_request,
     hash_password,
     is_auth_configured,
+    local_session_needs_renewal,
     verify_edge_origin,
 )
 
@@ -276,6 +277,15 @@ def get_auth_status(request: Request, response: Response):
     token = get_token_from_request(request)
     payload = decode_access_token(token) if token else None
     if payload is not None:
+        if not settings.is_cognito_enabled and local_session_needs_renewal(payload):
+            # Sliding expiry: a passphrase session lasts SESSION_EXPIRE_DAYS
+            # from the last visit rather than from sign-in.
+            _set_session_cookies(
+                response,
+                request,
+                create_access_token({"sub": payload["sub"]}),
+                settings.SESSION_EXPIRE_DAYS * 86400,
+            )
         return AuthStatusResponse(
             authenticated=True,
             auth_required=True,

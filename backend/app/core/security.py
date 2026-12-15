@@ -1,3 +1,4 @@
+import hashlib
 import secrets
 import logging
 from datetime import datetime, timedelta, timezone
@@ -79,6 +80,20 @@ def check_master_password(password: str) -> bool:
     return False
 
 
+def credential_version() -> str:
+    """Short fingerprint of the current master passphrase hash.
+
+    Local session tokens carry it as ``ver``; changing the passphrase changes
+    it, which signs out every existing session.
+    """
+    secret = settings.FOLIO_MASTER_PASSWORD_HASH or settings.FOLIO_MASTER_PASSWORD or ""
+    return hashlib.sha256(secret.encode("utf-8")).hexdigest()[:16]
+
+
+# A local session is renewed (sliding expiry) once it is this old.
+LOCAL_SESSION_RENEW_AFTER = timedelta(days=1)
+
+
 def create_access_token(data: dict, expires_delta: timedelta | None = None) -> str:
     """Create a signed HS256 JWT access token for local vault authentication."""
     to_encode = data.copy()
@@ -89,6 +104,7 @@ def create_access_token(data: dict, expires_delta: timedelta | None = None) -> s
         "exp": expire,
         "iat": datetime.now(timezone.utc),
         "iss": LOCAL_TOKEN_ISSUER,
+        "ver": credential_version(),
     })
     return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
 
@@ -169,11 +185,25 @@ def decode_access_token(token: str) -> dict | None:
             settings.SECRET_KEY,
             algorithms=[settings.JWT_ALGORITHM],
             issuer=LOCAL_TOKEN_ISSUER,
-            options={"verify_exp": True, "require": ["exp", "iss", "sub"]},
+            options={"verify_exp": True, "require": ["exp", "iss", "sub", "ver"]},
         )
-        return payload
     except (jwt.PyJWTError, Exception):
         return None
+    # Issued before the passphrase last changed: no longer valid.
+    if not secrets.compare_digest(str(payload.get("ver", "")), credential_version()):
+        return None
+    return payload
+
+
+def local_session_needs_renewal(payload: dict) -> bool:
+    """True for a valid local session old enough to be reissued."""
+    if "token_use" in payload or "client_id" in payload:
+        return False
+    issued = payload.get("iat")
+    if not isinstance(issued, (int, float)):
+        return True
+    age = datetime.now(timezone.utc) - datetime.fromtimestamp(issued, timezone.utc)
+    return age >= LOCAL_SESSION_RENEW_AFTER
 
 
 def get_token_from_request(request: Request) -> str | None:

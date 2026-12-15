@@ -30,6 +30,9 @@ from app.services.ingestion.preview_common import (
 from app.services.categorization.normalizer import normalize_payee
 from app.services.categorization.transfer_matcher import find_potential_transfers
 
+# Pages read from one statement; a longer file is read up to here and flagged.
+MAX_PDF_PAGES = 200
+
 # Common line regex patterns in bank/credit card PDF statements
 PDF_LINE_PATTERNS = [
     # 08/15/2026 or 08/15  PAYEE DESCRIPTION  $123.45 or -$123.45 or 123.45 CR
@@ -100,8 +103,19 @@ def parse_pdf_content(
     raw_rows: list[tuple[str, str, float]] = []
     page_texts: list[str] = []
 
+    page_limit_error: ParsedRowError | None = None
+
     with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
-        for page_index, page in enumerate(pdf.pages):
+        all_pages = pdf.pages
+        if len(all_pages) > MAX_PDF_PAGES:
+            page_limit_error = row_error(
+                None,
+                "file",
+                filename,
+                f"This statement has {len(all_pages)} pages; only the first {MAX_PDF_PAGES} were read. "
+                "Split the file and import the remainder separately.",
+            )
+        for page_index, page in enumerate(all_pages[:MAX_PDF_PAGES]):
             # Text extraction is the expensive part; run it only where it is
             # used: the first page (institution / account / period header) and
             # pages whose tables yielded no transactions (line-regex fallback).
@@ -246,7 +260,7 @@ def parse_pdf_content(
 
     parsed_items: list[ParsedTransactionItem] = []
     hashes: list[str] = []
-    row_errors: list[ParsedRowError] = []
+    row_errors: list[ParsedRowError] = [page_limit_error] if page_limit_error else []
     sequencer = HashSequencer()
     # Statement lines usually omit the year ("08/15"): infer it from the
     # statement's own dates rather than assuming the current year.
