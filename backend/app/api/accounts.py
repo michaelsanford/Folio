@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.core.actor import Actor, authorize
 from app.core.batching import delete_in_batches, update_in_batches
 from app.core.database import get_db
+from app.core.money import to_cents
 from app.core.period_lock import PeriodClosedError, locked_before
 from app.core.visibility import is_restricted, totals_scope, unrestricted
 from app.models.household import HouseholdMember
@@ -15,6 +16,7 @@ from app.models.transaction import Transaction, TransactionSplit
 from app.models.account import Account, AccountType, AccountVisibility, LoanCompounding, PaymentFrequency
 from app.models.loan_term import LoanPrepayment, LoanTerm
 from app.schemas.account import AccountCreate, AccountUpdate, AccountResponse
+from app.services.ledger.transactions import anchor_account_balance, recalculate_account_balances
 from app.schemas.loans import (
     AmortizationScheduleResponse,
     LoanPrepaymentCreate,
@@ -196,7 +198,7 @@ def create_account(
     actor: Actor = Depends(authorize),
     db: Session = Depends(get_db),
 ):
-    data = account_in.model_dump(exclude={"owner_member_ids", "visibility", "current_term"})
+    data = account_in.model_dump(exclude={"owner_member_ids", "visibility", "current_term", "balance_as_of_date"})
     # A Canadian fixed-rate mortgage compounds semi-annually; default new mortgage
     # accounts accordingly unless the caller said otherwise.
     if data.get("type") == AccountType.MORTGAGE and "compounding" not in account_in.model_fields_set:
@@ -227,9 +229,20 @@ def create_account(
         )
         account.terms.append(term)
         if ("current_balance" not in account_in.model_fields_set or account.current_balance_cents == 0) and ct.balance_as_of > 0:
-            account.current_balance = ct.balance_as_of
+            # The term's checkpoint is the balance.
+            anchor_account_balance(account, term.balance_as_of_cents, term.balance_as_of_date)
+        elif account.current_balance_cents:
+            anchor_account_balance(
+                account, account.current_balance_cents, account_in.balance_as_of_date or ct.balance_as_of_date
+            )
         _sync_account_from_current_term(account)
+    elif account.current_balance_cents:
+        # The balance entered survives the transactions imported later.
+        anchor_account_balance(account, account.current_balance_cents, account_in.balance_as_of_date)
 
+    if account.balance_anchor_date is not None:
+        db.flush()
+        recalculate_account_balances(db, [account.id], commit=False)
     db.commit()
     db.refresh(account)
     return account
@@ -265,6 +278,8 @@ def update_account(
         raise HTTPException(status_code=404, detail="Account not found")
 
     update_data = account_in.model_dump(exclude_unset=True, exclude={"current_term"})
+    new_balance = update_data.pop("current_balance", None)
+    balance_as_of = update_data.pop("balance_as_of_date", None)
     owner_ids = update_data.pop("owner_member_ids", None)
     visibility = update_data.pop("visibility", None)
     members, visibility = _check_ownership(db, actor, account, owner_ids, visibility)
@@ -275,6 +290,7 @@ def update_account(
     for field, value in update_data.items():
         setattr(account, field, value)
 
+    reanchor = False
     if account_in.current_term is not None and account.type in TERM_LOAN_TYPES:
         ct = account_in.current_term
         term = account.current_term
@@ -306,7 +322,20 @@ def update_account(
             term.term_months = ct.term_months
             term.amortization_months = ct.amortization_months
         _sync_account_from_current_term(account)
+        if term.balance_as_of_cents > 0:
+            # A term loan's balance is its current term's checkpoint.
+            anchor_account_balance(account, term.balance_as_of_cents, term.balance_as_of_date)
+            reanchor = True
+    if not reanchor and new_balance is not None and (
+        to_cents(new_balance) != account.current_balance_cents or balance_as_of is not None
+    ):
+        # A new balance, or the same one for another day: it holds from then on.
+        anchor_account_balance(account, to_cents(new_balance), balance_as_of)
+        reanchor = True
 
+    if reanchor:
+        db.flush()
+        recalculate_account_balances(db, [account.id], commit=False)
     db.commit()
     db.refresh(account)
     return account
@@ -466,9 +495,10 @@ def create_loan_term(
         amortization_months=term_in.amortization_months,
     )
     account.terms.append(term)
-    if term_in.update_account_balance:
-        account.current_balance = term_in.balance_as_of
     db.flush()
+    if term_in.update_account_balance:
+        anchor_account_balance(account, term.balance_as_of_cents, term.balance_as_of_date)
+        recalculate_account_balances(db, [account.id], commit=False)
     _sync_account_from_current_term(account)
     db.commit()
     db.refresh(term)
@@ -498,7 +528,9 @@ def update_loan_term(
         raise HTTPException(status_code=422, detail="Provide either payment or amortization_months")
 
     if term_in.update_account_balance and term.id == account.current_term.id:
-        account.current_balance = term.balance_as_of
+        anchor_account_balance(account, term.balance_as_of_cents, term.balance_as_of_date)
+        db.flush()
+        recalculate_account_balances(db, [account.id], commit=False)
     _sync_account_from_current_term(account)
     db.commit()
     db.refresh(term)

@@ -446,12 +446,12 @@ export const api = {
     const qs = q.toString() ? `?${q.toString()}` : "";
     return request<Account[]>(`/accounts${qs}`);
   },
-  createAccount: (account: Partial<Omit<Account, "current_term">> & { current_term?: LoanTermInput | null }) =>
+  createAccount: (account: Partial<Omit<Account, "current_term">> & { current_term?: LoanTermInput | null; balance_as_of_date?: string }) =>
     request<Account>("/accounts", {
       method: "POST",
       body: JSON.stringify(account),
     }),
-  updateAccount: (id: string, account: Partial<Omit<Account, "current_term">> & { current_term?: LoanTermInput | null }) =>
+  updateAccount: (id: string, account: Partial<Omit<Account, "current_term">> & { current_term?: LoanTermInput | null; balance_as_of_date?: string }) =>
     request<Account>(`/accounts/${id}`, {
       method: "PUT",
       body: JSON.stringify(account),

@@ -448,3 +448,39 @@ describe("AccountsManagerView mortgage frequencies and current term", () => {
     });
   });
 });
+
+describe("AccountsManagerView balance date", () => {
+  const chequing = mockAccounts[1];
+  const lastUpdate = () => vi.mocked(api.updateAccount).mock.calls.at(-1)?.[1] as Record<string, unknown>;
+
+  it("shows an As of date input when editing a chequing account", () => {
+    openEdit(chequing);
+    expect(screen.getByLabelText("As of date")).toBeDefined();
+    expect(screen.getByLabelText("Current balance")).toBeDefined();
+  });
+
+  it("starts from the stored anchor date", () => {
+    openEdit({ ...chequing, balance_anchor_date: "2026-03-31" });
+    expect((screen.getByLabelText("As of date") as HTMLInputElement).value).toBe("2026-03-31");
+  });
+
+  it("does not send the date when only the name changed", async () => {
+    vi.mocked(api.updateAccount).mockClear();
+    openEdit(chequing);
+    fireEvent.change(screen.getByDisplayValue("Joint Chequing"), { target: { value: "Renamed" } });
+    fireEvent.submit(screen.getByRole("button", { name: "Save changes" }).closest("form")!);
+    await waitFor(() => expect(api.updateAccount).toHaveBeenCalled());
+    expect(lastUpdate().name).toBe("Renamed");
+    expect(lastUpdate()).not.toHaveProperty("balance_as_of_date");
+  });
+
+  it("sends the date when the balance changed", async () => {
+    vi.mocked(api.updateAccount).mockClear();
+    openEdit(chequing);
+    fireEvent.change(screen.getByLabelText("Current balance"), { target: { value: "9000" } });
+    fireEvent.change(screen.getByLabelText("As of date"), { target: { value: "2026-03-31" } });
+    fireEvent.submit(screen.getByRole("button", { name: "Save changes" }).closest("form")!);
+    await waitFor(() => expect(api.updateAccount).toHaveBeenCalled());
+    expect(lastUpdate()).toMatchObject({ current_balance: 9000, balance_as_of_date: "2026-03-31" });
+  });
+});

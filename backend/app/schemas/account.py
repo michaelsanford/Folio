@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from pydantic import BaseModel, Field, ConfigDict, field_validator
 from app.core.config import settings
 from app.models.account import AccountType, AccountVisibility, LoanCompounding, PaymentFrequency
@@ -38,6 +38,9 @@ class AccountCreate(AccountBase):
     owner_member_ids: list[str] | None = Field(None, max_length=20)
     visibility: AccountVisibility = AccountVisibility.HOUSEHOLD
     current_term: LoanTermCreate | None = None
+    # The day ``current_balance`` is for (default today). Transactions dated
+    # after it move the balance; earlier ones are taken as already in it.
+    balance_as_of_date: date | None = None
 
 
 class AccountUpdate(BaseModel):
@@ -49,6 +52,8 @@ class AccountUpdate(BaseModel):
     color: str | None = None
     currency: str | None = None
     current_balance: float | None = None
+    # As on AccountCreate. Sent alone with an unchanged balance, it re-dates it.
+    balance_as_of_date: date | None = None
     credit_limit: float | None = None
     interest_rate: float | None = None
     loan_origination_date: datetime | None = None
@@ -79,6 +84,9 @@ class AccountResponse(AccountBase):
     updated_by: str | None = None
     current_term: LoanTermResponse | None = None
     terms: list[LoanTermResponse] = []
+    # The day the entered balance is for; None: the balance is the sum of all
+    # transactions.
+    balance_anchor_date: date | None = None
 
     model_config = ConfigDict(from_attributes=True)
 

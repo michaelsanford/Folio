@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { Plus, Edit2, Trash2, Info, Users, Check, X, Lock, Eye, EyeOff, MoreHorizontal, Palette, type LucideIcon } from "lucide-react";
 import type {
   Account,
@@ -233,10 +233,17 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
 
   const [formData, setFormData] = useState<AccountForm>(() => emptyForm("CHECKING"));
   const estimatedMinimum = estimateMinimumPayment(formData);
+  // Balance and date as the form opened: the date is only sent when one of them changed.
+  const initialBalance = useRef<{ balance: number | null; date: string }>({
+    balance: null,
+    date: todayIsoDate(),
+  });
 
   const handleOpenCreate = () => {
     setEditingAccount(null);
-    setFormData({ ...emptyForm("CHECKING"), owner_member_ids: myMemberId ? [myMemberId] : [] });
+    const form = { ...emptyForm("CHECKING"), owner_member_ids: myMemberId ? [myMemberId] : [] };
+    initialBalance.current = { balance: form.current_balance, date: form.balance_as_of_date };
+    setFormData(form);
     setIsModalOpen(true);
   };
 
@@ -265,7 +272,7 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
     const ct = acc.current_term;
     const totalAmort = ct?.amortization_months ?? acc.loan_term_months ?? null;
     // `|| null` leaves stored zeros blank, so there's no 0 to delete before typing.
-    setFormData({
+    const form: AccountForm = {
       name: acc.name,
       type: acc.type,
       institution: acc.institution || "",
@@ -285,7 +292,7 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
       payment_frequency: ct?.payment_frequency ?? acc.payment_frequency ?? "MONTHLY",
       compounding:
         ct?.compounding ?? acc.compounding ?? (acc.type === "MORTGAGE" ? "SEMI_ANNUAL" : "MONTHLY"),
-      balance_as_of_date: ct?.balance_as_of_date ?? todayIsoDate(),
+      balance_as_of_date: ct?.balance_as_of_date ?? acc.balance_anchor_date ?? todayIsoDate(),
       term_start_date: ct?.start_date ?? "",
       term_length_months: ct?.term_months ?? null,
       amort_years: totalAmort ? Math.floor(totalAmort / 12) || null : null,
@@ -293,7 +300,9 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
       next_payment_date: ct?.next_payment_date ?? "",
       minimum_payment_mode: acc.minimum_payment_percent ? "PERCENT" : "INTEREST",
       minimum_payment_percent: acc.minimum_payment_percent || null,
-    });
+    };
+    initialBalance.current = { balance: form.current_balance, date: form.balance_as_of_date };
+    setFormData(form);
     setIsModalOpen(true);
   };
 
@@ -371,6 +380,11 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const balance = formData.current_balance ?? 0;
+    const anchorChanged =
+      (initialBalance.current.balance ?? 0) !== balance ||
+      initialBalance.current.date !== formData.balance_as_of_date;
+    const sendAnchor = editingAccount ? anchorChanged : balance !== 0;
     const common = {
       name: formData.name,
       institution: formData.institution || undefined,
@@ -379,7 +393,8 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
       ...(sharedHousehold && canChangeVisibility ? { visibility: formData.visibility } : {}),
       icon: formData.icon || null,
       color: formData.color || null,
-      current_balance: formData.current_balance ?? 0,
+      current_balance: balance,
+      ...(sendAnchor ? { balance_as_of_date: formData.balance_as_of_date || todayIsoDate() } : {}),
       ...typeSpecificFields(),
     };
     try {
@@ -885,49 +900,56 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
                 </div>
               </div>
 
-              {/* Balance (split with checkpoint date for term loans) */}
-              {isLoanAccount(formData.type) && !isRevolvingAccount(formData.type) ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label htmlFor="acc-amount-owed" className={fieldLabel}>
-                      Amount owed
-                    </label>
-                    <NumberField
-                      id="acc-amount-owed"
-                      step="0.01"
-                      placeholder="0.00"
-                      value={formData.current_balance}
-                      onValueChange={(v) => setFormData({ ...formData, current_balance: v })}
-                      className={`${inputClass} tabular-nums`}
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="acc-balance-date" className={fieldLabel}>
-                      As of date
-                    </label>
-                    <input
-                      id="acc-balance-date"
-                      type="date"
-                      value={formData.balance_as_of_date}
-                      onChange={(e) =>
-                        setFormData({ ...formData, balance_as_of_date: e.target.value })
-                      }
-                      className={`${inputClass} tabular-nums`}
-                    />
-                  </div>
-                </div>
-              ) : (
+              {/* Balance, with the date it is true for (investments are valued from holdings) */}
+              {getAccountTypeMeta(formData.type).category === "INVESTMENT" ? (
                 <div>
-                  <label className={fieldLabel}>
+                  <label htmlFor="acc-balance" className={fieldLabel}>
                     {isAssetAccount(formData.type) ? "Current balance" : "Amount owed"}
                   </label>
                   <NumberField
+                    id="acc-balance"
                     step="0.01"
                     placeholder="0.00"
                     value={formData.current_balance}
                     onValueChange={(v) => setFormData({ ...formData, current_balance: v })}
                     className={`${inputClass} tabular-nums`}
                   />
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label htmlFor="acc-amount-owed" className={fieldLabel}>
+                        {isAssetAccount(formData.type) ? "Current balance" : "Amount owed"}
+                      </label>
+                      <NumberField
+                        id="acc-amount-owed"
+                        step="0.01"
+                        placeholder="0.00"
+                        value={formData.current_balance}
+                        onValueChange={(v) => setFormData({ ...formData, current_balance: v })}
+                        className={`${inputClass} tabular-nums`}
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="acc-balance-date" className={fieldLabel}>
+                        As of date
+                      </label>
+                      <input
+                        id="acc-balance-date"
+                        type="date"
+                        value={formData.balance_as_of_date}
+                        onChange={(e) =>
+                          setFormData({ ...formData, balance_as_of_date: e.target.value })
+                        }
+                        className={`${inputClass} tabular-nums`}
+                      />
+                    </div>
+                  </div>
+                  <p className="text-xs text-sub mt-1">
+                    The balance on your statement or your bank&apos;s site for that date. Transactions
+                    after it adjust it.
+                  </p>
                 </div>
               )}
 
