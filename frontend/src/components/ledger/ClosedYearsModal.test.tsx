@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import React from "react";
 import { ClosedYearsModal } from "./ClosedYearsModal";
-import { api } from "../../services/api";
+import { api, ApiError } from "../../services/api";
 import { clearSession, setSession } from "../../utils/session";
 import type { PeriodsResponse, YearClosure } from "../../types";
 
@@ -35,18 +35,58 @@ describe("ClosedYearsModal", () => {
     vi.restoreAllMocks();
     vi.spyOn(api.periods, "list").mockResolvedValue(periods);
   });
-  afterEach(() => clearSession());
+  afterEach(() => {
+    clearSession();
+    vi.unstubAllGlobals();
+  });
 
-  it("closes a finished year after confirming", async () => {
+  it("closes a finished year after confirming inline, never with window.confirm", async () => {
     asRole("OWNER");
-    window.confirm = vi.fn(() => true);
+    const confirmSpy = vi.fn(() => true);
+    vi.stubGlobal("confirm", confirmSpy);
     const close = vi.spyOn(api.periods, "close").mockResolvedValue(closure(2025));
     const onChanged = vi.fn();
     render(<ClosedYearsModal onClose={vi.fn()} onChanged={onChanged} />);
     fireEvent.click(await screen.findByRole("button", { name: "Close 2025" }));
+    expect(screen.getByText("Close 2025? This locks its transactions.")).toBeDefined();
+    expect(close).not.toHaveBeenCalled();
+    const confirmButton = screen.getByRole("button", { name: "Confirm, close 2025" });
+    expect(document.activeElement).toBe(confirmButton);
+    fireEvent.click(confirmButton);
     await waitFor(() => expect(close).toHaveBeenCalledWith(2025));
     expect(await screen.findByText("2025 is closed and archived.")).toBeDefined();
     expect(onChanged).toHaveBeenCalled();
+    expect(confirmSpy).not.toHaveBeenCalled();
+  });
+
+  it("goes back to the Close button on Cancel without closing the year", async () => {
+    asRole("OWNER");
+    const close = vi.spyOn(api.periods, "close");
+    render(<ClosedYearsModal onClose={vi.fn()} onChanged={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Close 2025" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByText("Close 2025? This locks its transactions.")).toBeNull();
+    expect(screen.getByRole("button", { name: "Close 2025" })).toBeDefined();
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it("shows a failed close inline in a sentence", async () => {
+    asRole("OWNER");
+    vi.spyOn(api.periods, "close").mockRejectedValue(new ApiError("2025 still has unreviewed imports.", 409));
+    render(<ClosedYearsModal onClose={vi.fn()} onChanged={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Close 2025" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm, close 2025" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Couldn't close 2025. 2025 still has unreviewed imports."
+    );
+  });
+
+  it("is a dialog that closes on Escape", async () => {
+    const onClose = vi.fn();
+    render(<ClosedYearsModal onClose={onClose} onChanged={vi.fn()} />);
+    const dialog = await screen.findByRole("dialog", { name: "Closed years" });
+    fireEvent(dialog, new Event("cancel", { cancelable: true }));
+    expect(onClose).toHaveBeenCalled();
   });
 
   it("offers to reopen only the latest closed year", async () => {

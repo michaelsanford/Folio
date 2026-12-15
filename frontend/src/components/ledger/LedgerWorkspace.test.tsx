@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { cleanup, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import React from "react";
 import { LedgerWorkspace, editStaysInPlace } from "./LedgerWorkspace";
-import { api } from "../../services/api";
+import { api, ApiError } from "../../services/api";
 import type { Account, Category, HouseholdMember, Transaction } from "../../types";
 import { mockViewport } from "../../test/viewport";
 import { setTableColumns } from "../../utils/tableColumnsPref";
@@ -224,7 +224,7 @@ describe("LedgerWorkspace table", () => {
     expect(screen.getByRole("checkbox", { name: "Select all" })).toBeDefined();
     expect(screen.queryByRole("button", { name: "Apply" })).toBeNull();
 
-    fireEvent.click(screen.getByRole("checkbox", { name: "Select Hydro One, 2026-10-25" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select Hydro One, Oct 25, 2026" }));
     expect(screen.getByRole("status").textContent).toBe("1 selected");
     expect(screen.getByRole("button", { name: "Apply" })).toBeDefined();
     expect(screen.getByRole("textbox", { name: "Payee override" })).toBeDefined();
@@ -251,7 +251,7 @@ describe("LedgerWorkspace table", () => {
     renderLedger();
     await screen.findByText("Hydro One");
     fireEvent.click(screen.getByRole("button", { name: "Bulk edit" }));
-    fireEvent.click(screen.getByRole("checkbox", { name: "Select Hydro One, 2026-10-25" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select Hydro One, Oct 25, 2026" }));
     pick(screen.getByRole("button", { name: "Category for selected transactions" }), "Groceries");
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
     await waitFor(() =>
@@ -300,7 +300,7 @@ describe("LedgerWorkspace table", () => {
     expect(screen.getByRole("button", { name: "Category for Hydro One" }).hasAttribute("disabled")).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Bulk edit" }));
     expect(
-      (screen.getByRole("checkbox", { name: "Select Hydro One, 2026-10-25" }) as HTMLInputElement).disabled
+      (screen.getByRole("checkbox", { name: "Select Hydro One, Oct 25, 2026" }) as HTMLInputElement).disabled
     ).toBe(true);
   });
 });
@@ -359,8 +359,8 @@ describe("LedgerWorkspace loading and layout", () => {
 
     const toggle = screen.getByRole("button", { name: "Bulk edit" });
     fireEvent.click(toggle);
-    fireEvent.click(screen.getByRole("checkbox", { name: "Select Hydro One, 2026-10-25" }));
-    fireEvent.click(screen.getByRole("checkbox", { name: "Select Loblaws, 2026-10-25" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select Hydro One, Oct 25, 2026" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select Loblaws, Oct 25, 2026" }));
     expect(screen.getByRole("status").textContent).toBe("2 selected");
     expect(screen.getByRole("button", { name: "Apply" })).toBeDefined();
 
@@ -450,6 +450,9 @@ describe("LedgerWorkspace loading and layout", () => {
 });
 
 
+/** The form inside the open dialog: its Save button sits in the dialog's footer. */
+const dialogForm = () => screen.getByRole("dialog").querySelector("form")!;
+
 describe("LedgerWorkspace saving splits", () => {
   beforeEach(() => {
     mockViewport("desktop");
@@ -465,7 +468,7 @@ describe("LedgerWorkspace saving splits", () => {
     fireEvent.change(screen.getByLabelText("Amount for split 1"), { target: { value: "70" } });
     fireEvent.change(screen.getByLabelText("Amount for split 2"), { target: { value: "50" } });
     pick(screen.getByRole("button", { name: /^Category for split 2/ }), "Groceries");
-    fireEvent.click(screen.getByRole("button", { name: "Save splits" }));
+    fireEvent.submit(dialogForm());
     await waitFor(() =>
       expect(update).toHaveBeenCalledWith("txn-2", {
         splits: [
@@ -476,13 +479,45 @@ describe("LedgerWorkspace saving splits", () => {
     );
   });
 
+  it("signs positive split lines like the expense, so they add up to it", async () => {
+    const update = vi.spyOn(api, "updateTransaction").mockResolvedValue({} as Transaction);
+    renderLedger();
+    await screen.findByText("Hydro One");
+    fireEvent.click(screen.getByRole("button", { name: "Split Loblaws" }));
+    expect(screen.getByRole("dialog", { name: "Split transaction" }).textContent).toContain("Expense of");
+    fireEvent.click(screen.getByRole("button", { name: /Add split/ }));
+    fireEvent.change(screen.getByLabelText("Amount for split 1"), { target: { value: "60" } });
+    fireEvent.change(screen.getByLabelText("Amount for split 2"), { target: { value: "25.5" } });
+    fireEvent.submit(dialogForm());
+    await waitFor(() => expect(update).toHaveBeenCalled());
+    const splits = update.mock.calls[0][1].splits!;
+    expect(splits.map((s) => s.amount)).toEqual([-60, -25.5]);
+    expect(splits.reduce((sum, s) => sum + s.amount, 0)).toBeCloseTo(-85.5, 2);
+  });
+
+  it("says inline when the splits don't add up, and saves nothing", async () => {
+    const alertSpy = vi.fn();
+    vi.stubGlobal("alert", alertSpy);
+    const update = vi.spyOn(api, "updateTransaction");
+    renderLedger();
+    await screen.findByText("Hydro One");
+    fireEvent.click(screen.getByRole("button", { name: "Split Hydro One" }));
+    fireEvent.change(screen.getByLabelText("Amount for split 1"), { target: { value: "100" } });
+    fireEvent.submit(dialogForm());
+    expect(within(screen.getByRole("dialog")).getByRole("alert").textContent).toMatch(/add up to/);
+    expect(update).not.toHaveBeenCalled();
+    expect(alertSpy).not.toHaveBeenCalled();
+  });
+
   it("leaves splits to the server when only the amount changes", async () => {
     const update = vi.spyOn(api, "updateTransaction").mockResolvedValue({} as Transaction);
     renderLedger();
     await screen.findByText("Hydro One");
     fireEvent.click(screen.getByRole("button", { name: "Edit Hydro One" }));
-    fireEvent.change(screen.getByPlaceholderText("-50.00"), { target: { value: "-80" } });
-    fireEvent.submit(screen.getByRole("button", { name: "Save changes" }).closest("form")!);
+    const amount = screen.getByLabelText("Amount") as HTMLInputElement;
+    expect(amount.value).toBe("120");
+    fireEvent.change(amount, { target: { value: "80" } });
+    fireEvent.submit(dialogForm());
     await waitFor(() => expect(update).toHaveBeenCalled());
     expect(update.mock.calls[0][1]).toMatchObject({ amount: -80, splits: undefined });
   });
@@ -492,11 +527,188 @@ describe("LedgerWorkspace saving splits", () => {
     renderLedger();
     await screen.findByText("Hydro One");
     fireEvent.click(screen.getByRole("button", { name: "Edit Loblaws" }));
-    const form = screen.getByRole("button", { name: "Save changes" }).closest("form")!;
+    const form = dialogForm();
     pick(within(form).getByRole("button", { name: /^Category/ }), "Uncategorized");
     fireEvent.submit(form);
     await waitFor(() => expect(update).toHaveBeenCalled());
     expect(update.mock.calls[0][1]).toMatchObject({ splits: [{ category_id: null, amount: -85.5 }] });
+  });
+});
+
+describe("LedgerWorkspace transaction form", () => {
+  const split: Transaction = {
+    ...mockTransactions[0],
+    splits: [
+      { category_id: "cat-1", amount: -60 },
+      { category_id: null, amount: -25.5 },
+    ],
+  };
+
+  beforeEach(() => {
+    mockViewport("desktop");
+  });
+
+  const openAdd = async () => {
+    mockList();
+    renderLedger();
+    await screen.findByText("Hydro One");
+    fireEvent.click(screen.getByRole("button", { name: /Add transaction/ }));
+  };
+
+  it("has a page heading and titles the tab while it's open", async () => {
+    document.title = "Folio";
+    mockList();
+    const { unmount } = renderLedger();
+    expect(screen.getByRole("heading", { level: 1, name: "Ledger" })).toBeDefined();
+    expect(document.title).toBe("Ledger · Folio");
+    await screen.findByText("Hydro One");
+    unmount();
+    expect(document.title).toBe("Folio");
+  });
+
+  it("opens as a dialog, closes on Escape and gives focus back", async () => {
+    mockList();
+    renderLedger();
+    await screen.findByText("Hydro One");
+    const opener = screen.getByRole("button", { name: /Add transaction/ });
+    opener.focus();
+    fireEvent.click(opener);
+    const dialog = screen.getByRole("dialog", { name: "Add transaction" });
+    fireEvent(dialog, new Event("cancel", { cancelable: true }));
+    expect(screen.queryByRole("dialog", { name: "Add transaction" })).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it("saves a new entry as an expense by default: a positive amount stored negative", async () => {
+    const create = vi.spyOn(api, "createTransaction").mockResolvedValue({} as Transaction);
+    await openAdd();
+    const expense = screen.getByRole("button", { name: "Expense" });
+    expect(expense.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "85.50" } });
+    fireEvent.change(screen.getByLabelText("Payee"), { target: { value: "Loblaws" } });
+    pick(within(dialogForm()).getByRole("button", { name: /^Category/ }), "Groceries");
+    fireEvent.submit(dialogForm());
+    await waitFor(() => expect(create).toHaveBeenCalled());
+    expect(create.mock.calls[0][0]).toMatchObject({
+      amount: -85.5,
+      splits: [{ category_id: "cat-1", amount: -85.5 }],
+    });
+  });
+
+  it("saves income as a positive amount", async () => {
+    const create = vi.spyOn(api, "createTransaction").mockResolvedValue({} as Transaction);
+    await openAdd();
+    fireEvent.click(screen.getByRole("button", { name: "Income" }));
+    expect(screen.getByRole("button", { name: "Income" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: "Expense" }).getAttribute("aria-pressed")).toBe("false");
+    fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "2400" } });
+    fireEvent.change(screen.getByLabelText("Payee"), { target: { value: "Payroll" } });
+    fireEvent.submit(dialogForm());
+    await waitFor(() => expect(create).toHaveBeenCalled());
+    expect(create.mock.calls[0][0]).toMatchObject({ amount: 2400, splits: [] });
+  });
+
+  it("preselects income when editing a deposit and shows its size", async () => {
+    vi.spyOn(api, "getTransactions").mockResolvedValue({
+      items: [{ ...mockTransactions[1], id: "txn-3", raw_payee: "Payroll", normalized_payee: "Payroll", amount: 2400 }],
+      total: 1,
+      page: 1,
+      page_size: 50,
+    });
+    renderLedger();
+    await screen.findByText("Payroll");
+    fireEvent.click(screen.getByRole("button", { name: "Edit Payroll" }));
+    expect(screen.getByRole("button", { name: "Income" }).getAttribute("aria-pressed")).toBe("true");
+    expect((screen.getByLabelText("Amount") as HTMLInputElement).value).toBe("2400");
+  });
+
+  it("re-signs the split lines when an expense becomes income at the same size", async () => {
+    vi.spyOn(api, "getTransactions").mockResolvedValue({ items: [split], total: 1, page: 1, page_size: 50 });
+    const update = vi.spyOn(api, "updateTransaction").mockResolvedValue({} as Transaction);
+    renderLedger();
+    await screen.findByText("Loblaws");
+    fireEvent.click(screen.getByRole("button", { name: "Edit Loblaws" }));
+    fireEvent.click(screen.getByRole("button", { name: "Income" }));
+    fireEvent.submit(dialogForm());
+    await waitFor(() => expect(update).toHaveBeenCalled());
+    expect(update.mock.calls[0][1]).toMatchObject({
+      amount: 85.5,
+      splits: [
+        { category_id: "cat-1", amount: 60 },
+        { category_id: null, amount: 25.5 },
+      ],
+    });
+  });
+
+  it("shows a failed save inline, never in an alert(), and keeps the form open", async () => {
+    const alertSpy = vi.fn();
+    vi.stubGlobal("alert", alertSpy);
+    vi.spyOn(api, "createTransaction").mockRejectedValue(
+      new ApiError("The date is in a closed year.", 409)
+    );
+    await openAdd();
+    fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "12" } });
+    fireEvent.change(screen.getByLabelText("Payee"), { target: { value: "Tim Hortons" } });
+    fireEvent.submit(dialogForm());
+    const message = await within(screen.getByRole("dialog")).findByRole("alert");
+    expect(message.textContent).toBe("Couldn't save the transaction. The date is in a closed year.");
+    expect(screen.getByRole("dialog", { name: "Add transaction" })).toBeDefined();
+    expect(alertSpy).not.toHaveBeenCalled();
+  });
+
+  it("disables Save and says Saving… while it saves, so it can't be sent twice", async () => {
+    let finish: (t: Transaction) => void = () => {};
+    const create = vi
+      .spyOn(api, "createTransaction")
+      .mockImplementation(() => new Promise<Transaction>((r) => (finish = r)));
+    await openAdd();
+    fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "12" } });
+    fireEvent.change(screen.getByLabelText("Payee"), { target: { value: "Tim Hortons" } });
+    fireEvent.submit(dialogForm());
+    fireEvent.submit(dialogForm());
+    const saving = await screen.findByRole("button", { name: "Saving…" });
+    expect((saving as HTMLButtonElement).disabled).toBe(true);
+    expect(create).toHaveBeenCalledTimes(1);
+    finish({} as Transaction);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Add transaction" })).toBeNull());
+  });
+
+  it("labels every field in the form", async () => {
+    await openAdd();
+    for (const name of ["Account", "Amount", "Date", "Payee", "Notes (optional)"]) {
+      expect(within(dialogForm()).getByLabelText(name)).toBeDefined();
+    }
+  });
+});
+
+describe("LedgerWorkspace errors", () => {
+  beforeEach(() => {
+    mockViewport("desktop");
+    mockList();
+  });
+
+  it("shows an auto-classify failure inside the dialog, not in an alert()", async () => {
+    const alertSpy = vi.fn();
+    vi.stubGlobal("alert", alertSpy);
+    vi.spyOn(api.classification, "autoClassifyUncategorized").mockRejectedValue(new TypeError("Failed to fetch"));
+    renderLedger();
+    fireEvent.click(screen.getByRole("button", { name: /Auto-classify uncategorized/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Classify uncategorized$/i }));
+    const message = await within(screen.getByRole("dialog")).findByRole("alert");
+    expect(message.textContent).toMatch(/^Couldn't classify the transactions\. Couldn't reach Folio/);
+    expect(alertSpy).not.toHaveBeenCalled();
+  });
+
+  it("reports a failed inline category change as a notice, not an alert()", async () => {
+    const alertSpy = vi.fn();
+    vi.stubGlobal("alert", alertSpy);
+    vi.spyOn(api, "updateTransaction").mockRejectedValue(new ApiError("That category no longer exists.", 404));
+    renderLedger();
+    await screen.findByText("Hydro One");
+    pick(screen.getByRole("button", { name: "Category for Hydro One" }), "Groceries");
+    await waitFor(() => expect(api.updateTransaction).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(alertSpy).not.toHaveBeenCalled();
   });
 });
 

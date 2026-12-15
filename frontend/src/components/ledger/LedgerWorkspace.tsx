@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useMemo, useRef } from "react";
-import { Search, Plus, Split, Trash2, Layers, Sparkles, Pencil, CheckCircle2, X, Lock } from "lucide-react";
+import React, { useState, useEffect, useId, useMemo, useRef } from "react";
+import { Search, Plus, Split, Trash2, Layers, Sparkles, Pencil, CheckCircle2, Lock } from "lucide-react";
 import type { Account, Category, HouseholdMember, Transaction } from "../../types";
-import { api } from "../../services/api";
+import { api, ApiError, errorMessage, reportError } from "../../services/api";
 import { onWriteConflict } from "../../services/notifications";
 import { useIsPhone } from "../../hooks/useMediaQuery";
 import {
@@ -12,15 +12,12 @@ import {
   hairline,
   inputClass,
   loneText,
-  modalOverlay,
-  modalPanel,
   pageStack,
   primaryButton,
   secondaryButton,
   section,
-  sectionSub,
-  sectionTitle,
 } from "../common/ui";
+import { Dialog } from "../common/Dialog";
 import { ActionSheet, DetailList } from "../common/ActionSheet";
 import { Money } from "../common/Money";
 import { NumberField } from "../common/NumberField";
@@ -30,7 +27,7 @@ import { CategoryChip } from "../common/CategoryChip";
 import { MemberName } from "../common/MemberName";
 import { ListRow } from "../common/ListRow";
 import { ToggleChip } from "../common/FilterChips";
-import { formatMoney, formatNumber, todayIsoDate } from "../../utils/format";
+import { formatDate, formatMoney, formatNumber, formatPercent, todayIsoDate } from "../../utils/format";
 import { setShownColumns, useShownColumns } from "../../utils/tableColumnsPref";
 import { useCanEdit, useSession } from "../../hooks/useSession";
 import { attributionLine, getSession, isClosedDate } from "../../utils/session";
@@ -56,6 +53,35 @@ const JOINT = "Joint or unassigned";
 
 /** The date part of an ISO timestamp. */
 const isoDate = (value?: string | null) => value?.split("T")[0] ?? "";
+
+/** A transaction's date for people to read, in their language. */
+const shownDate = (txn: Transaction) => formatDate(txn.transaction_date);
+
+/** Money out or money in: the form takes a positive amount and this choice. */
+export type TxnDirection = "expense" | "income";
+
+/** The stored amount for what was typed: spending is negative, income positive. */
+export const signedAmount = (amount: number | null, direction: TxnDirection): number => {
+  const size = Math.abs(amount ?? 0);
+  return direction === "expense" ? -size : size;
+};
+
+/** "Couldn't save the transaction." and, when there is one, the server's sentence. */
+const failureText = (lead: string, err: unknown): string =>
+  err instanceof ApiError && err.reported ? lead : `${lead} ${errorMessage(err)}`.trim();
+
+/** An error shown next to the action that failed. */
+const InlineError: React.FC<{ message: string | null }> = ({ message }) =>
+  message ? (
+    <p role="alert" className="p-3 rounded-lg bg-negative-subtle text-sm text-negative break-words">
+      {message}
+    </p>
+  ) : null;
+
+const segmentButton = (on: boolean) =>
+  `min-h-11 md:min-h-9 px-4 rounded-md text-base md:text-sm transition-colors cursor-pointer ${
+    on ? "bg-surface text-main font-semibold shadow-sm" : "text-sub hover:text-main"
+  }`;
 
 const payeeOf = (txn: Transaction) => txn.normalized_payee || txn.raw_payee;
 
@@ -116,6 +142,28 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
 }) => {
   const canEdit = useCanEdit();
   const session = useSession();
+  const ids = {
+    search: useId(),
+    account: useId(),
+    txnForm: useId(),
+    splitForm: useId(),
+    txnAccount: useId(),
+    txnDate: useId(),
+    txnAmount: useId(),
+    txnPayee: useId(),
+    txnNotes: useId(),
+    confidence: useId(),
+    useAi: useId(),
+  };
+
+  useEffect(() => {
+    const previous = document.title;
+    document.title = "Ledger · Folio";
+    return () => {
+      document.title = previous;
+    };
+  }, []);
+
   // A row can change when you may edit and its year is not closed.
   const isRowLocked = (txn: Transaction) => isClosedDate(txn.transaction_date, session);
   const canEditRow = (txn: Transaction) => canEdit && !isRowLocked(txn);
@@ -168,7 +216,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
       await loadTransactions();
       onDataModified("all");
     } catch (err) {
-      console.error("Failed to seed demo transactions:", err);
+      reportError(err, "Couldn't load the sample ledger. Try again in a moment.");
     } finally {
       setIsSeedingDemo(false);
     }
@@ -185,16 +233,36 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
 
   // Split Modal State
   const [splitModalTxn, setSplitModalTxn] = useState<Transaction | null>(null);
+  // Split lines are positive amounts; the transaction's sign is applied on save.
   const [modalSplits, setModalSplits] = useState<Array<{ category_id: string; amount: number | null; memo: string }>>([]);
+  const [splitError, setSplitError] = useState<string | null>(null);
+  const [isSavingSplits, setIsSavingSplits] = useState(false);
 
   // Batch Categorize State
   const [batchCategory, setBatchCategory] = useState<string>("");
   const [batchPayee, setBatchPayee] = useState<string>("");
   const [createRuleWithBatch, setCreateRuleWithBatch] = useState(false);
+  const [isApplyingBatch, setIsApplyingBatch] = useState(false);
 
   // Transaction Modal State (Create / Edit)
   const [isTxnModalOpen, setIsTxnModalOpen] = useState(false);
   const [editingTxn, setEditingTxn] = useState<Transaction | null>(null);
+  const [txnError, setTxnError] = useState<string | null>(null);
+  const [isSavingTxn, setIsSavingTxn] = useState(false);
+
+  // One save at a time: state updates land after a fast second click.
+  const savingRef = useRef(false);
+  const runOnce = async (setBusy: (busy: boolean) => void, work: () => Promise<void>) => {
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setBusy(true);
+    try {
+      await work();
+    } finally {
+      savingRef.current = false;
+      setBusy(false);
+    }
+  };
 
   // Auto-Classify Uncategorized State
   const [autoClassifyModalOpen, setAutoClassifyModalOpen] = useState(false);
@@ -202,10 +270,12 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
   const [autoClassifyEnableBedrock, setAutoClassifyEnableBedrock] = useState(false);
   const [isAutoClassifying, setIsAutoClassifying] = useState(false);
   const [autoClassifySummary, setAutoClassifySummary] = useState<string | null>(null);
+  const [autoClassifyError, setAutoClassifyError] = useState<string | null>(null);
 
   const handleConfirmAutoClassify = async () => {
     setIsAutoClassifying(true);
     setAutoClassifySummary(null);
+    setAutoClassifyError(null);
     try {
       const res = await api.classification.autoClassifyUncategorized({
         min_confidence: autoClassifyMinConfidence,
@@ -217,8 +287,8 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
       setAutoClassifySummary(`${classified} transactions classified, ${remaining} remaining uncategorized`);
       loadTransactions();
       onDataModified();
-    } catch (err: any) {
-      alert(`Auto-classification error: ${err.message}`);
+    } catch (err) {
+      setAutoClassifyError(failureText("Couldn't classify the transactions.", err));
     } finally {
       setIsAutoClassifying(false);
     }
@@ -229,7 +299,9 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
     transaction_date: string;
     raw_payee: string;
     normalized_payee: string;
+    /** What was typed: never negative; `direction` carries the sign. */
     amount: number | null;
+    direction: TxnDirection;
     category_id: string;
     notes: string;
     assigned_member_id: string;
@@ -239,6 +311,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
     raw_payee: "",
     normalized_payee: "",
     amount: null,
+    direction: "expense",
     category_id: "",
     notes: "",
     assigned_member_id: "",
@@ -252,11 +325,13 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
       raw_payee: "",
       normalized_payee: "",
       amount: null,
+      direction: "expense",
       category_id: "",
       notes: "",
       // New entries are yours, when you have linked yourself to a member.
       assigned_member_id: getSession().me?.member_id ?? "",
     });
+    setTxnError(null);
     setIsTxnModalOpen(true);
   };
 
@@ -264,16 +339,16 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
     setEditingTxn(txn);
     setTxnFormData({
       account_id: txn.account_id,
-      transaction_date: txn.transaction_date
-        ? txn.transaction_date.split("T")[0]
-        : todayIsoDate(),
+      transaction_date: txn.transaction_date ? isoDate(txn.transaction_date) : todayIsoDate(),
       raw_payee: txn.raw_payee,
       normalized_payee: txn.normalized_payee || "",
-      amount: txn.amount,
+      amount: Math.abs(txn.amount),
+      direction: txn.amount < 0 ? "expense" : "income",
       category_id: txn.splits?.[0]?.category_id || "",
       notes: txn.notes || "",
       assigned_member_id: txn.assigned_member_id || "",
     });
+    setTxnError(null);
     setIsTxnModalOpen(true);
   };
 
@@ -302,8 +377,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
       setLoadError(null);
     } catch (err: any) {
       if (controller.signal.aborted) return;
-      console.error(err);
-      setLoadError(err?.message || "Could not load transactions.");
+      setLoadError(failureText("Couldn't load your transactions.", err));
     } finally {
       if (loadControllerRef.current === controller) {
         loadControllerRef.current = null;
@@ -365,33 +439,36 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
       });
       applyEditedRow(txn, updated);
       onDataModified();
-    } catch (err: any) {
-      alert(`Failed to update category: ${err.message}`);
+    } catch (err) {
+      reportError(err, `Couldn't change the category of ${payeeOf(txn)}. Try again in a moment.`);
     }
   };
 
-  const handleExecuteBatchCategorize = async () => {
+  const handleExecuteBatchCategorize = () => {
     if (!batchCategory) return;
-    try {
-      await api.batchCategorize({
-        transaction_ids: Array.from(selectedTxnIds),
-        category_id: batchCategory,
-        normalized_payee: batchPayee || undefined,
-        create_rule: createRuleWithBatch,
-      });
-      setSelectedTxnIds(new Set());
-      setBatchCategory("");
-      setBatchPayee("");
-      setCreateRuleWithBatch(false);
-      loadTransactions();
-      onDataModified();
-    } catch (err: any) {
-      alert(`Batch update failed: ${err.message}`);
-    }
+    return runOnce(setIsApplyingBatch, async () => {
+      try {
+        await api.batchCategorize({
+          transaction_ids: Array.from(selectedTxnIds),
+          category_id: batchCategory,
+          normalized_payee: batchPayee || undefined,
+          create_rule: createRuleWithBatch,
+        });
+        setSelectedTxnIds(new Set());
+        setBatchCategory("");
+        setBatchPayee("");
+        setCreateRuleWithBatch(false);
+        loadTransactions();
+        onDataModified();
+      } catch (err) {
+        reportError(err, "Couldn't change the selected transactions. Try again in a moment.");
+      }
+    });
   };
 
   const handleOpenSplitModal = (txn: Transaction) => {
     setSplitModalTxn(txn);
+    setSplitError(null);
     if (txn.splits && txn.splits.length > 0) {
       setModalSplits(
         txn.splits.map((s) => ({
@@ -411,55 +488,78 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
     }
   };
 
-  const handleSaveSplits = async () => {
-    if (!splitModalTxn) return;
-    const totalSplit = modalSplits.reduce((acc, s) => acc + (Number(s.amount) || 0), 0);
-    const expected = Math.abs(splitModalTxn.amount);
+  const handleSaveSplits = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const txn = splitModalTxn;
+    if (!txn) return;
+    // Lines are entered as positive amounts and take the transaction's sign,
+    // so they always add up to the signed amount.
+    const totalSplit = modalSplits.reduce((acc, s) => acc + Math.abs(Number(s.amount) || 0), 0);
+    const expected = Math.abs(txn.amount);
 
     if (Math.abs(totalSplit - expected) > 0.009) {
-      alert(
-        `Splits total ${formatMoney(totalSplit)} but the transaction is ${formatMoney(expected)}. They must match.`
+      setSplitError(
+        `The splits add up to ${formatMoney(totalSplit)}, but the transaction is ${formatMoney(expected)}. Make them match to save.`
       );
       return;
     }
 
-    try {
-      const isNeg = splitModalTxn.amount < 0;
-      const updated = await api.updateTransaction(splitModalTxn.id, {
-        splits: modalSplits.map((s) => ({
-          // An uncategorized line is null; the server refuses an empty id.
-          category_id: s.category_id || null,
-          amount: isNeg ? -Math.abs(s.amount ?? 0) : Math.abs(s.amount ?? 0),
-          memo: s.memo || undefined,
-        })),
-      });
-      setSplitModalTxn(null);
-      applyEditedRow(splitModalTxn, updated);
-      onDataModified();
-    } catch (err: any) {
-      alert(`Failed to save splits: ${err.message}`);
-    }
+    return runOnce(setIsSavingSplits, async () => {
+      setSplitError(null);
+      try {
+        const direction: TxnDirection = txn.amount < 0 ? "expense" : "income";
+        const updated = await api.updateTransaction(txn.id, {
+          splits: modalSplits.map((s) => ({
+            // An uncategorized line is null; the server refuses an empty id.
+            category_id: s.category_id || null,
+            amount: signedAmount(s.amount, direction),
+            memo: s.memo || undefined,
+          })),
+        });
+        setSplitModalTxn(null);
+        applyEditedRow(txn, updated);
+        onDataModified();
+      } catch (err) {
+        setSplitError(failureText("Couldn't save the splits.", err));
+      }
+    });
   };
 
-  const handleSaveTransaction = async (e: React.FormEvent) => {
+  const handleSaveTransaction = (e: React.FormEvent) => {
     e.preventDefault();
+    return runOnce(setIsSavingTxn, saveTransaction);
+  };
+
+  const saveTransaction = async () => {
+    setTxnError(null);
+    const amount = signedAmount(txnFormData.amount, txnFormData.direction);
     try {
       if (editingTxn) {
         // Splits are sent only when the category changed (clearing it included).
         // Otherwise the server keeps them, carrying a single split along to a
         // new amount; a split transaction needs the Split dialog for that.
         const categoryChanged = txnFormData.category_id !== (editingTxn.splits?.[0]?.category_id || "");
+        // Expense switched to income (or back) at the same size: the split
+        // lines follow the new sign so they still add up.
+        const onlySignFlipped =
+          isSplitTxn(editingTxn) && amount !== editingTxn.amount && Math.abs(amount + editingTxn.amount) < 0.005;
         const updated = await api.updateTransaction(editingTxn.id, {
           account_id: txnFormData.account_id,
           transaction_date: txnFormData.transaction_date,
           raw_payee: txnFormData.raw_payee,
           normalized_payee: txnFormData.normalized_payee || txnFormData.raw_payee,
-          amount: (txnFormData.amount ?? 0),
+          amount,
           notes: txnFormData.notes || null,
           assigned_member_id: txnFormData.assigned_member_id || null,
           splits: categoryChanged
-            ? [{ category_id: txnFormData.category_id || null, amount: (txnFormData.amount ?? 0) }]
-            : undefined,
+            ? [{ category_id: txnFormData.category_id || null, amount }]
+            : onlySignFlipped
+              ? editingTxn.splits.map((s) => ({
+                  category_id: s.category_id || null,
+                  amount: signedAmount(s.amount, txnFormData.direction),
+                  memo: s.memo || undefined,
+                }))
+              : undefined,
         });
         applyEditedRow(editingTxn, updated);
       } else {
@@ -468,19 +568,17 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
           transaction_date: txnFormData.transaction_date,
           raw_payee: txnFormData.raw_payee,
           normalized_payee: txnFormData.normalized_payee || txnFormData.raw_payee,
-          amount: (txnFormData.amount ?? 0),
+          amount,
           notes: txnFormData.notes || null,
           assigned_member_id: txnFormData.assigned_member_id || undefined,
-          splits: txnFormData.category_id
-            ? [{ category_id: txnFormData.category_id, amount: (txnFormData.amount ?? 0) }]
-            : [],
+          splits: txnFormData.category_id ? [{ category_id: txnFormData.category_id, amount }] : [],
         });
         loadTransactions();
       }
       setIsTxnModalOpen(false);
       onDataModified();
-    } catch (err: any) {
-      alert(`Failed to save transaction: ${err.message}`);
+    } catch (err) {
+      setTxnError(failureText("Couldn't save the transaction.", err));
     }
   };
 
@@ -496,6 +594,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
   const closeAutoClassify = () => {
     setAutoClassifyModalOpen(false);
     setAutoClassifySummary(null);
+    setAutoClassifyError(null);
   };
 
   /* ---------- Table ---------- */
@@ -508,6 +607,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
         <button
           type="button"
           onClick={() => handleOpenSplitModal(txn)}
+          aria-label={`${txn.splits.length} splits for ${payeeOf(txn)}`}
           className="inline-flex items-center gap-1 min-h-9 px-2 rounded-lg bg-surface-subtle text-sm text-sub bg-surface-hover transition-colors cursor-pointer"
         >
           <Layers className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" /> {txn.splits.length} splits
@@ -532,7 +632,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
       nowrap: true,
       render: (txn) => (
         <span className="inline-flex items-center gap-1.5 tabular-nums text-sub">
-          {isoDate(txn.transaction_date)}
+          {shownDate(txn)}
           {isRowLocked(txn) ? <LockMark /> : null}
         </span>
       ),
@@ -541,7 +641,6 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
       key: "account",
       label: "Account",
       priority: 3,
-      nowrap: true,
       render: (txn) => <span className="text-sub">{accountName(txn)}</span>,
     },
     {
@@ -631,8 +730,13 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
         />
         Save as rule
       </label>
-      <button type="button" onClick={handleExecuteBatchCategorize} disabled={!batchCategory} className={primaryButton}>
-        Apply
+      <button
+        type="button"
+        onClick={handleExecuteBatchCategorize}
+        disabled={!batchCategory || isApplyingBatch}
+        className={primaryButton}
+      >
+        {isApplyingBatch ? "Saving…" : "Apply"}
       </button>
     </div>
   ) : null;
@@ -664,8 +768,10 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
 
   return (
     <div className={`max-w-7xl mx-auto ${pageStack}`}>
+      <div className="flex flex-col gap-6">
+      <h1 className="text-3xl md:text-4xl leading-tight font-semibold text-main break-words">Ledger</h1>
       {loadError && (
-        <div className="px-4 py-3 rounded-lg bg-negative-subtle text-base text-negative flex flex-wrap items-center justify-between gap-3">
+        <div role="alert" className="px-4 py-3 rounded-lg bg-negative-subtle text-base text-negative flex flex-wrap items-center justify-between gap-3">
           <span className="min-w-0 break-words">{loadError}</span>
           <button
             type="button"
@@ -685,9 +791,9 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
         {/* Search & filters */}
         <div className="flex flex-wrap items-end gap-x-4 gap-y-3 flex-1 w-full">
           <div className="flex-1 basis-48 min-w-0">
-            <span className={fieldLabel} aria-hidden="true">
+            <label htmlFor={ids.search} className={fieldLabel}>
               Search
-            </span>
+            </label>
             <div className="relative">
               <Search
                 className="w-4 h-4 text-sub absolute left-3 top-1/2 -translate-y-1/2"
@@ -695,6 +801,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
                 aria-hidden="true"
               />
               <input
+                id={ids.search}
                 type="text"
                 placeholder="Payees, notes and amounts"
                 aria-label="Search payees, notes and amounts"
@@ -709,11 +816,11 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
           </div>
 
           <div className="flex-1 basis-40 min-w-0">
-            <label htmlFor="ledger-account-filter" className={fieldLabel}>
+            <label htmlFor={ids.account} className={fieldLabel}>
               Account
             </label>
             <select
-              id="ledger-account-filter"
+              id={ids.account}
               value={selectedAccountId}
               onChange={(e) => {
                 setSelectedAccountId(e.target.value);
@@ -790,6 +897,8 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
         </div>
       </div>
 
+      </div>
+
       {/* Transactions */}
       <section
         className={`${section} transition-opacity ${isRefreshing ? "opacity-60" : ""}`}
@@ -827,7 +936,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
                       title={payeeOf(txn)}
                       amount={txn.amount}
                       signed
-                      meta={[isoDate(txn.transaction_date)]}
+                      meta={[shownDate(txn)]}
                       category={isSplitTxn(txn) ? undefined : categoryOf(txn)}
                       member={member ?? undefined}
                       extra={
@@ -844,7 +953,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
                             type="checkbox"
                             checked={isChecked}
                             onChange={() => handleToggleSelectRow(txn.id)}
-                            aria-label={`Select ${payeeOf(txn)}, ${isoDate(txn.transaction_date)}`}
+                            aria-label={`Select ${payeeOf(txn)}, ${shownDate(txn)}`}
                             className={checkboxClass}
                           />
                         ) : undefined
@@ -880,7 +989,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
             onSelectionChange={(ids: Set<RowId>) => setSelectedTxnIds(new Set([...ids].map(String)))}
             canSelectRow={canEditRow}
             bulkActions={bulkActions}
-            rowLabel={(txn) => `Select ${payeeOf(txn)}, ${isoDate(txn.transaction_date)}`}
+            rowLabel={(txn) => `Select ${payeeOf(txn)}, ${shownDate(txn)}`}
             rowActions={rowActions}
             toListRow={(txn, shown) => {
               const member = memberFor(txn);
@@ -888,7 +997,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
                 title: payeeOf(txn),
                 amount: txn.amount,
                 signed: true,
-                meta: [isoDate(txn.transaction_date)],
+                meta: [shownDate(txn)],
                 category: shown.category && !isSplitTxn(txn) ? categoryOf(txn) : undefined,
                 member: shown.member && member ? member : undefined,
                 extra: (
@@ -937,228 +1046,239 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
         </div>
       </section>
 
-      {/* Split transaction modal */}
+      {/* Split transaction dialog */}
       {splitModalTxn && (
-        <div className={modalOverlay}>
-          <div className={`md:max-w-lg space-y-5 ${modalPanel}`}>
-            <div className="flex items-start justify-between gap-4">
-              <div className="min-w-0">
-                <h3 className={sectionTitle}>Split transaction</h3>
-                <p className={`${sectionSub} break-words`}>
-                  {payeeOf(splitModalTxn)} · Total{" "}
-                  <Money value={Math.abs(splitModalTxn.amount)} tone="plain" />
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSplitModalTxn(null)}
-                aria-label="Close"
-                className={iconButton}
-              >
-                <X className="w-4 h-4" strokeWidth={1.5} />
-              </button>
-            </div>
-
-            <div className="space-y-3">
-              {modalSplits.map((split, idx) => (
-                <div key={idx} className="flex items-center gap-2">
-                  <Picker
-                    className="flex-1"
-                    variant="inline"
-                    ariaLabel={`Category for split ${idx + 1}`}
-                    options={categoryOptions}
-                    value={split.category_id}
-                    onChange={(val) => {
-                      setModalSplits((prev) =>
-                        prev.map((s, i) => (i === idx ? { ...s, category_id: val } : s))
-                      );
-                    }}
-                  />
-
-                  <NumberField
-                    step="0.01"
-                    placeholder="Amount"
-                    aria-label={`Amount for split ${idx + 1}`}
-                    value={split.amount}
-                    onValueChange={(val) => {
-                      setModalSplits((prev) =>
-                        prev.map((s, i) => (i === idx ? { ...s, amount: val } : s))
-                      );
-                    }}
-                    className={`w-28 shrink-0 tabular-nums text-right ${inputClass}`}
-                  />
-
-                  {modalSplits.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setModalSplits(modalSplits.filter((_, i) => i !== idx));
-                      }}
-                      aria-label="Remove split"
-                      className={dangerIconButton}
-                    >
-                      <Trash2 className="w-4 h-4" strokeWidth={1.5} />
-                    </button>
-                  )}
-                </div>
-              ))}
-
-              <button
-                type="button"
-                onClick={() => {
-                  setModalSplits([...modalSplits, { category_id: "", amount: null, memo: "" }]);
-                }}
-                className={`${secondaryButton} -ml-4`}
-              >
-                <Plus className="w-4 h-4" strokeWidth={1.5} /> Add split
-              </button>
-            </div>
-
-            <div className={`flex flex-wrap items-center justify-between gap-3 pt-4 ${hairline}`}>
-              <div className="text-base md:text-sm text-sub">
+        <Dialog
+          title="Split transaction"
+          description={
+            <>
+              {payeeOf(splitModalTxn)} · {splitModalTxn.amount < 0 ? "Expense" : "Income"} of{" "}
+              <Money value={Math.abs(splitModalTxn.amount)} tone="plain" />
+            </>
+          }
+          onClose={() => setSplitModalTxn(null)}
+          dismissOnBackdrop={false}
+          footer={
+            <>
+              <div className="mr-auto text-base md:text-sm text-sub">
                 Split total{" "}
-                <Money value={modalSplits.reduce((sum, s) => sum + (Number(s.amount) || 0), 0)} tone="plain" />
+                <Money
+                  value={modalSplits.reduce((sum, s) => sum + Math.abs(Number(s.amount) || 0), 0)}
+                  tone="plain"
+                />
               </div>
-              <div className="flex gap-2">
-                <button type="button" onClick={() => setSplitModalTxn(null)} className={secondaryButton}>
-                  Cancel
-                </button>
-                <button type="button" onClick={handleSaveSplits} className={primaryButton}>
-                  Save splits
-                </button>
+              <button type="button" onClick={() => setSplitModalTxn(null)} className={secondaryButton}>
+                Cancel
+              </button>
+              <button type="submit" form={ids.splitForm} disabled={isSavingSplits} className={primaryButton}>
+                {isSavingSplits ? "Saving…" : "Save splits"}
+              </button>
+            </>
+          }
+        >
+          <form id={ids.splitForm} onSubmit={handleSaveSplits} className="space-y-3">
+            <p className="text-sm text-sub">
+              Enter each part as a positive amount; together they make up the{" "}
+              {splitModalTxn.amount < 0 ? "expense" : "income"}.
+            </p>
+            {modalSplits.map((split, idx) => (
+              <div key={idx} className="flex flex-wrap items-center gap-2">
+                <Picker
+                  className="flex-1 basis-40 min-w-0"
+                  variant="inline"
+                  ariaLabel={`Category for split ${idx + 1}`}
+                  options={categoryOptions}
+                  value={split.category_id}
+                  onChange={(val) => {
+                    setModalSplits((prev) => prev.map((s, i) => (i === idx ? { ...s, category_id: val } : s)));
+                  }}
+                />
+
+                <NumberField
+                  step="0.01"
+                  min="0"
+                  placeholder="0.00"
+                  aria-label={`Amount for split ${idx + 1}`}
+                  value={split.amount}
+                  onValueChange={(val) => {
+                    const size = val === null ? null : Math.abs(val);
+                    setModalSplits((prev) => prev.map((s, i) => (i === idx ? { ...s, amount: size } : s)));
+                  }}
+                  className={`w-28 shrink-0 tabular-nums text-right ${inputClass}`}
+                />
+
+                {modalSplits.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setModalSplits(modalSplits.filter((_, i) => i !== idx));
+                    }}
+                    aria-label={`Remove split ${idx + 1}${
+                      split.category_id ? ` (${categoryById.get(split.category_id)?.name ?? "category"})` : ""
+                    }`}
+                    className={dangerIconButton}
+                  >
+                    <Trash2 className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
+                  </button>
+                )}
               </div>
-            </div>
-          </div>
-        </div>
+            ))}
+
+            <button
+              type="button"
+              onClick={() => {
+                setModalSplits([...modalSplits, { category_id: "", amount: null, memo: "" }]);
+              }}
+              className={`${secondaryButton} -ml-4`}
+            >
+              <Plus className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" /> Add split
+            </button>
+            <InlineError message={splitError} />
+          </form>
+        </Dialog>
       )}
 
-      {/* Transaction create / edit modal */}
+      {/* Transaction create / edit dialog */}
       {isTxnModalOpen && (
-        <div className={modalOverlay}>
-          <form onSubmit={handleSaveTransaction} className={`md:max-w-md space-y-4 ${modalPanel}`}>
-            <div className="flex items-start justify-between gap-4">
-              <h3 className={`${sectionTitle} min-w-0`}>
-                {editingTxn ? "Edit transaction" : "Add transaction"}
-                {editingTxn && attributionLine(editingTxn.created_by, editingTxn.updated_by) && (
-                  <span className="block font-sans text-sm font-normal text-sub mt-1">
-                    {attributionLine(editingTxn.created_by, editingTxn.updated_by)}
-                  </span>
-                )}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setIsTxnModalOpen(false)}
-                aria-label="Close"
-                className={iconButton}
-              >
-                <X className="w-4 h-4" strokeWidth={1.5} />
-              </button>
-            </div>
-
-            <div className="space-y-4">
-              <div>
-                <label htmlFor="txn-account" className={fieldLabel}>
-                  Account
-                </label>
-                <select
-                  id="txn-account"
-                  value={txnFormData.account_id}
-                  onChange={(e) => setTxnFormData({ ...txnFormData, account_id: e.target.value })}
-                  className={`w-full ${inputClass}`}
-                  required
-                >
-                  {accounts.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name} ({a.institution})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label htmlFor="txn-date" className={fieldLabel}>
-                    Date
-                  </label>
-                  <input
-                    id="txn-date"
-                    type="date"
-                    value={txnFormData.transaction_date}
-                    onChange={(e) =>
-                      setTxnFormData({ ...txnFormData, transaction_date: e.target.value })
-                    }
-                    className={`w-full ${inputClass}`}
-                    required
-                  />
-                </div>
-                <div>
-                  <label className={fieldLabel}>Amount, negative for expenses</label>
-                  <NumberField
-                    step="0.01"
-                    placeholder="-50.00"
-                    value={txnFormData.amount}
-                    onValueChange={(v) => setTxnFormData({ ...txnFormData, amount: v })}
-                    className={`w-full tabular-nums ${inputClass}`}
-                    required
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label htmlFor="txn-payee" className={fieldLabel}>
-                  Payee
-                </label>
-                <input
-                  id="txn-payee"
-                  type="text"
-                  placeholder="Tim Hortons"
-                  value={txnFormData.raw_payee}
-                  onChange={(e) => setTxnFormData({ ...txnFormData, raw_payee: e.target.value })}
-                  className={`w-full ${inputClass}`}
-                  required
-                />
-              </div>
-
-              <Picker
-                label="Category"
-                options={categoryOptions}
-                value={txnFormData.category_id}
-                onChange={(value) => setTxnFormData({ ...txnFormData, category_id: value })}
-              />
-
-              {/* Household member assignment */}
-              <Picker
-                label="Household member"
-                options={[{ value: "", label: JOINT }, ...memberOptions]}
-                value={txnFormData.assigned_member_id}
-                onChange={(value) => setTxnFormData({ ...txnFormData, assigned_member_id: value })}
-              />
-
-              <div>
-                <label htmlFor="txn-notes" className={fieldLabel}>
-                  Notes (optional)
-                </label>
-                <input
-                  id="txn-notes"
-                  type="text"
-                  placeholder="Memo"
-                  value={txnFormData.notes}
-                  onChange={(e) => setTxnFormData({ ...txnFormData, notes: e.target.value })}
-                  className={`w-full ${inputClass}`}
-                />
-              </div>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2">
+        <Dialog
+          title={editingTxn ? "Edit transaction" : "Add transaction"}
+          description={editingTxn ? attributionLine(editingTxn.created_by, editingTxn.updated_by) || undefined : undefined}
+          onClose={() => setIsTxnModalOpen(false)}
+          dismissOnBackdrop={false}
+          footer={
+            <>
               <button type="button" onClick={() => setIsTxnModalOpen(false)} className={secondaryButton}>
                 Cancel
               </button>
-              <button type="submit" className={primaryButton}>
-                {editingTxn ? "Save changes" : "Save transaction"}
+              <button type="submit" form={ids.txnForm} disabled={isSavingTxn} className={primaryButton}>
+                {isSavingTxn ? "Saving…" : editingTxn ? "Save changes" : "Save transaction"}
               </button>
+            </>
+          }
+        >
+          <form id={ids.txnForm} onSubmit={handleSaveTransaction} className="space-y-4">
+            <div>
+              <label htmlFor={ids.txnAccount} className={fieldLabel}>
+                Account
+              </label>
+              <select
+                id={ids.txnAccount}
+                value={txnFormData.account_id}
+                onChange={(e) => setTxnFormData({ ...txnFormData, account_id: e.target.value })}
+                className={`w-full ${inputClass}`}
+                required
+              >
+                {accounts.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name} ({a.institution})
+                  </option>
+                ))}
+              </select>
             </div>
+
+            <div>
+              <label htmlFor={ids.txnAmount} className={fieldLabel}>
+                Amount
+              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <div
+                  role="group"
+                  aria-label="Expense or income"
+                  className="inline-flex gap-1 p-1 rounded-lg bg-surface-subtle"
+                >
+                  {(["expense", "income"] as const).map((direction) => (
+                    <button
+                      key={direction}
+                      type="button"
+                      aria-pressed={txnFormData.direction === direction}
+                      onClick={() => setTxnFormData({ ...txnFormData, direction })}
+                      className={segmentButton(txnFormData.direction === direction)}
+                    >
+                      {direction === "expense" ? "Expense" : "Income"}
+                    </button>
+                  ))}
+                </div>
+                <NumberField
+                  id={ids.txnAmount}
+                  step="0.01"
+                  min="0"
+                  placeholder="0.00"
+                  value={txnFormData.amount}
+                  onValueChange={(v) =>
+                    // A minus typed on a keyboard means spending: keep the size, mark it an expense.
+                    setTxnFormData({
+                      ...txnFormData,
+                      amount: v === null ? null : Math.abs(v),
+                      direction: v !== null && v < 0 ? "expense" : txnFormData.direction,
+                    })
+                  }
+                  className={`flex-1 basis-28 min-w-0 tabular-nums ${inputClass}`}
+                  required
+                />
+              </div>
+            </div>
+
+            <div>
+              <label htmlFor={ids.txnDate} className={fieldLabel}>
+                Date
+              </label>
+              <input
+                id={ids.txnDate}
+                type="date"
+                value={txnFormData.transaction_date}
+                onChange={(e) => setTxnFormData({ ...txnFormData, transaction_date: e.target.value })}
+                className={`w-full ${inputClass}`}
+                required
+              />
+            </div>
+
+            <div>
+              <label htmlFor={ids.txnPayee} className={fieldLabel}>
+                Payee
+              </label>
+              <input
+                id={ids.txnPayee}
+                type="text"
+                placeholder="Tim Hortons"
+                value={txnFormData.raw_payee}
+                onChange={(e) => setTxnFormData({ ...txnFormData, raw_payee: e.target.value })}
+                className={`w-full ${inputClass}`}
+                required
+              />
+            </div>
+
+            <Picker
+              label="Category"
+              options={categoryOptions}
+              value={txnFormData.category_id}
+              onChange={(value) => setTxnFormData({ ...txnFormData, category_id: value })}
+            />
+
+            {/* Household member assignment */}
+            <Picker
+              label="Household member"
+              options={[{ value: "", label: JOINT }, ...memberOptions]}
+              value={txnFormData.assigned_member_id}
+              onChange={(value) => setTxnFormData({ ...txnFormData, assigned_member_id: value })}
+            />
+
+            <div>
+              <label htmlFor={ids.txnNotes} className={fieldLabel}>
+                Notes (optional)
+              </label>
+              <input
+                id={ids.txnNotes}
+                type="text"
+                placeholder="Memo"
+                value={txnFormData.notes}
+                onChange={(e) => setTxnFormData({ ...txnFormData, notes: e.target.value })}
+                className={`w-full ${inputClass}`}
+              />
+            </div>
+
+            <InlineError message={txnError} />
           </form>
-        </div>
+        </Dialog>
       )}
 
       {/* Phone: a transaction's full details and its actions */}
@@ -1188,7 +1308,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
           <DetailList
             items={[
               ["Amount", <Money value={sheetTxn.amount} signed />],
-              ["Date", <span className="tabular-nums">{isoDate(sheetTxn.transaction_date)}</span>],
+              ["Date", <span className="tabular-nums">{shownDate(sheetTxn)}</span>],
               ["Account", accountName(sheetTxn)],
               ["Person", sheetMember ? <MemberName member={sheetMember} /> : JOINT],
               !!sheetTxn.notes && ["Notes", sheetTxn.notes],
@@ -1225,101 +1345,100 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
         <ClosedYearsModal onClose={() => setIsClosedYearsOpen(false)} onChanged={() => onDataModified("all")} />
       )}
 
-      {/* Auto-classify uncategorized confirmation modal */}
+      {/* Auto-classify uncategorized confirmation */}
       {autoClassifyModalOpen && (
-        <div className={modalOverlay}>
-          <div className={`md:max-w-md space-y-4 ${modalPanel}`}>
-            <div className="flex items-start justify-between gap-4">
-              <h3 className={`${sectionTitle} min-w-0`}>Auto-classify uncategorized</h3>
-              <button type="button" onClick={closeAutoClassify} aria-label="Close" className={iconButton}>
-                <X className="w-4 h-4" strokeWidth={1.5} />
+        <Dialog
+          title="Auto-classify uncategorized"
+          onClose={closeAutoClassify}
+          footer={
+            autoClassifySummary ? (
+              <button type="button" onClick={closeAutoClassify} className={primaryButton}>
+                Done
               </button>
-            </div>
-
-            {autoClassifySummary ? (
-              <div className="space-y-4">
-                <div className="p-4 rounded-lg bg-positive-subtle flex items-start gap-3">
-                  <CheckCircle2 className="w-5 h-5 mt-0.5 text-positive shrink-0" strokeWidth={1.5} />
-                  <div className="min-w-0">
-                    <div className="text-base font-semibold text-positive">Auto-classification complete</div>
-                    <div className="mt-1 text-sm text-main break-words">{autoClassifySummary}</div>
-                  </div>
-                </div>
-                <div className="flex justify-end">
-                  <button type="button" onClick={closeAutoClassify} className={primaryButton}>
-                    Done
-                  </button>
-                </div>
-              </div>
             ) : (
-              <div className="space-y-4">
-                <p className="text-base text-sub leading-relaxed">
-                  Folio checks every uncategorized transaction against the four-tier engine (rules,
-                  history, heuristics, then AI) and assigns categories that meet the threshold
-                </p>
+              <>
+                <button
+                  type="button"
+                  onClick={closeAutoClassify}
+                  disabled={isAutoClassifying}
+                  className={secondaryButton}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmAutoClassify}
+                  disabled={isAutoClassifying}
+                  className={primaryButton}
+                >
+                  {isAutoClassifying ? (
+                    <>
+                      <span
+                        aria-hidden="true"
+                        className="w-4 h-4 border-2 border-current/30 border-t-current rounded-full animate-spin"
+                      />
+                      <span>Classifying…</span>
+                    </>
+                  ) : (
+                    <span>Classify uncategorized</span>
+                  )}
+                </button>
+              </>
+            )
+          }
+        >
+          {autoClassifySummary ? (
+            <div role="status" className="p-4 rounded-lg bg-positive-subtle flex items-start gap-3">
+              <CheckCircle2 className="w-5 h-5 mt-0.5 text-positive shrink-0" strokeWidth={1.5} aria-hidden="true" />
+              <div className="min-w-0">
+                <div className="text-base font-semibold text-positive">Auto-classification complete</div>
+                <div className="mt-1 text-sm text-main break-words">{autoClassifySummary}</div>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <p className="text-base text-sub leading-relaxed">
+                Folio checks every uncategorized transaction against the four-tier engine (rules, history,
+                heuristics, then AI) and assigns categories that meet the threshold
+              </p>
 
-                <div className={`pt-4 ${hairline} space-y-3`}>
-                  <div className="flex items-center justify-between">
-                    <label htmlFor="confirmMinConfidence" className="text-base md:text-sm text-main">
-                      Confidence threshold
-                    </label>
-                    <span className="text-base md:text-sm tabular-nums text-main">
-                      {Math.round(autoClassifyMinConfidence * 100)}%
-                    </span>
-                  </div>
-                  <input
-                    id="confirmMinConfidence"
-                    type="range"
-                    min="0.50"
-                    max="0.95"
-                    step="0.05"
-                    value={autoClassifyMinConfidence}
-                    onChange={(e) => setAutoClassifyMinConfidence(parseFloat(e.target.value))}
-                    className="w-full accent-accent-main cursor-pointer"
-                  />
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      id="confirmEnableBedrock"
-                      checked={autoClassifyEnableBedrock}
-                      onChange={(e) => setAutoClassifyEnableBedrock(e.target.checked)}
-                      className={checkboxClass}
-                    />
-                    <label htmlFor="confirmEnableBedrock" className="text-base md:text-sm text-sub cursor-pointer select-none">
-                      Use AI for ambiguous items
-                    </label>
-                  </div>
+              <div className={`pt-4 ${hairline} space-y-3`}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label htmlFor={ids.confidence} className="text-base md:text-sm text-main">
+                    Confidence threshold
+                  </label>
+                  <span className="text-base md:text-sm tabular-nums text-main" aria-hidden="true">
+                    {formatPercent(Math.round(autoClassifyMinConfidence * 100))}
+                  </span>
                 </div>
-
-                <div className="flex justify-end gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setAutoClassifyModalOpen(false)}
-                    disabled={isAutoClassifying}
-                    className={secondaryButton}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleConfirmAutoClassify}
-                    disabled={isAutoClassifying}
-                    className={primaryButton}
-                  >
-                    {isAutoClassifying ? (
-                      <>
-                        <div className="w-4 h-4 border-2 border-current/30 border-t-current rounded-full animate-spin" />
-                        <span>Classifying…</span>
-                      </>
-                    ) : (
-                      <span>Classify uncategorized</span>
-                    )}
-                  </button>
+                <input
+                  id={ids.confidence}
+                  type="range"
+                  min="0.50"
+                  max="0.95"
+                  step="0.05"
+                  value={autoClassifyMinConfidence}
+                  aria-valuetext={formatPercent(Math.round(autoClassifyMinConfidence * 100))}
+                  onChange={(e) => setAutoClassifyMinConfidence(parseFloat(e.target.value))}
+                  className="w-full accent-accent-main cursor-pointer"
+                />
+                <div className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    id={ids.useAi}
+                    checked={autoClassifyEnableBedrock}
+                    onChange={(e) => setAutoClassifyEnableBedrock(e.target.checked)}
+                    className={checkboxClass}
+                  />
+                  <label htmlFor={ids.useAi} className="text-base md:text-sm text-sub cursor-pointer select-none">
+                    Use AI for ambiguous items
+                  </label>
                 </div>
               </div>
-            )}
-          </div>
-        </div>
+              <InlineError message={autoClassifyError} />
+            </div>
+          )}
+        </Dialog>
       )}
     </div>
   );
