@@ -71,8 +71,6 @@ const mockTransactions: Transaction[] = [
     created_at: "2026-10-25T12:00:00Z",
     updated_at: "2026-10-25T12:00:00Z",
     splits: [{ category_id: "cat-1", amount: -85.5 }],
-    confidence_score: 0.92,
-    classification_tier: "EXPLICIT_RULE",
   },
   {
     id: "txn-2",
@@ -166,11 +164,6 @@ describe("LedgerWorkspace household features", () => {
     expect(screen.getByRole("option", { name: "Michael" })).toBeDefined();
     fireEvent.click(screen.getByRole("option", { name: "Sarah" }));
     expect(screen.getByRole("button", { name: /^Household member Sarah/ })).toBeDefined();
-  });
-
-  it("renders the confidence badge for auto-classified transactions", async () => {
-    renderLedger();
-    await waitFor(() => expect(screen.getAllByText("92%").length).toBeGreaterThan(0));
   });
 
   it("opens Auto-classify uncategorized and calls the classification API on confirmation", async () => {

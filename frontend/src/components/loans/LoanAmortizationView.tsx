@@ -490,7 +490,7 @@ export const LoanAmortizationView: React.FC<LoanAmortizationViewProps> = ({
               </p>
             </div>
 
-            <LazyChart option={barOptions} className="h-64" />
+            <LazyChart option={barOptions} ariaLabel="Principal and interest paid each year" className="h-64" />
           </section>
 
           {/* Full / upcoming schedule */}

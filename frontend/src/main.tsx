@@ -12,9 +12,13 @@ import '@fontsource/ibm-plex-mono/400.css'
 import '@fontsource/ibm-plex-mono/500.css'
 import './index.css'
 import App from './App'
+import { ErrorBoundary } from './components/common/ErrorBoundary'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    {/* Anything a view's own boundary doesn't catch: a message, not a blank page. */}
+    <ErrorBoundary fallbackTitle="Folio ran into a problem">
+      <App />
+    </ErrorBoundary>
   </StrictMode>,
 )

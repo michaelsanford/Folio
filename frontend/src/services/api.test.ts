@@ -7,6 +7,10 @@ import {
   setStoredToken,
   setOnUnauthorized,
   WRITE_CONFLICT_MESSAGE,
+  SERVER_ERROR_MESSAGE,
+  NETWORK_ERROR_MESSAGE,
+  errorMessage,
+  reportError,
 } from "./api";
 import { onWriteConflict, subscribeToNotifications } from "./notifications";
 
@@ -214,5 +218,75 @@ describe("statement upload errors", () => {
     const file = new File(["x"], "big.csv", { type: "text/csv" });
 
     await expect(api.uploadStatementPreview(null, file)).rejects.toMatchObject({ status: 413 });
+  });
+});
+
+describe("error messages people can act on", () => {
+  beforeEach(() => {
+    retryPolicy.baseDelayMs = 0;
+    vi.stubGlobal("fetch", vi.fn());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("turns a 422 list into a sentence per field", async () => {
+    vi.mocked(fetch).mockResolvedValue(
+      jsonResponse(422, {
+        detail: [
+          { loc: ["body", "raw_payee"], msg: "String should have at least 1 character", type: "string_too_short" },
+          { loc: ["body", "amount"], msg: "Input should be a valid number", type: "float_parsing" },
+        ],
+      })
+    );
+    const err = (await api.createAccount({ name: "" }).catch((e) => e)) as ApiError;
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err.fieldErrors).toEqual({
+      "raw payee": "Raw payee: string should have at least 1 character.",
+      amount: "Amount: input should be a valid number.",
+    });
+    expect(err.message).toBe("Raw payee: string should have at least 1 character. Amount: input should be a valid number.");
+  });
+
+  it("gives an unexplained server failure one plain sentence, but keeps one the server wrote", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse(500, { detail: "Internal server error" }));
+    const err = (await api.createAccount({ name: "x" }).catch((e) => e)) as ApiError;
+    expect(err.message).toBe(SERVER_ERROR_MESSAGE);
+    expect(errorMessage(err)).toBe(SERVER_ERROR_MESSAGE);
+
+    vi.mocked(fetch).mockResolvedValueOnce(new Response("<html>Bad gateway</html>", { status: 502 }));
+    const gateway = (await api.createAccount({ name: "x" }).catch((e) => e)) as ApiError;
+    expect(gateway.message).toBe(SERVER_ERROR_MESSAGE);
+
+    vi.mocked(fetch).mockResolvedValueOnce(
+      jsonResponse(500, { detail: "Failed to commit transactions. 400 of 1,000 were saved." })
+    );
+    const partial = (await api.createAccount({ name: "x" }).catch((e) => e)) as ApiError;
+    expect(partial.message).toBe("Failed to commit transactions. 400 of 1,000 were saved.");
+  });
+
+  it("reportError skips errors the API layer already showed", async () => {
+    vi.mocked(fetch).mockResolvedValue(jsonResponse(403, { detail: { code: "read_only", message: "View only" } }));
+    const notices: string[] = [];
+    const unsubscribe = subscribeToNotifications((n) => notices.push(n.message));
+    try {
+      const err = (await api.createAccount({ name: "x" }).catch((e) => e)) as ApiError;
+      expect(err.reported).toBe(true);
+      reportError(err);
+      expect(notices).toEqual(["View only"]);
+
+      reportError(new ApiError("That name is taken.", 409));
+      expect(notices).toEqual(["View only", "That name is taken."]);
+      reportError(new TypeError("Failed to fetch"));
+      expect(notices.at(-1)).toBe(NETWORK_ERROR_MESSAGE);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("resolves a 204 to nothing", async () => {
+    vi.mocked(fetch).mockResolvedValue(new Response(null, { status: 204 }));
+    await expect(api.deleteTransaction("t-1")).resolves.toBeUndefined();
   });
 });

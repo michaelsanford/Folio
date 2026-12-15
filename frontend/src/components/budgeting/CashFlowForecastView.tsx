@@ -309,7 +309,7 @@ export const CashFlowForecastView: React.FC = () => {
 
         <div className="h-72 w-full">
           {forecast && forecast.points.length > 0 ? (
-            <LazyChart option={chartOptions} className="h-full" />
+            <LazyChart option={chartOptions} ariaLabel="Projected cash balance over the forecast" className="h-full" />
           ) : (
             <div className={`flex items-center justify-center h-full px-4 text-center ${loneText}`}>
               No cash data to forecast yet

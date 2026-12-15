@@ -1462,3 +1462,9 @@ summary,
     transition-duration: 120ms;
   }
 }
+
+/* The shared Dialog (components/common/Dialog.tsx): the page behind it dims
+   like the other modal backdrops. */
+dialog.folio-dialog::backdrop {
+  background-color: var(--scrim, rgba(0, 0, 0, 0.5));
+}

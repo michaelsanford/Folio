@@ -58,6 +58,20 @@ class LedgerError(Exception):
 # --------------------------------------------------------------------------- balances
 
 
+def _valued_from_holdings(db: Session, accounts: Iterable[Account]) -> set[str]:
+    """Investment accounts with holdings: their balance is the market value the
+    quote revaluation sets (``revalue_accounts``), so transactions never move
+    it. An investment account with no holdings is tracked by its transactions
+    like any other."""
+    from app.models.investment import Holding
+    from app.services.investments.quote_fetcher import INVESTMENT_ACCOUNT_TYPES
+
+    ids = [a.id for a in accounts if a.type in INVESTMENT_ACCOUNT_TYPES]
+    if not ids:
+        return set()
+    return set(db.scalars(select(Holding.account_id).where(Holding.account_id.in_(ids)).distinct()))
+
+
 def recalculate_account_balances(db: Session, account_ids: Iterable[str], *, commit: bool = True) -> dict[str, float]:
     """Recalculate several accounts' balances with one grouped SUM.
 
@@ -99,7 +113,11 @@ def recalculate_account_balances(db: Session, account_ids: Iterable[str], *, com
     )
 
     balances: dict[str, float] = {}
+    from_holdings = _valued_from_holdings(db, accounts)
     for account in accounts:
+        if account.id in from_holdings:
+            balances[account.id] = float(from_cents(account.current_balance_cents))
+            continue
         ledger_cents = (account.balance_anchor_cents or 0) + int(sums.get(account.id) or 0)
         # Liabilities are stored as the positive amount owed.
         balance_cents = balance_from_ledger_cents(account.type, ledger_cents)
@@ -179,7 +197,11 @@ def apply_balance_deltas(db: Session, deltas: Mapping[Account, int]) -> dict[str
 
     today = clock.today()
     balances: dict[str, float] = {}
+    from_holdings = _valued_from_holdings(db, deltas)
     for account, ledger_delta in deltas.items():
+        if account.id in from_holdings:
+            balances[account.id] = float(from_cents(account.current_balance_cents))
+            continue
         # Today's snapshot if there is one, else any: one indexed lookup.
         snapshot = db.scalars(
             select(AccountBalanceSnapshot)

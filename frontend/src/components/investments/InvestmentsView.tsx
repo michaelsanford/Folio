@@ -1042,7 +1042,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
           {returnsChartOptions && (
             <>
               <h3 className="mt-10 text-base font-semibold text-main">Returns by period</h3>
-              <LazyChart option={returnsChartOptions} className="h-56 mt-3" />
+              <LazyChart option={returnsChartOptions} ariaLabel="Monthly returns" className="h-56 mt-3" />
             </>
           )}
         </section>
@@ -1056,7 +1056,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
             <h2 className={sectionTitle}>Allocation by position</h2>
             <p className={sectionSub}>Share of market value. Positions under 3% are grouped</p>
             </div>
-            <LazyChart option={allocationOptions} className="h-64" />
+            <LazyChart option={allocationOptions} ariaLabel="Allocation by holding" className="h-64" />
           </section>
 
           <section className={section}>
@@ -1064,7 +1064,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
             <h2 className={sectionTitle}>Allocation by asset class</h2>
             <p className={sectionSub}>Equity, bonds, cash and the rest</p>
             </div>
-            <LazyChart option={assetClassOptions} className="h-64" />
+            <LazyChart option={assetClassOptions} ariaLabel="Allocation by asset class" className="h-64" />
           </section>
 
           <section className={section}>
@@ -1073,7 +1073,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
             <p className={sectionSub}>Unrealized, against what each position cost</p>
             </div>
             <LazyChart
-              option={gainLossOptions}
+              option={gainLossOptions} ariaLabel="Gain or loss by holding"
               style={{ height: Math.max(160, performance.holdings.length * 28 + 32) }}
             />
           </section>
@@ -1085,7 +1085,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
               How much of the balance you saved, and how much the market added
             </p>
             </div>
-            {growthOptions && <LazyChart option={growthOptions} className="h-64" />}
+            {growthOptions && <LazyChart option={growthOptions} ariaLabel="Portfolio value over time" className="h-64" />}
           </section>
         </div>
       )}
