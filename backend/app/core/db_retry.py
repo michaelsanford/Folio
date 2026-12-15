@@ -8,7 +8,9 @@ entirely, so running the same request again sees the winner's data and gives
 the result the person expected. This middleware therefore:
 
 1. reads the request body into memory (bodies are capped well below Lambda's
-   6 MB payload limit), so the request can be sent to the app again;
+   6 MB payload limit), so the request can be sent to the app again. Reads
+   (GET, HEAD, OPTIONS) and anything outside ``/api`` (static files) go
+   straight through, unbuffered: they carry no body and do not lose write races;
 2. runs the app, holding the response back;
 3. when the exception handler flagged ``state["db_conflict"]``, waits a moment
    and replays, up to ``MAX_ATTEMPTS`` times in all, answering 409
@@ -35,6 +37,10 @@ MAX_ATTEMPTS = 3
 # Base pause before a replay; grows with each attempt, with jitter so two
 # losers do not collide again.
 REPLAY_DELAY_SECONDS = 0.05
+
+# Requests that are never buffered or replayed.
+PASS_THROUGH_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+API_PREFIX = "/api"
 
 CONFLICT_SQLSTATES = frozenset({"40001", "OC000", "OC001"})
 
@@ -69,8 +75,12 @@ class DbRetryMiddleware:
             await self.app(scope, receive, send)
             return
 
-        body = await self._read_body(receive)
         method = scope.get("method", "GET")
+        if method in PASS_THROUGH_METHODS or not scope.get("path", "").startswith(API_PREFIX):
+            await self.app(scope, receive, send)
+            return
+
+        body = await self._read_body(receive)
 
         for attempt in range(1, self.max_attempts + 1):
             # A fresh state per attempt: flags from a lost attempt must not leak.

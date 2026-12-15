@@ -7,7 +7,6 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from typing import Any
 
-import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
@@ -67,6 +66,8 @@ def get_bedrock_client(region: str) -> Any:
         with _client_lock:
             client = _clients.get(region)
             if client is None:
+                import boto3  # lazy: keeps cold start fast
+
                 client = boto3.client("bedrock-runtime", region_name=region, config=BEDROCK_CLIENT_CONFIG)
                 _clients[region] = client
     return client

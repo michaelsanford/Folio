@@ -151,6 +151,42 @@ describe("InvestmentsView quotes", () => {
     fireEvent.click(screen.getByRole("button", { name: /Refresh prices/i }));
     expect(await screen.findByText(/Network connection failure/i)).toBeDefined();
   });
+
+  it("fetches the performance once on mount when the automatic refresh runs, after the new quotes", async () => {
+    let finishRefresh: (r: QuoteRefreshResponse) => void = () => {};
+    vi.mocked(api.fetchAutomatedQuotes).mockImplementationOnce(
+      () => new Promise<QuoteRefreshResponse>((resolve) => { finishRefresh = resolve; })
+    );
+    renderWithTheme(<InvestmentsView accounts={[mockAccount]} onDataModified={vi.fn()} />);
+    await waitFor(() => expect(api.fetchAutomatedQuotes).toHaveBeenCalledTimes(1));
+    // The refresh is about to reload the report, so the page does not load it first.
+    expect(api.getPerformance).not.toHaveBeenCalled();
+    expect(screen.getAllByText("Loading positions…").length).toBeGreaterThan(0);
+
+    finishRefresh(refreshResult());
+    await waitFor(() => expect(api.getPerformance).toHaveBeenCalledTimes(1));
+    expect(api.getPerformance).toHaveBeenCalledWith(mockAccount.id);
+    await screen.findByText(/Quotes updated/);
+    expect(api.getPerformance).toHaveBeenCalledTimes(1);
+  });
+
+  it("still loads once on mount when the automatic refresh fails", async () => {
+    vi.mocked(api.fetchAutomatedQuotes).mockRejectedValueOnce(new Error("offline"));
+    renderWithTheme(<InvestmentsView accounts={[mockAccount]} onDataModified={vi.fn()} />);
+    await waitFor(() => expect(api.getPerformance).toHaveBeenCalledTimes(1));
+    expect(api.getPerformance).toHaveBeenCalledWith(mockAccount.id);
+    await screen.findByRole("heading", { name: "Holdings" });
+    expect(api.getPerformance).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/offline/)).toBeNull();
+  });
+
+  it("fetches the performance once on mount when quotes were already refreshed this session", async () => {
+    sessionStorage.setItem("folio.quotes.autoRefreshed", "1");
+    renderWithTheme(<InvestmentsView accounts={[mockAccount]} onDataModified={vi.fn()} />);
+    await screen.findByRole("heading", { name: "Holdings" });
+    await waitFor(() => expect(api.getPerformance).toHaveBeenCalledTimes(1));
+    expect(api.fetchAutomatedQuotes).not.toHaveBeenCalled();
+  });
 });
 
 describe("summarizeRefresh", () => {

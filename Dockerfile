@@ -43,6 +43,12 @@ COPY backend/ .
 # Copy compiled Frontend PWA into /app/static
 COPY --from=frontend-builder /app/frontend/dist /app/static
 
+# Precompile the application (as root, before USER appuser: the code stays
+# root-owned and read-only to the app) so a cold start imports .pyc files
+# instead of compiling on the first import. PYTHONDONTWRITEBYTECODE is set, so
+# nothing is written at runtime.
+RUN python -m compileall -q app migrations
+
 # Non-root user without a login shell. Only the data directory is writable by
 # it: the application code stays owned by root.
 RUN groupadd -g 1000 appuser && \

@@ -115,35 +115,39 @@ def net_worth_series(
         month_ends.append((month_ref.strftime("%b %Y"), first_of_next - timedelta(days=1)))
     last_end = month_ends[-1][1]
 
-    # One grouped query: the last snapshot of every (account, calendar month) up
-    # to the final month end. This used to be one query per account per month
-    # (12 x accounts) on every dashboard load.
-    month_key = func.to_char(AccountBalanceSnapshot.as_of_date, "YYYY-MM")
+    # Only snapshots that can matter are read: the last one of every (account,
+    # calendar month) inside the window, plus each account's last snapshot
+    # before the window (the balance carried into its first months). Older
+    # history is never loaded, so the dashboard does not slow as years pile up.
+    first_end = month_ends[0][1]
+    window_start = date(first_end.year, first_end.month, 1)
+    account_ids = [a.id for a in accounts]
+    snap = AccountBalanceSnapshot
+
+    month_key = func.to_char(snap.as_of_date, "YYYY-MM")
     latest_per_month = (
-        db.query(
-            AccountBalanceSnapshot.account_id.label("account_id"),
-            func.max(AccountBalanceSnapshot.as_of_date).label("as_of_date"),
-        )
-        .filter(AccountBalanceSnapshot.as_of_date <= last_end)
-        .group_by(AccountBalanceSnapshot.account_id, month_key)
+        db.query(snap.account_id.label("account_id"), func.max(snap.as_of_date).label("as_of_date"))
+        .filter(snap.account_id.in_(account_ids), snap.as_of_date >= window_start, snap.as_of_date <= last_end)
+        .group_by(snap.account_id, month_key)
         .subquery()
     )
-    rows = (
-        db.query(
-            AccountBalanceSnapshot.account_id,
-            AccountBalanceSnapshot.as_of_date,
-            AccountBalanceSnapshot.balance_cents,
-        )
-        .join(
-            latest_per_month,
-            and_(
-                AccountBalanceSnapshot.account_id == latest_per_month.c.account_id,
-                AccountBalanceSnapshot.as_of_date == latest_per_month.c.as_of_date,
-            ),
-        )
-        .order_by(AccountBalanceSnapshot.account_id, AccountBalanceSnapshot.as_of_date)
-        .all()
+    latest_before = (
+        db.query(snap.account_id.label("account_id"), func.max(snap.as_of_date).label("as_of_date"))
+        .filter(snap.account_id.in_(account_ids), snap.as_of_date < window_start)
+        .group_by(snap.account_id)
+        .subquery()
     )
+    rows = []
+    for latest in (latest_before, latest_per_month):
+        rows += (
+            db.query(snap.account_id, snap.as_of_date, snap.balance_cents)
+            .join(
+                latest,
+                and_(snap.account_id == latest.c.account_id, snap.as_of_date == latest.c.as_of_date),
+            )
+            .all()
+        )
+    rows.sort(key=lambda r: (r[0], r[1]))
 
     history: dict[str, tuple[list[date], list[int]]] = {}
     for account_id, as_of, balance_cents in rows:

@@ -120,15 +120,18 @@ describe("App start-up", () => {
 
   it("draws the app at once when this browser was signed in, before the check answers", async () => {
     localStorage.setItem(HINT_KEY, JSON.stringify({ auth_mode: "cognito" }));
-    let answer: (v: typeof signedIn) => void = () => {};
-    vi.spyOn(api.auth, "getStatus").mockReturnValue(new Promise((r) => (answer = r)));
+    let answer: (v: BootstrapResponse) => void = () => {};
+    vi.mocked(api.getBootstrap).mockReturnValue(new Promise((r) => (answer = r)));
+    vi.spyOn(api.auth, "getStatus").mockResolvedValue(signedIn);
 
     render(<App />);
     // The shell (its navigation) is up while the session check is still pending.
     expect(screen.getAllByText("Dashboard").length).toBeGreaterThan(0);
-    expect(api.getBootstrap).not.toHaveBeenCalled();
+    expect(api.getBootstrap).toHaveBeenCalledTimes(1);
+    // With a hint the data is requested directly, without a status call first.
+    expect(api.auth.getStatus).not.toHaveBeenCalled();
 
-    await act(async () => answer(signedIn));
+    await act(async () => answer(bootstrap));
     await waitFor(() => expect(screen.getAllByText("RBC Chequing").length).toBeGreaterThan(0));
   });
 
@@ -177,18 +180,37 @@ describe("App start-up", () => {
 
   it("forgets the hint and shows the sign-in screen when the session has ended", async () => {
     localStorage.setItem(HINT_KEY, JSON.stringify({ auth_mode: "cognito" }));
+    vi.mocked(api.getBootstrap).mockRejectedValue(new ApiError("Unauthorized", 401));
     vi.spyOn(api.auth, "getStatus").mockResolvedValue(signedOut);
 
     render(<App />);
     expect(await screen.findByText(/Sign in with your invited account/)).toBeDefined();
     expect(localStorage.getItem(HINT_KEY)).toBeNull();
-    expect(api.getBootstrap).not.toHaveBeenCalled();
+    // Bootstrap was tried once; status was asked only after the 401.
+    expect(api.getBootstrap).toHaveBeenCalledTimes(1);
+    expect(api.auth.getStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips the status call when a hinted session loads directly", async () => {
+    localStorage.setItem(HINT_KEY, JSON.stringify({ auth_mode: "cognito" }));
+    vi.spyOn(api.auth, "getStatus").mockResolvedValue(signedIn);
+    render(<App />);
+    await waitFor(() => expect(screen.getAllByText("RBC Chequing").length).toBeGreaterThan(0));
+    expect(api.getBootstrap).toHaveBeenCalledTimes(1);
+    expect(api.auth.getStatus).not.toHaveBeenCalled();
+  });
+
+  it("calls status first when there is no hint", async () => {
+    vi.spyOn(api.auth, "getStatus").mockResolvedValue(signedIn);
+    render(<App />);
+    await waitFor(() => expect(screen.getAllByText("RBC Chequing").length).toBeGreaterThan(0));
+    expect(api.auth.getStatus).toHaveBeenCalledTimes(1);
   });
 
   it("reveals the trendline splash for a returning user during a cold start, then exits cleanly", async () => {
     localStorage.setItem(HINT_KEY, JSON.stringify({ auth_mode: "cognito" }));
-    let answer: (v: typeof signedIn) => void = () => {};
-    vi.spyOn(api.auth, "getStatus").mockReturnValue(new Promise((r) => (answer = r)));
+    let answer: (v: BootstrapResponse) => void = () => {};
+    vi.mocked(api.getBootstrap).mockReturnValue(new Promise((r) => (answer = r)));
 
     vi.useFakeTimers();
     try {
@@ -208,7 +230,7 @@ describe("App start-up", () => {
       expect(screen.getAllByText("Folio is waking up…")).toHaveLength(1);
 
       await act(async () => {
-        answer(signedIn);
+        answer(bootstrap);
       });
       await act(async () => {
         await vi.advanceTimersByTimeAsync(1300);

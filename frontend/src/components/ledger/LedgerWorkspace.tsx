@@ -65,6 +65,43 @@ const bankTextOf = (txn: Transaction) =>
 
 const isSplitTxn = (txn: Transaction) => Boolean(txn.splits && txn.splits.length > 1);
 
+/** The list filters a row is shown under. */
+export interface LedgerFilters {
+  categoryId: string;
+  memberId: string;
+  search: string;
+}
+
+/**
+ * Whether an edited row can be put back where it was from the server's copy,
+ * instead of reloading the page. Only when it surely still matches the filters
+ * and keeps its place in the date order: same account, same date and time, and
+ * (under a search) the same payee and notes the server searched.
+ */
+export const editStaysInPlace = (
+  before: Transaction,
+  after: Transaction | null | undefined,
+  filters: LedgerFilters,
+): after is Transaction => {
+  if (!after || after.id !== before.id) return false;
+  if (after.account_id !== before.account_id) return false;
+  if (after.transaction_date !== before.transaction_date) return false;
+  if (filters.categoryId && !after.splits?.some((s) => s.category_id === filters.categoryId)) return false;
+  if (filters.memberId) {
+    const member = after.assigned_member_id ?? null;
+    if (filters.memberId === "unassigned" ? member !== null : member !== filters.memberId) return false;
+  }
+  if (
+    filters.search &&
+    (after.raw_payee !== before.raw_payee ||
+      (after.normalized_payee ?? null) !== (before.normalized_payee ?? null) ||
+      (after.notes ?? null) !== (before.notes ?? null))
+  ) {
+    return false;
+  }
+  return true;
+};
+
 const LockMark: React.FC = () => (
   <span role="img" aria-label="In a closed year" title="In a closed year" className="inline-flex text-sub">
     <Lock size={14} strokeWidth={1.5} aria-hidden="true" />
@@ -340,6 +377,21 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
     };
   }, []);
 
+  // After an edit: patch the row in place from the server's copy when it keeps
+  // its place, otherwise reload the page it may have left or moved within.
+  const applyEditedRow = (before: Transaction, after: Transaction | null | undefined) => {
+    const filters = {
+      categoryId: selectedCategoryId,
+      memberId: selectedMemberId,
+      search: searchQuery,
+    };
+    if (!editStaysInPlace(before, after, filters) || !transactions.some((t) => t.id === before.id)) {
+      void loadTransactions();
+      return;
+    }
+    setTransactions((rows) => rows.map((row) => (row.id === after.id ? { ...row, ...after } : row)));
+  };
+
   const handleToggleSelectRow = (id: string) => {
     const next = new Set(selectedTxnIds);
     if (next.has(id)) {
@@ -352,10 +404,10 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
 
   const handleInlineCategoryChange = async (txn: Transaction, categoryId: string) => {
     try {
-      await api.updateTransaction(txn.id, {
+      const updated = await api.updateTransaction(txn.id, {
         splits: categoryId ? [{ category_id: categoryId, amount: txn.amount }] : [],
       });
-      loadTransactions();
+      applyEditedRow(txn, updated);
       onDataModified();
     } catch (err: any) {
       alert(`Failed to update category: ${err.message}`);
@@ -417,7 +469,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
 
     try {
       const isNeg = splitModalTxn.amount < 0;
-      await api.updateTransaction(splitModalTxn.id, {
+      const updated = await api.updateTransaction(splitModalTxn.id, {
         splits: modalSplits.map((s) => ({
           // An uncategorized line is null; the server refuses an empty id.
           category_id: s.category_id || null,
@@ -426,7 +478,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
         })),
       });
       setSplitModalTxn(null);
-      loadTransactions();
+      applyEditedRow(splitModalTxn, updated);
       onDataModified();
     } catch (err: any) {
       alert(`Failed to save splits: ${err.message}`);
@@ -441,7 +493,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
         // Otherwise the server keeps them, carrying a single split along to a
         // new amount; a split transaction needs the Split dialog for that.
         const categoryChanged = txnFormData.category_id !== (editingTxn.splits?.[0]?.category_id || "");
-        await api.updateTransaction(editingTxn.id, {
+        const updated = await api.updateTransaction(editingTxn.id, {
           account_id: txnFormData.account_id,
           transaction_date: txnFormData.transaction_date,
           raw_payee: txnFormData.raw_payee,
@@ -453,6 +505,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
             ? [{ category_id: txnFormData.category_id || null, amount: (txnFormData.amount ?? 0) }]
             : undefined,
         });
+        applyEditedRow(editingTxn, updated);
       } else {
         await api.createTransaction({
           account_id: txnFormData.account_id,
@@ -466,9 +519,9 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
             ? [{ category_id: txnFormData.category_id, amount: (txnFormData.amount ?? 0) }]
             : [],
         });
+        loadTransactions();
       }
       setIsTxnModalOpen(false);
-      loadTransactions();
       onDataModified();
     } catch (err: any) {
       alert(`Failed to save transaction: ${err.message}`);

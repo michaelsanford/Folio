@@ -115,12 +115,122 @@ def load_active_rules(db: Session) -> list[CategorizationRule]:
     )
 
 
+def _literal_set(anchor_start: bool, patterns: list[str]) -> re2.Set:
+    """An RE2 set matching every literal in ``patterns`` at once.
+
+    Patterns and text are both upper-cased in Python first and matched
+    case-sensitively here, so case folding is exactly ``str.upper()`` (accents,
+    ``ß`` -> ``SS`` and all) as in the per-rule comparison it replaces.
+    """
+    options = re2.Options()
+    options.log_errors = False
+    options.max_mem = 64 << 20
+    literal_set = re2.Set.MatchSet(options) if anchor_start else re2.Set.SearchSet(options)
+    for pattern in patterns:
+        literal_set.Add(re2.escape(pattern))
+    literal_set.Compile()
+    return literal_set
+
+
+class CompiledRules:
+    """Active rules compiled once for evaluating many payees.
+
+    Evaluating a payee used to test every rule in turn. Here EXACT patterns are
+    a dict lookup, all CONTAINS patterns are one RE2 set search and all
+    STARTS_WITH patterns one anchored RE2 set search, each returning every
+    pattern that matches. The winner is still the first rule in list (priority)
+    order that matches and passes its account and amount constraints: the
+    literal hits give the best literal candidate, and REGEX rules are only run
+    while they precede it.
+    """
+
+    __slots__ = (
+        "rules", "_filters", "_exact", "_regex", "_literal_groups",
+    )
+
+    def __init__(self, rules: list[CategorizationRule]):
+        self.rules = list(rules)
+        self._filters: list[tuple[str | None, int | None, int | None]] = []
+        self._exact: dict[str, list[int]] = {}
+        contains: dict[str, list[int]] = {}
+        starts: dict[str, list[int]] = {}
+        self._regex: list[tuple[int, re2._Regexp | None]] = []
+
+        for index, rule in enumerate(self.rules):
+            self._filters.append((rule.target_account_id, rule.min_amount_cents, rule.max_amount_cents))
+            pattern_type = rule.pattern_type
+            if pattern_type == RulePatternType.REGEX:
+                self._regex.append((index, _compile_pattern(rule.pattern)))
+                continue
+            literal = rule.pattern.upper().strip()
+            if pattern_type == RulePatternType.EXACT:
+                self._exact.setdefault(literal, []).append(index)
+            elif pattern_type == RulePatternType.CONTAINS:
+                contains.setdefault(literal, []).append(index)
+            elif pattern_type == RulePatternType.STARTS_WITH:
+                starts.setdefault(literal, []).append(index)
+
+        # (anchored, compiled set, literals, rule indices per literal)
+        self._literal_groups = [
+            (anchored, _literal_set(anchored, list(group)), list(group), list(group.values()))
+            for anchored, group in ((False, contains), (True, starts))
+            if group
+        ]
+
+    def _passes(self, index: int, abs_cents: int | None, account_id: str | None) -> bool:
+        target_account_id, min_cents, max_cents = self._filters[index]
+        if target_account_id and target_account_id != account_id:
+            return False
+        if abs_cents is not None:
+            if min_cents is not None and abs_cents < min_cents:
+                return False
+            if max_cents is not None and abs_cents > max_cents:
+                return False
+        return True
+
+    def first_match(
+        self, raw_payee: str, abs_cents: int | None, account_id: str | None
+    ) -> CategorizationRule | None:
+        """The first rule, in priority order, that applies to this payee."""
+        target_text = raw_payee.upper().strip()
+        candidates: list[int] = list(self._exact.get(target_text, ()))
+        for anchored, literal_set, literals, rule_groups in self._literal_groups:
+            try:
+                hits = literal_set.Match(target_text) or ()
+            except UnicodeEncodeError:
+                # Text RE2 cannot take (a lone surrogate): compare in Python.
+                hits = [
+                    k for k, literal in enumerate(literals)
+                    if (target_text.startswith(literal) if anchored else literal in target_text)
+                ]
+            for hit in hits:
+                candidates.extend(rule_groups[hit])
+
+        best: int | None = None
+        for index in sorted(candidates):
+            if self._passes(index, abs_cents, account_id):
+                best = index
+                break
+
+        for index, compiled in self._regex:
+            if best is not None and index > best:
+                break
+            if (
+                compiled is not None
+                and self._passes(index, abs_cents, account_id)
+                and compiled.search(raw_payee) is not None
+            ):
+                return self.rules[index]
+
+        return self.rules[best] if best is not None else None
+
+
 def evaluate_rules(
     db: Session,
     raw_payee: str,
     amount: float | None = None,
     account_id: str | None = None,
-    rules: list[CategorizationRule] | None = None,
+    rules: list[CategorizationRule] | CompiledRules | None = None,
     semantic: bool = True,
 ) -> RuleMatchResult:
     """
@@ -134,50 +244,26 @@ def evaluate_rules(
 
     if rules is None:
         rules = load_active_rules(db)
+    # Callers evaluating many payees pass a CompiledRules built once
+    # (ClassificationContext does); a plain list is compiled for this call.
+    compiled = rules if isinstance(rules, CompiledRules) else CompiledRules(rules)
 
-    target_text = raw_payee.upper().strip()
     abs_cents = abs(to_cents(amount)) if amount is not None else None
 
-    # Tier 1: Explicit Rules Engine
-    for rule in rules:
-        # Check account constraint
-        if rule.target_account_id and rule.target_account_id != account_id:
-            continue
-
-        # Check amount constraints (absolute amount comparison) if amount is provided
-        if abs_cents is not None:
-            if rule.min_amount_cents is not None and abs_cents < rule.min_amount_cents:
-                continue
-            if rule.max_amount_cents is not None and abs_cents > rule.max_amount_cents:
-                continue
-
-        rule_pattern = rule.pattern.upper().strip()
-        is_match = False
-
-        if rule.pattern_type == RulePatternType.EXACT:
-            is_match = (target_text == rule_pattern)
-        elif rule.pattern_type == RulePatternType.CONTAINS:
-            is_match = (rule_pattern in target_text)
-        elif rule.pattern_type == RulePatternType.STARTS_WITH:
-            is_match = target_text.startswith(rule_pattern)
-        elif rule.pattern_type == RulePatternType.REGEX:
-            is_match = safe_regex_search(rule.pattern, raw_payee)
-
-        if is_match:
-            category = rule.category
-            cat_name = category.name if category else None
-            cat_color = category.color if category else None
-            norm_name = rule.normalized_payee_override or normalize_payee(raw_payee)
-            
-            return RuleMatchResult(
-                matched=True,
-                rule_id=rule.id,
-                category_id=rule.category_id,
-                category_name=cat_name,
-                category_color=cat_color,
-                normalized_payee=norm_name,
-                confidence=1.0,
-            )
+    # Tier 1: Explicit Rules Engine (account and absolute-amount constraints,
+    # then the pattern; first rule in priority order wins)
+    rule = compiled.first_match(raw_payee, abs_cents, account_id)
+    if rule is not None:
+        category = rule.category
+        return RuleMatchResult(
+            matched=True,
+            rule_id=rule.id,
+            category_id=rule.category_id,
+            category_name=category.name if category else None,
+            category_color=category.color if category else None,
+            normalized_payee=rule.normalized_payee_override or normalize_payee(raw_payee),
+            confidence=1.0,
+        )
 
     if not semantic:
         return RuleMatchResult(matched=False)

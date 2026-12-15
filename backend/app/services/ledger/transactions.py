@@ -1,10 +1,17 @@
 """Creating, editing, deleting and linking transactions.
 
 Every mutation here ends in exactly one commit. The row, the payee rule it
-teaches and the recomputed account balances land together or not at all, so
+teaches and the account balances it moves land together or not at all, so
 when ``DbRetryMiddleware`` replays a request after a write conflict there is
 no half-saved first attempt to duplicate (manual transactions have no import
 hash to deduplicate them).
+
+Editing one transaction moves its account's balance by the change in that
+transaction's contribution (``apply_balance_deltas``), with an atomic
+``UPDATE ... SET current_balance_cents = current_balance_cents + delta``: no
+re-sum of the account's history, and two concurrent edits to one account
+cannot lose either update. Imports and repairs re-sum with
+``recalculate_account_balances``.
 
 Changes go through ORM objects, never bulk ``query().delete()``/``update()``,
 so the closed-year lock (``core/period_lock``, a ``before_flush`` listener)
@@ -16,11 +23,12 @@ transactions; the two must agree.
 """
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
-from datetime import date, datetime, time, timedelta
+from collections.abc import Iterable, Mapping, Sequence
+from datetime import UTC, date, datetime, time, timedelta
 
-from sqlalchemy import case, func, literal, or_, select
+from sqlalchemy import case, func, literal, or_, select, update
 from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm.attributes import set_committed_value
 
 from app.core import clock
 from app.core.money import from_cents, to_cents
@@ -124,6 +132,93 @@ def recalculate_account_balance(db: Session, account_id: str, *, commit: bool = 
     recalculate_account_balances(db, [account_id], commit=commit)
 
 
+def _counted_from(account: Account) -> datetime | None:
+    """The first moment whose transactions move the balance: midnight after
+    the anchor day (``None``: every transaction counts)."""
+    if account.balance_anchor_date is None:
+        return None
+    return datetime.combine(account.balance_anchor_date + timedelta(days=1), time.min)
+
+
+def _as_stored(value: datetime | date) -> datetime:
+    """A transaction date as the database holds it: naive UTC wall time (the
+    connection's time zone, core/database.py), a bare date at midnight."""
+    if isinstance(value, datetime):
+        if value.tzinfo is not None:
+            value = value.astimezone(UTC).replace(tzinfo=None)
+        return value
+    return datetime.combine(value, time.min)
+
+
+def ledger_contribution(account: Account, amount_cents: int, transaction_date: datetime | date) -> int:
+    """What one transaction adds to its account's ledger sum: its amount if it
+    is dated after the anchor day, else nothing (the anchor already holds it).
+    Same rule as ``recalculate_account_balances``."""
+    cutoff = _counted_from(account)
+    if cutoff is not None and _as_stored(transaction_date) < cutoff:
+        return 0
+    return amount_cents
+
+
+def apply_balance_deltas(db: Session, deltas: Mapping[Account, int]) -> dict[str, float]:
+    """Move each account's balance by a change in its ledger sum (cash-flow
+    sign) and record today's snapshot. Flush-only: the caller commits.
+
+    The balance is moved in the database, ``current_balance_cents + delta``,
+    not read, changed and written back, so a concurrent edit to the same
+    account is never lost.
+
+    A delta is only meaningful on a balance already derived from the ledger.
+    Every derivation (``recalculate_account_balances``, this function) records
+    a snapshot, so an account with none -- new, or whose balance was set
+    directly -- is summed once with ``recalculate_account_balances`` instead.
+    Returns ``{account_id: balance_dollars}``.
+    """
+    from app.models.account import balance_from_ledger_cents
+    from app.models.snapshot import AccountBalanceSnapshot
+
+    today = clock.today()
+    balances: dict[str, float] = {}
+    for account, ledger_delta in deltas.items():
+        # Today's snapshot if there is one, else any: one indexed lookup.
+        snapshot = db.scalars(
+            select(AccountBalanceSnapshot)
+            .where(AccountBalanceSnapshot.account_id == account.id)
+            .order_by((AccountBalanceSnapshot.as_of_date == today).desc())
+            .limit(1)
+        ).first()
+        if snapshot is None:
+            balances.update(recalculate_account_balances(db, [account.id], commit=False))
+            continue
+
+        balance_delta = balance_from_ledger_cents(account.type, ledger_delta)
+        if balance_delta:
+            stmt = (
+                update(Account)
+                .where(Account.id == account.id)
+                .values(current_balance_cents=Account.current_balance_cents + balance_delta)
+                .returning(Account.current_balance_cents)
+                .execution_options(synchronize_session=False)
+            )
+            balance_cents = db.execute(stmt).scalar_one()
+            # Already in the database: keep the ORM from writing it back.
+            set_committed_value(account, "current_balance_cents", balance_cents)
+        else:
+            balance_cents = account.current_balance_cents
+
+        if snapshot.as_of_date == today:
+            snapshot.balance_cents = balance_cents
+        else:
+            db.add(AccountBalanceSnapshot(account_id=account.id, as_of_date=today, balance_cents=balance_cents))
+        balances[account.id] = float(from_cents(balance_cents))
+    db.flush()
+    return balances
+
+
+def _add_delta(deltas: dict[Account, int], account: Account, cents: int) -> None:
+    deltas[account] = deltas.get(account, 0) + cents
+
+
 # --------------------------------------------------------------------------- splits
 
 
@@ -188,16 +283,23 @@ def _visible_transaction(db: Session, transaction_id: str) -> Transaction | None
     )
 
 
-def _require_visible_account(db: Session, account_id: str) -> None:
-    if not db.query(Account.id).filter(Account.id == account_id).first():
+def _require_visible_account(db: Session, account_id: str) -> Account:
+    account = db.query(Account).filter(Account.id == account_id).first()
+    if account is None:
         raise LedgerError(NOT_FOUND, "Account not found")
+    return account
+
+
+def _account_of(db: Session, txn: Transaction) -> Account:
+    # Visible: the transaction was loaded through the visibility filter.
+    return db.get(Account, txn.account_id)
 
 
 # --------------------------------------------------------------------------- mutations
 
 
 def create_transaction(db: Session, data: TransactionCreate) -> Transaction:
-    _require_visible_account(db, data.account_id)
+    account = _require_visible_account(db, data.account_id)
 
     txn = Transaction(**data.model_dump(exclude={"splits"}))
     txn.splits = _build_splits(db, data.splits, txn.amount_cents)
@@ -205,7 +307,7 @@ def create_transaction(db: Session, data: TransactionCreate) -> Transaction:
     db.flush()  # The closed-year lock runs here.
 
     _learn_from(db, txn)
-    recalculate_account_balances(db, [txn.account_id], commit=False)
+    apply_balance_deltas(db, {account: ledger_contribution(account, txn.amount_cents, txn.transaction_date)})
     db.commit()
     db.refresh(txn)
     return txn
@@ -221,10 +323,12 @@ def update_transaction(db: Session, transaction_id: str, data: TransactionUpdate
         for field, value in data.model_dump(exclude={"splits"}, exclude_unset=True).items()
         if value is not None or field not in _REQUIRED_FIELDS
     }
-    old_account_id = txn.account_id
+    old_account = _account_of(db, txn)
+    old_contribution = ledger_contribution(old_account, txn.amount_cents, txn.transaction_date)
+    new_account = old_account
     new_account_id = changes.get("account_id")
-    if new_account_id is not None and new_account_id != old_account_id:
-        _require_visible_account(db, new_account_id)
+    if new_account_id is not None and new_account_id != old_account.id:
+        new_account = _require_visible_account(db, new_account_id)
 
     amount_cents = to_cents(changes["amount"]) if "amount" in changes else txn.amount_cents
 
@@ -253,7 +357,10 @@ def update_transaction(db: Session, transaction_id: str, data: TransactionUpdate
     db.flush()
 
     _learn_from(db, txn)
-    recalculate_account_balances(db, [old_account_id, txn.account_id], commit=False)
+    deltas: dict[Account, int] = {}
+    _add_delta(deltas, old_account, -old_contribution)
+    _add_delta(deltas, new_account, ledger_contribution(new_account, txn.amount_cents, txn.transaction_date))
+    apply_balance_deltas(db, deltas)
     db.commit()
     db.refresh(txn)
     return txn
@@ -263,13 +370,14 @@ def delete_transaction(db: Session, transaction_id: str) -> None:
     txn = _visible_transaction(db, transaction_id)
     if txn is None:
         raise LedgerError(NOT_FOUND, "Transaction not found")
-    account_id = txn.account_id
+    account = _account_of(db, txn)
+    contribution = ledger_contribution(account, txn.amount_cents, txn.transaction_date)
     # The serverless database has no ON DELETE SET NULL: clear the partner's
     # pointer here so it stops counting as a transfer.
     _detach_partners(db, [txn])
     db.delete(txn)
     db.flush()
-    recalculate_account_balances(db, [account_id], commit=False)
+    apply_balance_deltas(db, {account: -contribution})
     db.commit()
 
 

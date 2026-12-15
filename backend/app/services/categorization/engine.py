@@ -5,7 +5,8 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from app.api.rules import auto_learn_rule
+from app.api.rules import _learned_rules_for, auto_learn_rule, auto_learn_rules_bulk
+from app.services.categorization.generic_payees import extract_learnable_pattern
 from app.core.config import settings
 from app.models.category import Category
 from app.models.rule import CategorizationRule
@@ -21,7 +22,11 @@ from app.services.categorization.historical_matcher import (
     find_historical_fallback,
 )
 from app.services.categorization.normalizer import normalize_payee
-from app.services.categorization.rules_engine import evaluate_rules, load_active_rules
+from app.services.categorization.rules_engine import (
+    CompiledRules,
+    evaluate_rules,
+    load_active_rules,
+)
 from app.services.categorization.semantic_classifier import classify_by_semantic_heuristics
 
 logger = logging.getLogger("folio.classification")
@@ -101,6 +106,14 @@ class ClassificationContext:
     categories_by_id: dict[str, Category]
     history: HistoryIndex
     _summary: list[dict[str, Any]] | None = field(default=None, repr=False)
+    _compiled_rules: CompiledRules | None = field(default=None, repr=False)
+
+    @property
+    def compiled_rules(self) -> CompiledRules:
+        """``rules`` compiled once (exact dict, combined literal matchers)."""
+        if self._compiled_rules is None:
+            self._compiled_rules = CompiledRules(self.rules)
+        return self._compiled_rules
 
     @classmethod
     def build(cls, db: Session, *, full_history: bool = False) -> "ClassificationContext":
@@ -211,7 +224,7 @@ def _match_tier1_rule(
         return None
     # semantic=False: only an explicit rule counts here; the keyword tier runs
     # later as tier 3, so evaluating it now was wasted work (and a query).
-    rule_match = evaluate_rules(ctx.db, text, amount, account_id, rules=ctx.rules, semantic=False)
+    rule_match = evaluate_rules(ctx.db, text, amount, account_id, rules=ctx.compiled_rules, semantic=False)
     if rule_match.matched and rule_match.rule_id is not None:
         return ClassificationResult(
             matched=True,
@@ -545,7 +558,10 @@ class ClassificationEngine:
             bedrock_inputs = [item for _, item, _ in pending_bedrock]
             bedrock_results = classify_with_bedrock(bedrock_inputs, ctx.bedrock_category_summary())
 
-            rules_to_commit = False
+            # Learned payees are saved together after the loop (one category
+            # and one rule query per batch rather than two per row).
+            learned: dict = {}
+            learned_pattern: dict[int, tuple[str, str]] = {}
             for b_idx, (orig_idx, item, norm) in enumerate(pending_bedrock):
                 if b_idx >= len(bedrock_results):
                     break
@@ -556,17 +572,13 @@ class ClassificationEngine:
                 if not cat:
                     continue
                 learned_norm = b_res.normalized_payee or norm
-                learned_rule = None
                 if persist:
-                    learned_rule = auto_learn_rule(
-                        db,
-                        item.get("raw_payee", ""),
-                        cat.id,
-                        learned_norm,
-                        notes=item.get("notes"),
-                        account_id=item.get("account_id"),
-                    )
-                    rules_to_commit = True
+                    raw = item.get("raw_payee", "") or ""
+                    notes = item.get("notes")
+                    learned[(raw, notes)] = (cat.id, learned_norm, notes, item.get("account_id"))
+                    extracted = extract_learnable_pattern(raw, normalized_payee=learned_norm, notes=notes)
+                    if extracted:
+                        learned_pattern[orig_idx] = (extracted[0], cat.id)
                 results[orig_idx] = ClassificationResult(
                     matched=True,
                     category_id=cat.id,
@@ -576,9 +588,15 @@ class ClassificationEngine:
                     confidence=b_res.confidence,
                     tier=ClassificationTier.BEDROCK_AI,
                     reason=f"AI: {b_res.reasoning}",
-                    rule_id=learned_rule.id if learned_rule else None,
                 )
-            if rules_to_commit:
+            if learned and auto_learn_rules_bulk(db, learned):
+                # Each result points at the rule it taught, when one was saved
+                # for that category (none for a private account's payee).
+                rules = _learned_rules_for(db, list({pat for pat, _ in learned_pattern.values()}))
+                for orig_idx, (pattern, category_id) in learned_pattern.items():
+                    rule = rules.get(pattern)
+                    if rule is not None and rule.category_id == category_id:
+                        results[orig_idx].rule_id = rule.id
                 db.commit()
 
         # Tier 5: Fill any remaining slots with UNCLASSIFIED

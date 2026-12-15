@@ -336,3 +336,137 @@ def test_full_index_is_one_query(history_db):
     finally:
         event.remove(engine, "before_cursor_execute", _count)
     assert count[0] == 1
+
+
+# --------------------------------------------------------------------------- prefix / 4-gram index
+
+from app.services.categorization.history_index import _like_matcher, _PayeeMaps, payee_lookup_spec  # noqa: E402
+
+EDGE_MERCHANTS = [
+    "AAAAAAAA", "aaaa", "ABABABAB CAFE", "ababab", "BANANA BANANA", "İSTANBUL KEBAB", "istanbul kebab",
+    "DÉPANNEUR CHEZ ÉLISE", "depanneur chez elise", "Ça va bien", "ÇA VA", "100%_PURE JUICE", "100% PURE",
+    "TIM HORTONS #0042", "Tim", "TIMS", "ab", "Q", "XX_YY", "Œuvre d'art", "STRASSE", "Straße Bäckerei",
+]
+EDGE_QUERIES = EDGE_MERCHANTS + [
+    "AAAAAAAAAAAA", "aaa", "ABAB", "BANANA", "banana split", "istanbul", "İstanbul", "DÉPANNEUR",
+    "Dépanneur du coin", "ÇA", "Ça", "100%", "100%_PURE", "XX_YY STORE", "XX%YY", "TIM", "Tims Coffee",
+    "Œuvre", "STRAẞE", "Bäckerei", "Zzzzz Nothing Here", "Qwerty", "  ab  ", "a_b", "%%%%", "____",
+]
+
+
+# Python folds "İ" to "i" + combining dot; the database folds it to a plain "i".
+# That pre-existing difference is outside the index, so the database-backed
+# parity test leaves the dotted capital I to the in-memory tests above.
+DB_EDGE_MERCHANTS = [m for m in EDGE_MERCHANTS if "İ" not in m]
+DB_EDGE_QUERIES = [q for q in EDGE_QUERIES if "İ" not in q]
+
+
+def _scan_like(maps, spec):
+    """The pre-index linear scan, kept as the oracle for _PayeeMaps.like."""
+    matchers = [_like_matcher(p) for p in spec.like_patterns]
+    found = []
+    for table in (maps.np_lower, maps.raw_lower):
+        for lowered, items in table.items():
+            if any(m(lowered) for m in matchers):
+                found.extend(items)
+    return found
+
+
+def _payee_pairs():
+    rnd = random.Random(7)
+    pairs = []
+    for i, raw in enumerate(EDGE_MERCHANTS + MERCHANTS):
+        for norm in (None, normalize_payee(raw), raw.upper(), raw.lower(), raw[: rnd.randint(1, 6)]):
+            pairs.append((norm, raw, (i, norm)))
+    rnd.shuffle(pairs)
+    return pairs
+
+
+def _specs():
+    specs = []
+    for q in EDGE_QUERIES + QUERIES:
+        for norm in (None, normalize_payee(q) if q.strip() else None, q[:3], "Unknown"):
+            spec = payee_lookup_spec(q, norm)
+            if spec is not None:
+                specs.append(spec)
+    return specs
+
+
+def test_like_index_matches_scan():
+    """Same items in the same order as the scan, including keys added after the index was built."""
+    pairs = _payee_pairs()
+    maps = _PayeeMaps()
+    half = len(pairs) // 2
+    for np_val, raw_val, item in pairs[:half]:
+        maps.add(np_val, raw_val, item)
+    specs = _specs()
+    matched = 0
+    for spec in specs:  # first lookup builds the index from the keys so far
+        assert maps.like(spec) == _scan_like(maps, spec), spec
+    for np_val, raw_val, item in pairs[half:]:
+        maps.add(np_val, raw_val, item)  # incremental: the index is already built
+    for spec in specs:
+        got = maps.like(spec)
+        assert got == _scan_like(maps, spec), spec
+        matched += bool(got)
+    assert matched > len(specs) // 2
+    # Short, gram-less and wildcard queries still answer (via the scan).
+    assert maps.like(payee_lookup_spec("Zzzzz Nothing Here", None)) == []
+
+
+def test_like_index_shapes():
+    maps = _PayeeMaps()
+    for raw in ["aaaaaaaa", "abababab", "xx_yy store", "banana"]:
+        maps.add(None, raw, raw)
+    np_like, raw_like = maps._like_indexes()
+    # Repeated grams are indexed once per key.
+    assert raw_like.grams["aaaa"] == [0]
+    assert raw_like.grams["abab"] == [1]
+    assert raw_like.matching("%aaaaaaaaaa%", _like_matcher("%aaaaaaaaaa%")) == set()
+    assert raw_like.matching("%anan%", _like_matcher("%anan%")) == {3}
+    assert raw_like.matching("bana%", _like_matcher("bana%")) == {3}
+    assert raw_like.matching("%zzzz%", _like_matcher("%zzzz%")) == set()
+    # "_" is a LIKE wildcard: answered by the scan, matching any character.
+    assert raw_like.matching("%x_yy%", _like_matcher("%x_yy%")) == {2}
+    # Shorter than a gram: scan.
+    assert raw_like.matching("%ab%", _like_matcher("%ab%")) == {1}
+    assert np_like.keys == []
+
+
+@pytest.fixture
+def edge_history_db(history_db):
+    db, account_ids = history_db
+    rnd = random.Random(99)
+    cats = db.query(Category).limit(4).all()
+    start = datetime(2025, 2, 1)
+    for i in range(160):
+        raw = DB_EDGE_MERCHANTS[i % len(DB_EDGE_MERCHANTS)]
+        txn = Transaction(
+            account_id=rnd.choice(account_ids[:-1]),
+            transaction_date=start + timedelta(days=rnd.randint(0, 200)),
+            raw_payee=raw,
+            normalized_payee=rnd.choice([None, normalize_payee(raw), raw.upper(), raw.lower()]),
+            amount_cents=-rnd.randint(100, 9999),
+        )
+        chosen = cats[DB_EDGE_MERCHANTS.index(raw) % len(cats)] if rnd.random() < 0.8 else rnd.choice(cats)
+        txn.splits.append(TransactionSplit(category_id=chosen.id, amount_cents=txn.amount_cents))
+        db.add(txn)
+    db.commit()
+    return db, account_ids
+
+
+def test_edge_payee_parity(edge_history_db):
+    db, account_ids = edge_history_db
+    full = HistoryIndex.build(db, full=True)
+    lazy = HistoryIndex.build(db, full=False)
+    hits = 0
+    for q in DB_EDGE_QUERIES:
+        for norm in (None, normalize_payee(q) if q.strip() else None):
+            for acc in account_ids:
+                expected = legacy_find_historical_category(db, q, norm, acc, 0.55)
+                hits += expected is not None
+                for idx in (full, lazy):
+                    got = find_historical_category(db, q, norm, acc, 0.55, index=idx)
+                    got_t = (got.category_id, got.normalized_payee, got.match_count, got.total_count) if got else None
+                    assert got_t == expected, (q, norm, acc, idx is full)
+    assert hits > 20

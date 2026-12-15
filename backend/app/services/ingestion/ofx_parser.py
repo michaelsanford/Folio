@@ -23,7 +23,7 @@ from app.services.ingestion.preview_common import HashSequencer, classify_previe
 from app.services.categorization.normalizer import normalize_payee
 from app.services.categorization.transfer_matcher import (
     annotate_in_batch_transfers,
-    find_potential_transfers,
+    apply_potential_transfers,
 )
 
 
@@ -215,6 +215,7 @@ def _build_single_account_ofx_preview(
     parsed_items: list[ParsedTransactionItem] = []
     hashes: list[str] = []
     sequencer = HashSequencer()
+    transfer_rows: list[tuple[str, datetime, float]] = []
 
     for stmt in statements:
         stmt_currency = stmt["currency"]
@@ -222,7 +223,7 @@ def _build_single_account_ofx_preview(
             item_hash = fitid if fitid else sequencer.next_hash(account_id, iso_date, amt, payee)
             hashes.append(item_hash)
 
-            transfer_match = find_potential_transfers(db, account_id, dt_obj, amt)
+            transfer_rows.append((account_id, dt_obj, amt))
             parsed_items.append(
                 ParsedTransactionItem(
                     transaction_date=iso_date,
@@ -234,11 +235,10 @@ def _build_single_account_ofx_preview(
                     import_hash=item_hash,
                     account_id=account_id,
                     account_label=account_label,
-                    potential_transfer_account_id=transfer_match.account_id if transfer_match else None,
-                    potential_transfer_account_name=transfer_match.account_name if transfer_match else None,
                 )
             )
 
+    apply_potential_transfers(db, parsed_items, transfer_rows)
     classify_preview_items(db, parsed_items, [account_type_str] * len(parsed_items))
 
     existing_hashes = check_existing_duplicates(db, account_id, hashes)
@@ -273,6 +273,7 @@ def _build_auto_detected_ofx_preview(
     parsed_items: list[ParsedTransactionItem] = []
     account_types: list[str | None] = []
     sequencer = HashSequencer()
+    transfer_rows: list[tuple[str, datetime, float]] = []
 
     if not statements:
         statements = [
@@ -333,7 +334,7 @@ def _build_auto_detected_ofx_preview(
             if matched_id:
                 hashes_by_matched_account.setdefault(matched_id, []).append(item_hash)
 
-            transfer_match = find_potential_transfers(db, matched_id or "__new__", dt_obj, amt)
+            transfer_rows.append((matched_id or "__new__", dt_obj, amt))
             parsed_items.append(
                 ParsedTransactionItem(
                     transaction_date=iso_date,
@@ -346,12 +347,11 @@ def _build_auto_detected_ofx_preview(
                     source_account_key=key,
                     account_id=matched_id,
                     account_label=account_labels[key],
-                    potential_transfer_account_id=transfer_match.account_id if transfer_match else None,
-                    potential_transfer_account_name=transfer_match.account_name if transfer_match else None,
                 )
             )
             account_types.append(acc_preview.suggested_type.value)
 
+    apply_potential_transfers(db, parsed_items, transfer_rows)
     classify_preview_items(db, parsed_items, account_types)
 
     existing_hashes_by_account: dict[str, set[str]] = {

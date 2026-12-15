@@ -137,7 +137,7 @@ Folio is architected for Canadian legal, tax, and banking realities:
 
 - **Liability Balances Are the Amount Owed**:
   - Transactions keep cash-flow signs on every account (a card purchase is negative, a payment to the card positive), but a card, loan, line or mortgage balance is stored as the positive amount owed. A card paid beyond its balance shows as in credit.
-  - Imported statements (including RBC CSV exports with Visa, MasterCard and Royal Credit Line rows) produce positive balances for those accounts. Migration `0008` flips balances recorded negative before this change; balances typed in by hand as positive are left alone.
+  - Imported statements (including RBC CSV exports with Visa, MasterCard and Royal Credit Line rows) produce positive balances for those accounts. Balances recorded negative before this change were flipped when that release migrated the database (now part of the baseline); balances typed in by hand as positive were left alone.
   - Credit cards with a limit show how much credit is left: a bar of the limit used (calm under 30% utilization, the level Canadian credit bureaus treat as healthy, amber to 75%, red above or over the limit) with the amount available. The dashboard's account list shows the amount left too.
 
 - **Revolving Lines of Credit and HELOCs**:
@@ -147,7 +147,7 @@ Folio is architected for Canadian legal, tax, and banking realities:
 
 - **Delayed Market Quotes & Bank of Canada Valet FX**:
   - Free, keyless quotes for TSX and TSX Venture (`.TO`, `.V`), US equities and ETFs, and crypto, delayed about 15 minutes. Yahoo Finance's chart endpoint is tried first; for TSX and TSX-V listings, TMX Money's quote endpoint fills in when Yahoo doesn't answer. Neither is an official API, so every failure is logged and reported by symbol with its reason.
-  - Symbols are matched to their listing: `XEQT` typed in a CAD account resolves to `XEQT.TO` (then `.V`, then US), the Add holding dialog previews the match with its name, exchange and price, and a bare symbol never becomes a second, unquotable security. Migration `0009` merges any that already exist.
+  - Symbols are matched to their listing: `XEQT` typed in a CAD account resolves to `XEQT.TO` (then `.V`, then US), the Add holding dialog previews the match with its name, exchange and price, and a bare symbol never becomes a second, unquotable security. Any that already existed were merged when that release migrated the database (now part of the baseline).
   - Quotes refresh by themselves once per browser session when Investments opens, then only when you press Refresh prices, with the time of the last refresh shown. A listing is not fetched outside its trading hours once its close is recorded (TSX and US regular hours 9:30-16:00 ET, US pre-market from 4:00 and after hours to 20:00), nor twice within 10 minutes. A price you type in for a day is never overwritten by a fetched one.
   - Delayed prices carry a small "D" marker, US pre-market and after-hours prices a "Pre" or "Post" marker (with the regular close beside them); the marker's tooltip names the source and quote time. Hand-entered prices carry none.
   - Integration with the official **Bank of Canada Valet API** for daily USD/CAD exchange rates (`FXUSDCAD`) and automated portfolio revaluation.
@@ -368,6 +368,7 @@ The schema is managed by Alembic.
 - **Local and Docker** installs migrate on startup. Each revision runs in its own transaction, so a failed upgrade rolls back.
 - **AWS** never migrates from the running app. `deploy.ps1` runs `python -m app.cli migrate` from your machine after `sam deploy`, signed in to the database as its admin role. The app's own database role (`folio_app`) can read and write rows but cannot change the schema; a Lambda instance that finds the database behind its code refuses to start until the migration has run. On the serverless database every schema statement commits on its own and indexes are built asynchronously, so write revisions that add rather than rewrite (new columns and tables, then backfill), and keep each step safe to run against code one version older.
 - If the database is at a revision this build does not know (a newer build already migrated it), the app logs a warning and skips migrating rather than attempting a downgrade.
+- Startup compares the database's revision with `HEAD_REVISION` in `backend/app/core/migrations.py` and loads Alembic only when they differ, which keeps cold starts fast. **A new revision must bump `HEAD_REVISION`**; a test fails until it matches Alembic's head.
 
 ```powershell
 cd backend

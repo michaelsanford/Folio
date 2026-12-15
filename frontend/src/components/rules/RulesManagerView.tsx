@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { Plus, Trash2, RefreshCw, AlertCircle, X, ChevronRight } from "lucide-react";
 import type {
   CategorizationRule,
@@ -42,6 +42,9 @@ const PATTERN_TYPE_LABELS: Record<RulePatternType, string> = {
   REGEX: "Regex",
 };
 
+/** Rules drawn at a time; "Show more" adds another page. */
+const RULES_PAGE_SIZE = 200;
+
 const fieldLabel = "block text-sm text-sub mb-2";
 
 interface RulesManagerViewProps {
@@ -61,11 +64,15 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
   // Rules list state
   const [rules, setRules] = useState<CategorizationRule[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  // Categories by id, built once rather than searched for every row.
+  const categoryById = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
   // Only one layout is mounted: a feed on phones, the table from `md` up.
   const isPhone = useIsPhone();
   const [isModalOpen, setIsModalOpen] = useState(false);
   // Phones: a rule row opens this sheet with its details and Delete.
   const [sheetRuleId, setSheetRuleId] = useState<string | null>(null);
+  const [shownCount, setShownCount] = useState(RULES_PAGE_SIZE);
+  const shownRules = useMemo(() => rules.slice(0, shownCount), [rules, shownCount]);
   const [newRule, setNewRule] = useState<{
     category_id: string;
     pattern: string;
@@ -402,7 +409,7 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
                         <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
                           Category{" "}
                           <CategoryChip
-                            category={categories.find((c) => c.id === testResult.suggested_category_id) ?? null}
+                            category={(testResult.suggested_category_id ? categoryById.get(testResult.suggested_category_id) : undefined) ?? null}
                             emptyLabel="Unknown"
                           />
                         </span>{" "}
@@ -429,8 +436,8 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
               ) : rules.length === 0 ? (
                 <div className={`px-4 py-12 text-center ${loneText}`}>No rules yet</div>
               ) : (
-                rules.map((rule) => {
-                  const cat = categories.find((c) => c.id === rule.category_id);
+                shownRules.map((rule) => {
+                  const cat = categoryById.get(rule.category_id);
                   return (
                     <button
                       key={rule.id}
@@ -493,8 +500,8 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
                       </td>
                     </tr>
                   ) : (
-                    rules.map((rule) => {
-                      const cat = categories.find((c) => c.id === rule.category_id);
+                    shownRules.map((rule) => {
+                      const cat = categoryById.get(rule.category_id);
                       return (
                         <tr key={rule.id} className="h-12 text-main bg-surface-hover transition-colors align-middle">
                           <td className="px-3 tabular-nums text-sub">#{rule.priority}</td>
@@ -538,6 +545,20 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
                 </tbody>
               </table>
             </div>
+            )}
+            {!isLoading && rules.length > shownCount && (
+              <div className="flex flex-wrap items-center justify-between gap-3 px-1 py-4">
+                <p role="status" className="text-sm text-sub">
+                  Showing {shownCount} of {rules.length} rules
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setShownCount((n) => n + RULES_PAGE_SIZE)}
+                  className={secondaryButton}
+                >
+                  Show more
+                </button>
+              </div>
             )}
           </section>
         </div>
@@ -702,7 +723,7 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
                     <span className={labelText}>Result</span>
                     <div className="mt-1 flex items-center gap-2 flex-wrap">
                       {(() => {
-                        const known = categories.find((c) => c.id === classificationResult.category_id);
+                        const known = (classificationResult.category_id ? categoryById.get(classificationResult.category_id) : undefined);
                         const name = classificationResult.category_name || known?.name;
                         return (
                           <CategoryChip
@@ -873,7 +894,7 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
       {(() => {
         const rule = sheetRuleId ? rules.find((r) => r.id === sheetRuleId) : undefined;
         if (!rule) return null;
-        const cat = categories.find((c) => c.id === rule.category_id);
+        const cat = categoryById.get(rule.category_id);
         return (
           <ActionSheet
             open

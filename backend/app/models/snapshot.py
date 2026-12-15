@@ -20,7 +20,8 @@ class AccountBalanceSnapshot(Base):
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     # Served by uq_snapshot_account_date (leading column).
     account_id = Column(String(36), ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False)
-    as_of_date = Column(Date, nullable=False, index=True)
+    # Served by ix_snapshots_date_account (leading column).
+    as_of_date = Column(Date, nullable=False)
     balance_cents = Column(Integer, nullable=False, default=0)
 
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)

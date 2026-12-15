@@ -89,6 +89,87 @@ def _like_matcher(pattern: str) -> Callable[[str], bool]:
     return lambda value: rx.fullmatch(value) is not None
 
 
+GRAM = 4  # the shortest prefix/token the matchers build is four characters
+
+
+def _like_shape(pattern: str) -> tuple[str, str] | None:
+    """``("prefix", core)`` or ``("contains", core)`` when ``pattern`` is one of
+    the plain shapes :func:`_like_matcher` answers with string operations."""
+    lowered = db_lower(pattern)
+    core = lowered.strip("%")
+    if "%" in core or "_" in core:
+        return None
+    if lowered == f"%{core}%":
+        return ("contains", core)
+    if lowered == f"{core}%":
+        return ("prefix", core)
+    return None
+
+
+class _LikeIndex:
+    """Candidate index over one table's lowered payee strings.
+
+    Keys are numbered in insertion order (the order the table dict iterates
+    in), with a prefix dictionary (first four characters -> ids) and a 4-gram
+    index (gram -> ids holding it). A ``prefix%`` or ``%core%`` pattern of four
+    or more characters is answered by looking up -- or intersecting -- those
+    id lists and verifying each candidate with the pattern's own matcher, so
+    the answer is the scan's answer without visiting every payee. Patterns
+    shorter than a gram, or containing LIKE wildcards, fall back to the scan.
+    """
+
+    __slots__ = ("keys", "prefixes", "grams")
+
+    # Stop intersecting once this few candidates remain: verifying them is
+    # cheaper than walking more (possibly long) id lists.
+    _FEW = 32
+
+    def __init__(self, keys: Iterable[str] = ()) -> None:
+        self.keys: list[str] = []
+        self.prefixes: dict[str, list[int]] = {}
+        self.grams: dict[str, list[int]] = {}
+        for key in keys:
+            self.add(key)
+
+    def add(self, key: str) -> None:
+        """Index a key not seen before (ids must follow the table's insertion order)."""
+        i = len(self.keys)
+        self.keys.append(key)
+        if len(key) >= GRAM:
+            self.prefixes.setdefault(key[:GRAM], []).append(i)
+            # Each id appears once per distinct gram, so the lists stay sorted and duplicate-free.
+            for gram in {key[j : j + GRAM] for j in range(len(key) - GRAM + 1)}:
+                self.grams.setdefault(gram, []).append(i)
+
+    def _scan(self, matcher: Callable[[str], bool]) -> set[int]:
+        return {i for i, key in enumerate(self.keys) if matcher(key)}
+
+    def matching(self, pattern: str, matcher: Callable[[str], bool]) -> set[int]:
+        """Ids of keys ``matcher`` (compiled from ``pattern``) accepts."""
+        shape = _like_shape(pattern)
+        if shape is None or len(shape[1]) < GRAM:
+            return self._scan(matcher)
+        kind, core = shape
+        if kind == "prefix":
+            candidates: Iterable[int] = self.prefixes.get(core[:GRAM], ())
+        else:
+            postings = []
+            for gram in {core[j : j + GRAM] for j in range(len(core) - GRAM + 1)}:
+                ids = self.grams.get(gram)
+                if not ids:
+                    return set()
+                postings.append(ids)
+            postings.sort(key=len)
+            narrowed = set(postings[0])
+            for ids in postings[1:]:
+                if len(narrowed) <= self._FEW:
+                    break
+                narrowed.intersection_update(ids)
+            candidates = narrowed
+        keys = self.keys
+        return {i for i in candidates if matcher(keys[i])}
+
+
 @dataclass(frozen=True)
 class PayeeLookupSpec:
     """Everything the payee matchers derive from one (raw, normalized) input."""
@@ -151,16 +232,36 @@ class _PayeeMaps(Generic[T]):
         self.raw_lower: dict[str, list[T]] = {}
         self.np_upper: dict[str, list[T]] = {}
         self.raw_upper: dict[str, list[T]] = {}
+        # Built on the first LIKE lookup, then kept current as keys arrive.
+        self._np_like: _LikeIndex | None = None
+        self._raw_like: _LikeIndex | None = None
 
     def add(self, normalized_payee: str | None, raw_payee: str | None, item: T) -> None:
         if normalized_payee is not None:
             self.np_exact.setdefault(normalized_payee, []).append(item)
-            self.np_lower.setdefault(db_lower(normalized_payee), []).append(item)
+            self._add_lower(self.np_lower, self._np_like, db_lower(normalized_payee), item)
             self.np_upper.setdefault(db_upper(normalized_payee), []).append(item)
         if raw_payee is not None:
             self.raw_exact.setdefault(raw_payee, []).append(item)
-            self.raw_lower.setdefault(db_lower(raw_payee), []).append(item)
+            self._add_lower(self.raw_lower, self._raw_like, db_lower(raw_payee), item)
             self.raw_upper.setdefault(db_upper(raw_payee), []).append(item)
+
+    @staticmethod
+    def _add_lower(table: dict[str, list[T]], like: _LikeIndex | None, lowered: str, item: T) -> None:
+        items = table.get(lowered)
+        if items is None:
+            table[lowered] = [item]
+            if like is not None:
+                like.add(lowered)
+        else:
+            items.append(item)
+
+    def _like_indexes(self) -> tuple[_LikeIndex, _LikeIndex]:
+        if self._np_like is None:
+            self._np_like = _LikeIndex(self.np_lower)
+        if self._raw_like is None:
+            self._raw_like = _LikeIndex(self.raw_lower)
+        return self._np_like, self._raw_like
 
     def exact(self, spec: PayeeLookupSpec) -> list[T]:
         """``lower(np) = :norm_lower OR lower(raw) = :raw_lower OR np = :norm OR raw = :raw``."""
@@ -175,12 +276,16 @@ class _PayeeMaps(Generic[T]):
         """``lower(np) LIKE p OR lower(raw) LIKE p`` for any prefix/token pattern ``p``."""
         if not spec.like_patterns:
             return []
-        matchers = [_like_matcher(p) for p in spec.like_patterns]
+        matchers = [(p, _like_matcher(p)) for p in spec.like_patterns]
         found: list[T] = []
-        for table in (self.np_lower, self.raw_lower):
-            for lowered, items in table.items():
-                if any(m(lowered) for m in matchers):
-                    found.extend(items)
+        np_like, raw_like = self._like_indexes()
+        for table, like in ((self.np_lower, np_like), (self.raw_lower, raw_like)):
+            hits: set[int] = set()
+            for pattern, matcher in matchers:
+                hits |= like.matching(pattern, matcher)
+            # Ids follow the table's insertion order, so this is the scan's order.
+            for i in sorted(hits):
+                found.extend(table[like.keys[i]])
         return found
 
     def upper_raw(self, spec: PayeeLookupSpec) -> list[T]:

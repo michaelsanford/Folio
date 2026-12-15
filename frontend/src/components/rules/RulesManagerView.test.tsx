@@ -256,4 +256,28 @@ describe("RulesManagerView & Auto-Classification Engine", () => {
       expect(create).toHaveBeenCalledWith(expect.objectContaining({ pattern: "LOBLAWS", category_id: "cat-groceries" })),
     );
   });
+
+  it("draws long rule lists 200 at a time with a Show more button", async () => {
+    mockViewport("desktop");
+    const many: CategorizationRule[] = Array.from({ length: 450 }, (_, n) => ({
+      ...mockRules[0],
+      id: `rule-${n}`,
+      pattern: `PATTERN ${n}`,
+      priority: n,
+    }));
+    vi.spyOn(api, "getRules").mockResolvedValue(many);
+    render(<RulesManagerView categories={mockCategories} accounts={mockAccounts} />);
+
+    const table = await screen.findByRole("table");
+    await within(table).findByText("PATTERN 0");
+    expect(within(table).getAllByRole("row")).toHaveLength(201); // header + 200
+    expect(screen.getByText("Showing 200 of 450 rules")).toBeDefined();
+
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    expect(within(table).getAllByRole("row")).toHaveLength(401);
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    expect(within(table).getAllByRole("row")).toHaveLength(451);
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+    vi.unstubAllGlobals();
+  });
 });

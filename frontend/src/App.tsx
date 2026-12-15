@@ -7,6 +7,7 @@ import { NotificationRegion } from "./components/common/NotificationRegion";
 import type { LedgerRefreshScope } from "./components/ledger/LedgerWorkspace";
 import type {
   Account,
+  BootstrapResponse,
   Category,
   DashboardAnalyticsResponse,
   HouseholdMember,
@@ -199,8 +200,36 @@ function AppContent() {
   const checkAuth = async () => {
     setAuthStatus((prev) => (prev.unreachable ? { ...prev, unreachable: false } : prev));
     const deadline = Date.now() + startupPolicy.deadlineMs;
+    // With a hint from last time, ask for the data directly: a 200 proves the
+    // session as well as status would, saving a round trip. Only a refusal
+    // (401, or any other answer from the server) sends us to the status check.
+    let direct = readSessionHint() !== null;
     for (let attempt = 0; ; attempt++) {
       try {
+        if (direct) {
+          const hint = readSessionHint();
+          if (hint) {
+            try {
+              const data = await api.getBootstrap(hiddenRef.current);
+              applyBootstrap(data);
+              setIsLoading(false);
+              setAuthStatus({
+                authenticated: true,
+                auth_required: true,
+                auth_mode: hint.auth_mode,
+                is_loading: false,
+                confirmed: true,
+                unreachable: false,
+              });
+              return;
+            } catch (err) {
+              if (!(err instanceof ApiError)) throw err;
+              direct = false;
+            }
+          } else {
+            direct = false;
+          }
+        }
         const status = await api.auth.getStatus();
         const mode = status.auth_mode || "master_password";
         if (status.authenticated) writeSessionHint({ auth_mode: mode });
@@ -228,18 +257,21 @@ function AppContent() {
     }
   };
 
+  const applyBootstrap = useCallback((data: BootstrapResponse) => {
+    setAccounts(data.accounts);
+    setCategories(data.categories);
+    setAnalytics(data.analytics);
+    setHouseholdMembers(data.household_members);
+    setLimits({ ...DEFAULT_LIMITS, ...data.limits });
+    setSession(data.me, data.people, data.closed_through_year ?? null);
+    setProfilePrefs((prev) => (prev === undefined ? (data.preferences ?? null) : prev));
+    setIsAnalyticsStale(false);
+    setLoadFailed(false);
+  }, []);
+
   const loadAllData = useCallback(async () => {
     try {
-      const data = await api.getBootstrap(hiddenRef.current);
-      setAccounts(data.accounts);
-      setCategories(data.categories);
-      setAnalytics(data.analytics);
-      setHouseholdMembers(data.household_members);
-      setLimits({ ...DEFAULT_LIMITS, ...data.limits });
-      setSession(data.me, data.people, data.closed_through_year ?? null);
-      setProfilePrefs((prev) => (prev === undefined ? (data.preferences ?? null) : prev));
-      setIsAnalyticsStale(false);
-      setLoadFailed(false);
+      applyBootstrap(await api.getBootstrap(hiddenRef.current));
     } catch (err) {
       console.error("Data load error:", err);
       // A 401 has already switched to the sign-in screen; anything else is worth saying.
@@ -247,7 +279,7 @@ function AppContent() {
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [applyBootstrap]);
 
   /**
    * After a ledger edit only balances (accounts) change for the views that are

@@ -256,16 +256,25 @@ def upsert_price(payload: PriceQuoteCreate, db: Session = Depends(get_db)):
 def upsert_prices_bulk(payload: PriceQuoteBulkCreate, db: Session = Depends(get_db)):
     """Paste a batch of quotes at once -- the realistic way to keep prices current."""
     results: list[PriceQuoteResponse] = []
-    for item in payload.quotes:
-        security = _get_or_create_security(db, item.symbol)
-        quote = (
+    securities = [_get_or_create_security(db, item.symbol) for item in payload.quotes]
+    # Existing quotes for the whole batch in one query, not one per row.
+    existing: dict[tuple[str, date], PriceQuote] = {}
+    if payload.quotes:
+        for q in (
             db.query(PriceQuote)
-            .filter(PriceQuote.security_id == security.id, PriceQuote.as_of_date == item.as_of_date)
-            .first()
-        )
+            .filter(
+                PriceQuote.security_id.in_({s.id for s in securities}),
+                PriceQuote.as_of_date.in_({i.as_of_date for i in payload.quotes}),
+            )
+            .all()
+        ):
+            existing[(q.security_id, q.as_of_date)] = q
+    for item, security in zip(payload.quotes, securities):
+        quote = existing.get((security.id, item.as_of_date))
         if quote is None:
             quote = PriceQuote(security_id=security.id, as_of_date=item.as_of_date)
             db.add(quote)
+            existing[(security.id, item.as_of_date)] = quote
         _set_manual_price(quote, item.price)
         db.flush()
         results.append(
