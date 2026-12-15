@@ -236,7 +236,7 @@ export const ProjectionPanel: React.FC<ProjectionPanelProps> = ({ accountId, cur
         </p>
       </div>
 
-      {option && <LazyChart option={option} className="h-72" />}
+      {option && <LazyChart option={option} ariaLabel="Projected portfolio value range" className="h-72" />}
 
       <Stats>
         <Stat label={`Median in ${years} years`}>

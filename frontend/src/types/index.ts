@@ -214,13 +214,25 @@ export interface Transaction extends Attributed {
   status: TransactionStatus;
   notes?: string | null;
   assigned_member_id?: string | null;
-  assigned_member?: HouseholdMember;
   created_at: string;
   updated_at: string;
   splits: TransactionSplit[];
-  confidence_score?: number | null;
-  classification_tier?: ClassificationTier;
-  classification_reason?: string | null;
+}
+
+/** The body of POST /transactions (TransactionCreate on the server). */
+export interface TransactionCreateInput {
+  account_id: string;
+  transaction_date: string;
+  posted_date?: string | null;
+  raw_payee: string;
+  normalized_payee?: string | null;
+  amount: number;
+  currency?: string;
+  status?: TransactionStatus;
+  notes?: string | null;
+  assigned_member_id?: string | null;
+  /** Must add up to ``amount``; leave out for one uncategorized split. */
+  splits?: { category_id: string | null; amount: number; memo?: string | null }[];
 }
 
 export type ClassificationTier = "EXPLICIT_RULE" | "USER_HISTORY" | "HEURISTIC" | "BEDROCK_AI" | "UNCLASSIFIED";

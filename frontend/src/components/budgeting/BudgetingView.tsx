@@ -707,7 +707,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
 
             {/* Gauge and central figure */}
             <div className="relative h-44 my-2 flex items-center justify-center">
-              <LazyChart option={overallGaugeOptions} className="h-full" />
+              <LazyChart option={overallGaugeOptions} ariaLabel="Share of this month's budget spent" className="h-full" />
               <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
                 <span className="font-display text-3xl font-medium tabular-nums text-main">
                   {overallPercentSpent}%
@@ -747,7 +747,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
 
           <div className="flex-1 min-h-[220px]">
             {budget?.items && budget.items.length > 0 ? (
-              <LazyChart option={categoryBarChartOptions} className="h-full" />
+              <LazyChart option={categoryBarChartOptions} ariaLabel="Budgeted and spent by category this month" className="h-full" />
             ) : (
               <div className={`flex items-center justify-center h-full px-4 text-center ${loneText}`}>
                 No budget targets or spending this month

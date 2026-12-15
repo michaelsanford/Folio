@@ -22,6 +22,7 @@ from app.api.categories import seed_default_categories
 from app.api.rules import seed_default_rules
 from app.api.transactions import recalculate_account_balance
 from app.services.ledger.transactions import anchor_account_balance
+from app.services.investments.quote_fetcher import revalue_accounts
 from app.services.snapshots.balance_history import backfill_all
 
 
@@ -656,9 +657,11 @@ def seed_canadian_demo_dataset(db: Session, force: bool = False) -> dict:
         anchor_account_balance(acc, to_cents(balance), opening_day)
     db.commit()
 
-    # Recalculate account balances so current_balance_cents matches ledger exactly
+    # Balances: the ledger (anchor plus later transactions) for cash and debt;
+    # holdings at today's demo prices for the investment accounts that hold them.
     for acc in [chequing, hisa, tfsa, rrsp, visa, mortgage, car_loan]:
         recalculate_account_balance(db, acc.id)
+    revalue_accounts(db, today)
     db.commit()
 
     # Backfill balance snapshots for Net Worth History

@@ -98,5 +98,5 @@ export const fieldLabel = "block text-sm text-sub mb-1.5";
 export const infoChip =
   "inline-flex items-center gap-1.5 max-w-full rounded-full px-3 py-1 text-sm font-medium text-main break-words";
 
-/** On phones, let text wrap in full; from `md` up, keep one line with an ellipsis. */
-export const wrapOnPhone = "break-words md:truncate";
+/** Text that wraps in full at every width, never cut off with an ellipsis. */
+export const wrapOnPhone = "break-words";

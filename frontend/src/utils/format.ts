@@ -225,13 +225,52 @@ export const formatMoneyCompact = (value: number, currency = "CAD", prefs: Numbe
   return withSign(withSymbol(core, currencySymbol(currency), prefs), v < 0, false, false, prefs);
 };
 
-export const formatPercent = (value: number | null | undefined, signed = false, prefs: NumberFormatPrefs = current): string => {
+export interface PercentOptions {
+  /** Show + on gains. */
+  signed?: boolean;
+  /** Fixed decimals (e.g. 2 for a rate like 4.79 %). Default: none for a
+   * whole number, else one. */
+  digits?: number;
+}
+
+/** A percentage in the person's number format: ``value`` is already in
+ * percent. The second argument is ``signed`` or an options object. */
+export const formatPercent = (
+  value: number | null | undefined,
+  signedOrOptions: boolean | PercentOptions = false,
+  prefs: NumberFormatPrefs = current,
+): string => {
   if (value === null || value === undefined || !Number.isFinite(value)) return "—";
-  const frac = value % 1 === 0 ? 0 : 1;
+  const { signed = false, digits } =
+    typeof signedOrOptions === "boolean" ? { signed: signedOrOptions } : signedOrOptions;
+  const frac = digits ?? (value % 1 === 0 ? 0 : 1);
   const gap = prefs.preset === "fr-CA" ? " " : "";
   const body = `${formatDigits(Math.abs(value), frac, frac, prefs)}${gap}%`;
   return withSign(body, value < 0, signed, value > 0, prefs);
 };
+
+export type DateStyle = "short" | "medium" | "long" | "month" | "monthYear";
+
+const DATE_FORMATS: Record<DateStyle, Intl.DateTimeFormatOptions> = {
+  short: { year: "numeric", month: "2-digit", day: "2-digit" },
+  medium: { year: "numeric", month: "short", day: "numeric" }, // Dec 15, 2026
+  long: { year: "numeric", month: "long", day: "numeric" }, // December 15, 2026
+  month: { month: "short", day: "numeric" }, // Dec 15
+  monthYear: { year: "numeric", month: "short" }, // Dec 2026
+};
+
+/**
+ * A calendar date for display, in the person's language (``getDateLocale``).
+ * A plain ``YYYY-MM-DD`` (or the date part of a timestamp) is read as that
+ * calendar day, never shifted by the time zone. "" for a missing or invalid
+ * date.
+ */
+export function formatDate(iso: string | null | undefined, style: DateStyle = "medium"): string {
+  if (!iso) return "";
+  const day = /^\d{4}-\d{2}-\d{2}/.test(iso) ? parseIsoDate(iso) : new Date(iso);
+  if (Number.isNaN(day.getTime())) return "";
+  return new Intl.DateTimeFormat(getDateLocale(), DATE_FORMATS[style]).format(day);
+}
 
 /** Plain number with the user's separators, e.g. counts and share quantities. */
 export const formatNumber = (value: number, maxFractionDigits = 0, prefs: NumberFormatPrefs = current): string => {

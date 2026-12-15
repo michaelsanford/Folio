@@ -2,6 +2,7 @@ import type {
   Account,
   Category,
   Transaction,
+  TransactionCreateInput,
   TransactionListResponse,
   CategorizationRule,
   Budget,
@@ -98,13 +99,67 @@ export function setStoredToken(token: string | null) {
 export class ApiError extends Error {
   readonly status: number;
   readonly code?: string;
+  /** For a 422: a sentence per field the server rejected, keyed by field name. */
+  readonly fieldErrors: Record<string, string>;
+  /** True when the API layer already showed this error to the person (a write
+   * conflict, a read-only refusal): views shouldn't show it again. */
+  reported = false;
 
-  constructor(message: string, status: number, code?: string) {
+  constructor(message: string, status: number, code?: string, fieldErrors: Record<string, string> = {}) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
+    this.fieldErrors = fieldErrors;
   }
+}
+
+/** Shown for any server failure (5xx): its details mean nothing to the person. */
+export const SERVER_ERROR_MESSAGE = "Something went wrong on our side. Try again in a moment.";
+
+/** Shown when the request never reached the server. */
+export const NETWORK_ERROR_MESSAGE = "Couldn't reach Folio. Check your connection and try again.";
+
+/** A sentence for any error a request can throw, for an inline message or a notice. */
+export function errorMessage(err: unknown, fallback = SERVER_ERROR_MESSAGE): string {
+  if (err instanceof ApiError) return err.message || fallback;
+  if (err instanceof DOMException && err.name === "AbortError") return "";
+  if (err instanceof TypeError) return NETWORK_ERROR_MESSAGE; // fetch's network failure
+  return fallback;
+}
+
+/**
+ * Show an error from a request as a notice, unless the API layer already did.
+ * Views use this (or an inline ``role="alert"`` message with ``errorMessage``)
+ * instead of ``alert()``.
+ */
+export function reportError(err: unknown, fallback?: string): void {
+  if (err instanceof ApiError && err.reported) return;
+  const message = errorMessage(err, fallback);
+  if (message) notify(message, "error");
+}
+
+/** "account_id" or ["body", "splits", 0, "amount"] as words: "splits amount". */
+function fieldName(loc: unknown): string {
+  const parts = Array.isArray(loc) ? loc : [loc];
+  return parts
+    .filter((p) => typeof p === "string" && p !== "body" && p !== "query" && p !== "path")
+    .map((p) => String(p).replace(/_/g, " "))
+    .join(" ");
+}
+
+/** FastAPI's 422 list (``[{loc, msg, type}]``) as one sentence per field. */
+function validationErrors(detail: unknown[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const item of detail) {
+    if (!item || typeof item !== "object") continue;
+    const { loc, msg } = item as { loc?: unknown; msg?: unknown };
+    const field = fieldName(loc) || "request";
+    if (out[field]) continue;
+    const text = typeof msg === "string" ? msg.replace(/^Value error, /, "") : "is not valid";
+    out[field] = `${field.charAt(0).toUpperCase()}${field.slice(1)}: ${text.charAt(0).toLowerCase()}${text.slice(1)}${/[.!?]$/.test(text) ? "" : "."}`;
+  }
+  return out;
 }
 
 export const WRITE_CONFLICT_MESSAGE =
@@ -172,6 +227,9 @@ function sleep(ms: number, signal?: AbortSignal | null): Promise<void> {
 async function toApiError(res: Response): Promise<ApiError> {
   let message = `HTTP ${res.status} ${res.statusText}`.trim();
   let code: string | undefined;
+  let fieldErrors: Record<string, string> = {};
+  // A sentence the server wrote for people ("detail" text or "message").
+  let written = false;
   try {
     const text = await res.text();
     try {
@@ -179,10 +237,15 @@ async function toApiError(res: Response): Promise<ApiError> {
       const detail = body?.detail;
       if (typeof detail === "string") {
         message = detail;
+        written = detail !== "Internal server error";
       } else if (detail && typeof detail === "object" && !Array.isArray(detail)) {
         code = typeof detail.code === "string" ? detail.code : undefined;
+        written = typeof detail.message === "string";
         message =
           typeof detail.message === "string" ? detail.message : JSON.stringify(detail);
+      } else if (Array.isArray(detail)) {
+        fieldErrors = validationErrors(detail);
+        message = Object.values(fieldErrors).join(" ") || "Some of the details aren't valid. Check them and try again.";
       } else if (detail !== undefined) {
         message = JSON.stringify(detail);
       } else {
@@ -196,8 +259,11 @@ async function toApiError(res: Response): Promise<ApiError> {
   }
   if (code === "write_conflict") {
     message = WRITE_CONFLICT_MESSAGE;
+  } else if (res.status >= 500 && !written) {
+    // An unhandled error, a gateway page or raw text: nothing to act on.
+    message = SERVER_ERROR_MESSAGE;
   }
-  return new ApiError(message, res.status, code);
+  return new ApiError(message, res.status, code, fieldErrors);
 }
 
 /**
@@ -237,10 +303,12 @@ async function send(path: string, init: RequestInit = {}): Promise<Response> {
     if (error.status === 409 && error.code === "write_conflict") {
       // The server already retried; it lost every time. Reload and let the person retry.
       notify(WRITE_CONFLICT_MESSAGE, "warning");
+      error.reported = true;
       emitWriteConflict();
     } else if (error.status === 403 && (error.code === "read_only" || error.code === "account_disabled")) {
       // Views hide what a viewer cannot do; this covers anything that slips through.
       notify(error.message, error.code === "read_only" ? "warning" : "error");
+      error.reported = true;
     }
     throw error;
   }
@@ -258,7 +326,8 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   });
 
   if (res.status === 204) {
-    return {} as T;
+    // No body: callers of such endpoints are typed ``void``.
+    return undefined as T;
   }
 
   return res.json();
@@ -582,7 +651,7 @@ export const api = {
       signal: params?.signal,
     });
   },
-  createTransaction: (txn: Partial<Transaction> & { splits?: any[] }) =>
+  createTransaction: (txn: TransactionCreateInput) =>
     request<Transaction>("/transactions", {
       method: "POST",
       body: JSON.stringify(txn),
@@ -621,19 +690,6 @@ export const api = {
         body: JSON.stringify(req),
       }
     ),
-  splitTransaction: (id: string, splits: { category_id: string; amount: number; memo?: string }[]) =>
-    request<Transaction>(`/transactions/${id}/split`, {
-      method: "POST",
-      body: JSON.stringify({ splits }),
-    }),
-  bulkCategorizeTransactions: (transactionIds: string[], categoryId: string) =>
-    request<{ updated: number }>("/transactions/bulk-categorize", {
-      method: "POST",
-      body: JSON.stringify({
-        transaction_ids: transactionIds,
-        category_id: categoryId,
-      }),
-    }),
   bulkDeleteTransactions: (transactionIds: string[]) =>
     request<{ deleted: number }>("/transactions/bulk-delete", {
       method: "POST",

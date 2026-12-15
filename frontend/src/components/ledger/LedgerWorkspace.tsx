@@ -143,8 +143,8 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
   const shownColumns = useShownColumns("ledger");
 
   const categoryById = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
-  const memberFor = (txn: Transaction): HouseholdMember | Transaction["assigned_member"] | undefined =>
-    householdMembers?.find((m) => m.id === txn.assigned_member_id) || txn.assigned_member || undefined;
+  const memberFor = (txn: Transaction): HouseholdMember | undefined =>
+    householdMembers?.find((m) => m.id === txn.assigned_member_id);
   const sheetMember = sheetTxn ? memberFor(sheetTxn) : undefined;
   const categoryOf = (txn: Transaction): Category | null => {
     const id = txn.splits?.[0]?.category_id;
@@ -224,50 +224,6 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
     }
   };
 
-  const renderConfidenceBadge = (txn: Transaction) => {
-    const confidence = txn.confidence_score;
-    const tier = txn.classification_tier;
-    const reason = txn.classification_reason;
-
-    if (confidence === undefined || confidence === null) {
-      if (!tier) return null;
-    }
-
-    const score = confidence ?? 0.85;
-    const isHigh = score >= 0.85;
-    const isMed = score >= 0.65 && score < 0.85;
-
-    let dotColor: string;
-    let label: string;
-
-    if (tier === "BEDROCK_AI") {
-      dotColor = "bg-accent-main";
-      label = "AI";
-    } else if (isHigh) {
-      dotColor = "bg-positive";
-      label = "High confidence";
-    } else if (isMed) {
-      dotColor = "bg-warning";
-      label = "Medium confidence";
-    } else {
-      dotColor = "bg-[var(--text-muted)]";
-      label = "Low confidence";
-    }
-
-    const tooltip = reason
-      ? `${label} (${Math.round(score * 100)}%): ${reason}`
-      : `${label} (${Math.round(score * 100)}% confidence)`;
-
-    return (
-      <span
-        className="inline-flex items-center gap-1 text-sm tabular-nums text-sub cursor-help shrink-0"
-        title={tooltip}
-      >
-        <span className={`w-1.5 h-1.5 rounded-full ${dotColor}`} />
-        <span>{Math.round(score * 100)}%</span>
-      </span>
-    );
-  };
   const [txnFormData, setTxnFormData] = useState<{
     account_id: string;
     transaction_date: string;
@@ -566,7 +522,6 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
           disabled={!canEditRow(txn)}
         />
       )}
-      {renderConfidenceBadge(txn)}
     </span>
   );
 
@@ -1261,7 +1216,6 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
                 onChange={(value) => handleInlineCategoryChange(sheetTxn, value)}
                 disabled={!canEditRow(sheetTxn)}
               />
-              {renderConfidenceBadge(sheetTxn)}
             </div>
           )}
         </ActionSheet>

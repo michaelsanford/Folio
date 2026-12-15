@@ -247,3 +247,31 @@ def test_two_concurrent_edits_to_one_account_are_both_kept(scratch_db):
         assert check.get(Account, account_id).current_balance_cents == 12_500
         snapshot = check.scalars(select(AccountBalanceSnapshot).where(AccountBalanceSnapshot.account_id == account_id)).one()
         assert snapshot.balance_cents == 12_500
+
+
+def test_investment_balance_with_holdings_is_left_to_revaluation(db_session):
+    """An investment account with holdings is valued from them; transactions
+    (edits, imports) don't move its balance. Without holdings it follows its
+    transactions like any account."""
+    from app.models.investment import Holding, Security
+    from app.services.ledger.transactions import recalculate_account_balances
+
+    held = _account(db_session, "TFSA held", AccountType.TFSA, 5_000_000)
+    cash_only = _account(db_session, "TFSA cash", AccountType.TFSA, None)
+    sec = Security(symbol="ZZHOLD", name="Held", currency="CAD")
+    db_session.add(sec)
+    db_session.flush()
+    db_session.add(Holding(account_id=held.id, security_id=sec.id))
+    db_session.commit()
+
+    for account in (held, cash_only):
+        txn = create_transaction(db_session, TransactionCreate(
+            account_id=account.id, transaction_date=datetime(2026, 1, 5), raw_payee="Deposit", amount=250.0,
+        ))
+        update_transaction(db_session, txn.id, TransactionUpdate(amount=300.0))
+    recalculate_account_balances(db_session, [held.id, cash_only.id])
+
+    db_session.refresh(held)
+    db_session.refresh(cash_only)
+    assert held.current_balance_cents == 5_000_000
+    assert cash_only.current_balance_cents == 30_000

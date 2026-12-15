@@ -31,8 +31,19 @@ def test_seed_canadian_demo_dataset_creates_complete_household(db_session):
 
     assert chequing is not None and chequing.current_balance_cents > 0
     assert hisa is not None and hisa.current_balance_cents == 1500000
-    assert tfsa is not None and tfsa.current_balance_cents == 2450000
-    assert rrsp is not None and rrsp.current_balance_cents == 3820000
+    # Investment accounts with holdings are worth their holdings at the demo's
+    # prices (quantity x today's quote), not the sum of their transactions.
+    from app.models.investment import Holding, PriceQuote
+
+    def holdings_value(account):
+        total = 0
+        for h in db_session.query(Holding).filter(Holding.account_id == account.id):
+            quote = db_session.query(PriceQuote).filter(PriceQuote.security_id == h.security_id).one()
+            total += sum(int(round(float(lot.quantity) * quote.price_cents)) for lot in h.lots)
+        return total
+
+    assert tfsa is not None and tfsa.current_balance_cents == holdings_value(tfsa) > 0
+    assert rrsp is not None and rrsp.current_balance_cents == holdings_value(rrsp) > 0
     # Liabilities are stored as the positive amount owed.
     assert visa is not None and visa.current_balance_cents > 0
     assert mortgage is not None and mortgage.current_balance_cents == 38000000

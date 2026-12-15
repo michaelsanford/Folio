@@ -284,7 +284,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <p className={sectionSub}>Month-end balances</p>
         </div>
         {net_worth_history.length > 1 ? (
-          <LazyChart option={netWorthOptions} className="h-64 sm:h-80" />
+          <LazyChart option={netWorthOptions} ariaLabel="Net worth history" className="h-64 sm:h-80" />
         ) : (
           <div className={`h-64 sm:h-80 px-4 flex items-center justify-center text-center ${loneText}`}>
             Net worth history appears after the first month of balances
@@ -315,7 +315,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <p className={sectionSub}>Where this month's income went</p>
           </div>
           {sankey.links.length > 0 ? (
-            <LazyChart option={sankeyOptions} className={sankeyLabelLines > 1 ? "h-[28rem]" : "h-80"} />
+            <LazyChart option={sankeyOptions} ariaLabel="Where this month's income went" className={sankeyLabelLines > 1 ? "h-[28rem]" : "h-80"} />
           ) : (
             <div className={`h-80 px-4 flex flex-col items-center justify-center gap-4 text-center ${loneText}`}>
               <p>No income or spending recorded this month</p>

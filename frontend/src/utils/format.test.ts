@@ -8,6 +8,7 @@ import {
   formatMoneyCompact,
   formatNumber,
   formatPercent,
+  formatDate,
   localIsoDate,
   parseIsoDate,
   todayIsoDate,
@@ -206,5 +207,29 @@ describe("local calendar dates", () => {
 
   it("ignores a time part when parsing", () => {
     expect(localIsoDate(parseIsoDate("2026-03-01T22:00:00"))).toBe("2026-03-01");
+  });
+});
+
+describe("formatPercent options", () => {
+  it("takes fixed digits and a sign", () => {
+    expect(formatPercent(4.789, { digits: 2 }, enCA)).toBe("4.79%");
+    expect(formatPercent(5, { digits: 2, signed: true }, enCA)).toBe("+5.00%");
+    expect(formatPercent(4.5, { digits: 2 }, frCA)).toBe(`4,50${NBSP}%`);
+    expect(formatPercent(3, true, enCA)).toBe("+3%");
+  });
+});
+
+describe("formatDate", () => {
+  it("formats a calendar day in the person's language without shifting it", () => {
+    setFormatPrefs(enCA);
+    expect(formatDate("2026-01-01")).toBe("Jan 1, 2026");
+    expect(formatDate("2026-01-01T00:00:00", "monthYear")).toBe("Jan 2026");
+    setFormatPrefs(frCA);
+    expect(formatDate("2026-01-01", "long")).toBe("1 janvier 2026");
+  });
+
+  it("is empty for a missing or invalid date", () => {
+    expect(formatDate(null)).toBe("");
+    expect(formatDate("not a date")).toBe("");
   });
 });
