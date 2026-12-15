@@ -7,7 +7,7 @@ import { isLoanAccount } from "../../constants/canadianAccountTypes";
 import { paymentFrequencyMeta } from "../../constants/paymentFrequency";
 import { useChartTheme } from "../../hooks/useChartTheme";
 import { useCanEdit } from "../../hooks/useSession";
-import { formatMoney, formatMoneyCompact } from "../../utils/format";
+import { formatMoney, formatMoneyCompact, escapeHtml } from "../../utils/format";
 import { addMonthsIso, formatYearsMonths, todayIsoDate } from "../../utils/loanMath";
 import type { Account, AmortizationScheduleResponse } from "../../types";
 import { api } from "../../services/api";
@@ -169,11 +169,11 @@ export const LoanAmortizationView: React.FC<LoanAmortizationViewProps> = ({
       },
       formatter: (params: any[]) => {
         let total = 0;
-        let content = `<div style="color: ${chartTheme.subtleTextColor}; margin-bottom: 4px;">${params[0]?.name}</div>`;
+        let content = `<div style="color: ${chartTheme.subtleTextColor}; margin-bottom: 4px;">${escapeHtml(params[0]?.name)}</div>`;
         params.forEach((p) => {
           total += Number(p.value || 0);
           content += `<div style="display: flex; justify-content: space-between; gap: 16px; font-size: 12px;">
-            <span>${p.marker}${p.seriesName}</span>
+            <span>${p.marker}${escapeHtml(p.seriesName)}</span>
             <span style="font-family: ${chartTheme.figureFontFamily};">${formatMoney(Number(p.value))}</span>
           </div>`;
         });

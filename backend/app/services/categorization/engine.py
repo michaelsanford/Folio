@@ -473,7 +473,8 @@ class ClassificationEngine:
                         learned_rule = None
                         if persist:
                             learned_rule = auto_learn_rule(
-                                db, raw_payee, cat.id, learned_norm, notes=notes
+                                db, raw_payee, cat.id, learned_norm, notes=notes,
+                                account_id=account_id,
                             )
                             db.commit()
                         return ClassificationResult(
@@ -563,6 +564,7 @@ class ClassificationEngine:
                         cat.id,
                         learned_norm,
                         notes=item.get("notes"),
+                        account_id=item.get("account_id"),
                     )
                     rules_to_commit = True
                 results[orig_idx] = ClassificationResult(

@@ -20,7 +20,7 @@ import { Money } from "../common/Money";
 import { Stat, Stats } from "../common/Stat";
 import { NumberField } from "../common/NumberField";
 import { useChartTheme } from "../../hooks/useChartTheme";
-import { formatMoney, formatMoneyCompact, getDateLocale } from "../../utils/format";
+import { formatMoney, formatMoneyCompact, getDateLocale, escapeHtml } from "../../utils/format";
 import { CashFlowForecastView } from "./CashFlowForecastView";
 import type { Budget, BudgetItem, Category, Transaction } from "../../types";
 import { api } from "../../services/api";
@@ -393,7 +393,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
         ...tooltipBase,
         trigger: "item",
         formatter: (p: any) =>
-          `${p.name}<div style="margin-top:4px;font-family:${chartTheme.figureFontFamily}">${formatMoney(Number(p.value))} · ${p.percent}%</div>`,
+          `${escapeHtml(p.name)}<div style="margin-top:4px;font-family:${chartTheme.figureFontFamily}">${formatMoney(Number(p.value))} · ${p.percent}%</div>`,
       },
       series: [
         {
@@ -454,9 +454,9 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
         trigger: "axis",
         axisPointer: { type: "shadow", shadowStyle: { color: chartTheme.gridLineColor } },
         formatter: (params: any[]) => {
-          let str = `<div style="color:${chartTheme.subtleTextColor}">${params[0].name}</div>`;
+          let str = `<div style="color:${chartTheme.subtleTextColor}">${escapeHtml(params[0].name)}</div>`;
           params.forEach((p: any) => {
-            str += `<div style="margin-top:4px">${p.marker} ${p.seriesName} <span style="font-family:${chartTheme.figureFontFamily}">${formatMoney(
+            str += `<div style="margin-top:4px">${p.marker} ${escapeHtml(p.seriesName)} <span style="font-family:${chartTheme.figureFontFamily}">${formatMoney(
               Number(p.value)
             )}</span></div>`;
           });

@@ -197,6 +197,7 @@ def create_transaction(txn_in: TransactionCreate, db: Session = Depends(get_db))
             category_id=txn.splits[0].category_id,
             normalized_payee=txn.normalized_payee,
             notes=txn.notes,
+            account_id=txn.account_id,
         )
         db.commit()
 
@@ -259,6 +260,7 @@ def update_transaction(
             category_id=txn.splits[0].category_id,
             normalized_payee=txn.normalized_payee,
             notes=txn.notes,
+            account_id=txn.account_id,
         )
         db.commit()
 
@@ -319,6 +321,7 @@ def batch_categorize(req: BatchCategorizeRequest, db: Session = Depends(get_db))
             req.category_id,
             req.normalized_payee or txn.normalized_payee,
             txn.notes,
+            txn.account_id,
         )
 
     auto_learn_rules_bulk(db, learned)

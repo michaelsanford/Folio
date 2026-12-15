@@ -11,7 +11,7 @@ import { isAssetAccount } from "../../constants/canadianAccountTypes";
 import { useChartTheme } from "../../hooks/useChartTheme";
 import { useIsPhone } from "../../hooks/useMediaQuery";
 import { resolveCategoryColor } from "../../constants/categoryStyle";
-import { formatMoney, formatMoneyCompact, getDateLocale } from "../../utils/format";
+import { formatMoney, formatMoneyCompact, getDateLocale, escapeHtml } from "../../utils/format";
 import type { Account, DashboardAnalyticsResponse } from "../../types";
 import {
   loneText,
@@ -92,7 +92,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       formatter: (params: any[]) => {
         const item = params[0];
         if (!item) return "";
-        return `<div style="color:${chartTheme.subtleTextColor}">${item.name}</div><div style="margin-top:4px;font-family:${chartTheme.figureFontFamily}">${formatMoney(Number(item.value))}</div>`;
+        return `<div style="color:${chartTheme.subtleTextColor}">${escapeHtml(item.name)}</div><div style="margin-top:4px;font-family:${chartTheme.figureFontFamily}">${formatMoney(Number(item.value))}</div>`;
       },
     },
     grid: { left: 8, right: 16, bottom: 8, top: 16, containLabel: true },
@@ -178,9 +178,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       triggerOn: "mousemove",
       formatter: (params: any) => {
         if (params.dataType === "edge") {
-          return `${params.data.source} → ${params.data.target}<div style="margin-top:4px;font-family:${chartTheme.figureFontFamily}">${formatMoney(Number(params.data.value))}</div>`;
+          return `${escapeHtml(params.data.source)} → ${escapeHtml(params.data.target)}<div style="margin-top:4px;font-family:${chartTheme.figureFontFamily}">${formatMoney(Number(params.data.value))}</div>`;
         }
-        return `${params.name}<div style="margin-top:4px;font-family:${chartTheme.figureFontFamily}">${formatMoney(Number(params.value || 0))}</div>`;
+        return `${escapeHtml(params.name)}<div style="margin-top:4px;font-family:${chartTheme.figureFontFamily}">${formatMoney(Number(params.value || 0))}</div>`;
       },
     },
     series: [
