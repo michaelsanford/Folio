@@ -1,20 +1,29 @@
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import asc, desc, or_, select
 from sqlalchemy.orm import Session, joinedload, selectinload
-from sqlalchemy import or_, desc, asc, func, select
+
 from app.core.database import get_db
 from app.core.money import to_cents
 from app.core.period_lock import open_period
-from app.models.transaction import Transaction, TransactionSplit, TransactionStatus
-from app.models.account import Account
 from app.models.category import Category
+from app.models.transaction import Transaction, TransactionSplit, TransactionStatus
 from app.schemas.transaction import (
-    TransactionCreate,
-    TransactionUpdate,
-    TransactionResponse,
-    TransactionListResponse,
     BatchCategorizeRequest,
+    TransactionCreate,
+    TransactionListResponse,
+    TransactionResponse,
+    TransactionUpdate,
     TransferLinkRequest,
+)
+from app.services.ledger import transactions as ledger
+from app.services.ledger.transactions import (  # noqa: F401 - re-exported for ingestion and the demo seeder
+    LedgerError,
+    recalculate_account_balance,
+    recalculate_account_balances,
 )
 
 router = APIRouter(prefix="/transactions", tags=["Transactions"])
@@ -29,53 +38,12 @@ _SORT_COLUMNS = {
 }
 
 
-def recalculate_account_balances(db: Session, account_ids: list[str]) -> dict[str, float]:
-    """Recalculate several accounts' balances with one grouped SUM and one commit.
-
-    Records today's snapshot for each. Returns ``{account_id: balance_dollars}``.
-    """
-    from app.core.money import from_cents
-    from app.models.account import balance_from_ledger_cents
-    from app.services.snapshots.balance_history import record_snapshot
-
-    ids = list(dict.fromkeys(a for a in account_ids if a))
-    if not ids:
-        return {}
-
-    accounts = db.query(Account).filter(Account.id.in_(ids)).all()
-    if not accounts:
-        return {}
-    sums = dict(
-        db.query(Transaction.account_id, func.sum(Transaction.amount_cents))
-        .filter(Transaction.account_id.in_(ids))
-        .group_by(Transaction.account_id)
-        .all()
-    )
-
-    balances: dict[str, float] = {}
-    for account in accounts:
-        # Liabilities are stored as the positive amount owed.
-        balance_cents = balance_from_ledger_cents(account.type, int(sums.get(account.id) or 0))
-        account.current_balance_cents = balance_cents
-        record_snapshot(db, account.id, balance_cents)
-        balances[account.id] = float(from_cents(balance_cents))
-    db.commit()
-    return balances
-
-
-def recalculate_account_balance(db: Session, account_id: str):
-    """Recalculates an account's balance and records today's snapshot.
-
-    Aggregates in SQL -- this previously loaded every transaction for the account
-    into Python and summed in a loop, on every single create, update and delete.
-    """
-    recalculate_account_balances(db, [account_id])
-
-
-def _require_visible_transfer(db: Session, transfer_id: str | None) -> None:
-    """A transfer link may only point at a transaction the viewer can see."""
-    if transfer_id and not db.query(Transaction.id).filter(Transaction.id == transfer_id).first():
-        raise HTTPException(status_code=404, detail="Transaction not found")
+@contextmanager
+def _ledger_errors() -> Iterator[None]:
+    try:
+        yield
+    except LedgerError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
 
 @router.get("", response_model=TransactionListResponse)
@@ -166,45 +134,8 @@ def list_transactions(
 
 @router.post("", response_model=TransactionResponse, status_code=status.HTTP_201_CREATED)
 def create_transaction(txn_in: TransactionCreate, db: Session = Depends(get_db)):
-    from app.api.rules import auto_learn_rule
-
-    account = db.query(Account).filter(Account.id == txn_in.account_id).first()
-    if not account:
-        raise HTTPException(status_code=404, detail="Account not found")
-
-    _require_visible_transfer(db, txn_in.transfer_transaction_id)
-
-    txn_data = txn_in.model_dump(exclude={"splits"})
-    txn = Transaction(**txn_data)
-
-    # If no splits provided, default single split with full amount
-    splits_data = txn_in.splits or []
-    if not splits_data:
-        txn.splits.append(TransactionSplit(amount=txn.amount))
-    else:
-        for split_in in splits_data:
-            txn.splits.append(TransactionSplit(**split_in.model_dump()))
-
-    db.add(txn)
-    db.commit()
-    db.refresh(txn)
-
-    # Adaptive learning: remember category assigned to payee
-    if txn.splits and txn.splits[0].category_id:
-        auto_learn_rule(
-            db,
-            raw_payee=txn.raw_payee,
-            category_id=txn.splits[0].category_id,
-            normalized_payee=txn.normalized_payee,
-            notes=txn.notes,
-            account_id=txn.account_id,
-        )
-        db.commit()
-
-    # Recalculate account balance
-    recalculate_account_balance(db, txn.account_id)
-
-    return txn
+    with _ledger_errors():
+        return ledger.create_transaction(db, txn_in)
 
 
 @router.get("/{transaction_id}", response_model=TransactionResponse)
@@ -226,59 +157,14 @@ def update_transaction(
     txn_in: TransactionUpdate,
     db: Session = Depends(get_db),
 ):
-    from app.api.rules import auto_learn_rule
-
-    txn = db.query(Transaction).filter(Transaction.id == transaction_id).first()
-    if not txn:
-        raise HTTPException(status_code=404, detail="Transaction not found")
-
-    update_data = txn_in.model_dump(exclude={"splits"}, exclude_unset=True)
-    old_account_id = txn.account_id
-    new_account_id = update_data.get("account_id")
-    if new_account_id is not None and new_account_id != old_account_id:
-        if not db.query(Account.id).filter(Account.id == new_account_id).first():
-            raise HTTPException(status_code=404, detail="Account not found")
-    _require_visible_transfer(db, update_data.get("transfer_transaction_id"))
-    for field, val in update_data.items():
-        setattr(txn, field, val)
-
-    # If splits provided, replace them
-    if txn_in.splits is not None:
-        # Clear existing splits
-        db.query(TransactionSplit).filter(TransactionSplit.transaction_id == txn.id).delete()
-        for split_in in txn_in.splits:
-            txn.splits.append(TransactionSplit(**split_in.model_dump()))
-
-    db.commit()
-    db.refresh(txn)
-
-    # Adaptive learning
-    if txn.splits and txn.splits[0].category_id:
-        auto_learn_rule(
-            db,
-            raw_payee=txn.raw_payee,
-            category_id=txn.splits[0].category_id,
-            normalized_payee=txn.normalized_payee,
-            notes=txn.notes,
-            account_id=txn.account_id,
-        )
-        db.commit()
-
-    recalculate_account_balances(db, list(dict.fromkeys([old_account_id, txn.account_id])))
-    return txn
+    with _ledger_errors():
+        return ledger.update_transaction(db, transaction_id, txn_in)
 
 
 @router.delete("/{transaction_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_transaction(transaction_id: str, db: Session = Depends(get_db)):
-    txn = db.query(Transaction).filter(Transaction.id == transaction_id).first()
-    if not txn:
-        raise HTTPException(status_code=404, detail="Transaction not found")
-
-    account_id = txn.account_id
-    db.delete(txn)
-    db.commit()
-
-    recalculate_account_balance(db, account_id)
+    with _ledger_errors():
+        ledger.delete_transaction(db, transaction_id)
     return None
 
 
@@ -331,22 +217,16 @@ def batch_categorize(req: BatchCategorizeRequest, db: Session = Depends(get_db))
 
 @router.post("/link-transfer", response_model=TransactionResponse)
 def link_transfer_pair(req: TransferLinkRequest, db: Session = Depends(get_db)):
+    """Links two offsetting transactions in different accounts as a transfer pair.
+
+    Any earlier pairing of either transaction is undone first.
     """
-    Links two offsetting transactions between accounts as a transfer pair.
-    """
-    txn_from = db.query(Transaction).filter(Transaction.id == req.source_transaction_id).first()
-    txn_to = db.query(Transaction).filter(Transaction.id == req.target_transaction_id).first()
+    with _ledger_errors():
+        return ledger.link_transfer(db, req.source_transaction_id, req.target_transaction_id)
 
-    if not txn_from or not txn_to:
-        raise HTTPException(status_code=404, detail="One or both transactions not found")
 
-    if txn_from.id == txn_to.id:
-        raise HTTPException(status_code=400, detail="Cannot link a transaction to itself")
-
-    # Set bidirectional pointer
-    txn_from.transfer_transaction_id = txn_to.id
-    txn_to.transfer_transaction_id = txn_from.id
-
-    db.commit()
-    db.refresh(txn_from)
-    return txn_from
+@router.delete("/{transaction_id}/transfer-link", response_model=TransactionResponse)
+def unlink_transfer_pair(transaction_id: str, db: Session = Depends(get_db)):
+    """Undoes a transfer pairing on both sides."""
+    with _ledger_errors():
+        return ledger.unlink_transfer(db, transaction_id)

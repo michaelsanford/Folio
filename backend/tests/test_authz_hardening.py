@@ -71,16 +71,25 @@ def test_transaction_cannot_be_moved_into_an_account_the_viewer_cannot_see(as_pe
     assert res.status_code == 404
 
 
-def test_transfer_link_must_point_at_a_visible_transaction(as_person, home):
+def test_transfer_link_must_point_at_a_visible_transaction(as_person, db_session, home):
+    # Linking goes through /link-transfer only; the halves must offset exactly.
+    for key in ("secret_txn", "joint_txn"):
+        other = db_session.get(Transaction, home[key])
+        other.amount = 5.0
+        other.splits[0].amount = 5.0
+    db_session.commit()
     blair = as_person("blair-sub", "blair@example.com")
-    res = blair.put(
-        f"/api/transactions/{home['blair_acc_txn']}", json={"transfer_transaction_id": home["secret_txn"]}
+    res = blair.post(
+        "/api/transactions/link-transfer",
+        json={"source_transaction_id": home["blair_acc_txn"], "target_transaction_id": home["secret_txn"]},
     )
     assert res.status_code == 404
-    res = blair.put(
-        f"/api/transactions/{home['blair_acc_txn']}", json={"transfer_transaction_id": home["joint_txn"]}
+    res = blair.post(
+        "/api/transactions/link-transfer",
+        json={"source_transaction_id": home["blair_acc_txn"], "target_transaction_id": home["joint_txn"]},
     )
     assert res.status_code == 200
+    assert res.json()["transfer_transaction_id"] == home["joint_txn"]
 
 
 def test_moving_a_transaction_recalculates_both_accounts(as_person, db_session, home):

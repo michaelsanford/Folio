@@ -4,6 +4,7 @@ from functools import lru_cache
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 from app.core.database import get_db
 from app.core.visibility import detail_scope
@@ -233,11 +234,22 @@ def get_budget_by_month(year: int, month: int, db: Session = Depends(get_db)):
     return _budget_response(db, year, month, budget)
 
 
+DUPLICATE_BUDGET_MESSAGE = "A budget for that month already exists."
+
+
+def _is_duplicate_budget(exc: IntegrityError) -> bool:
+    """The month already has a budget: its unique (year, month) or, since a
+    month's budget id is derived from the month, its primary key."""
+    diag = getattr(exc.orig, "diag", None)
+    name = getattr(diag, "constraint_name", None) or str(exc.orig)
+    return "uq_budget_year_month" in name or "budgets_pkey" in name
+
+
 @router.post("", response_model=BudgetResponse, status_code=status.HTTP_201_CREATED)
 def create_budget(budget_in: BudgetCreate, db: Session = Depends(get_db)):
     existing = db.query(Budget).filter(Budget.year == budget_in.year, Budget.month == budget_in.month).first()
     if existing:
-        raise HTTPException(status_code=400, detail="Budget already exists for this year/month")
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=DUPLICATE_BUDGET_MESSAGE)
 
     budget = Budget(
         id=budget_id_for(budget_in.year, budget_in.month),
@@ -252,7 +264,14 @@ def create_budget(budget_in: BudgetCreate, db: Session = Depends(get_db)):
         budget.items.append(BudgetItem(category_id=item_in.category_id, planned_amount=item_in.planned_amount))
 
     db.add(budget)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        # Another request created the month between the check and the insert.
+        db.rollback()
+        if _is_duplicate_budget(exc):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=DUPLICATE_BUDGET_MESSAGE) from exc
+        raise
     db.refresh(budget)
     return populate_budget_actuals(db, budget)
 

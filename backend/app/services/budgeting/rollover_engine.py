@@ -37,7 +37,8 @@ def get_category_actual_spend_cents(db: Session, year: int, month: int, category
         )
         .scalar()
     ) or 0
-    return abs(total)
+    # Spent is the negated signed sum: refunds in the month offset spending.
+    return -total
 
 
 def calculate_rollovers_cents(
@@ -99,7 +100,7 @@ def calculate_rollovers_cents(
         .all()
     )
     actual: dict[tuple[str, str], int] = {
-        (cat_id, key): abs(total or 0) for cat_id, key, total in spend_rows
+        (cat_id, key): -(total or 0) for cat_id, key, total in spend_rows
     }
 
     result: dict[str, int] = {}

@@ -419,7 +419,8 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
       const isNeg = splitModalTxn.amount < 0;
       await api.updateTransaction(splitModalTxn.id, {
         splits: modalSplits.map((s) => ({
-          category_id: s.category_id,
+          // An uncategorized line is null; the server refuses an empty id.
+          category_id: s.category_id || null,
           amount: isNeg ? -Math.abs(s.amount ?? 0) : Math.abs(s.amount ?? 0),
           memo: s.memo || undefined,
         })),
@@ -436,6 +437,10 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
     e.preventDefault();
     try {
       if (editingTxn) {
+        // Splits are sent only when the category changed (clearing it included).
+        // Otherwise the server keeps them, carrying a single split along to a
+        // new amount; a split transaction needs the Split dialog for that.
+        const categoryChanged = txnFormData.category_id !== (editingTxn.splits?.[0]?.category_id || "");
         await api.updateTransaction(editingTxn.id, {
           account_id: txnFormData.account_id,
           transaction_date: txnFormData.transaction_date,
@@ -444,8 +449,8 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
           amount: (txnFormData.amount ?? 0),
           notes: txnFormData.notes || null,
           assigned_member_id: txnFormData.assigned_member_id || null,
-          splits: txnFormData.category_id
-            ? [{ category_id: txnFormData.category_id, amount: (txnFormData.amount ?? 0) }]
+          splits: categoryChanged
+            ? [{ category_id: txnFormData.category_id || null, amount: (txnFormData.amount ?? 0) }]
             : undefined,
         });
       } else {

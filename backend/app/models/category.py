@@ -32,7 +32,10 @@ class Category(Base):
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc), nullable=False)
 
-    # Relationships
+    # Relationships. Deleting a category deletes its rules and budget lines;
+    # its splits are uncategorized first (api/categories.py delete_category).
+    # Not delete-orphan: rules and budget lines are created with a bare
+    # category_id, which that cascade would refuse as orphans.
     splits = relationship("TransactionSplit", back_populates="category")
-    rules = relationship("CategorizationRule", back_populates="category")
-    budget_items = relationship("BudgetItem", back_populates="category")
+    rules = relationship("CategorizationRule", back_populates="category", cascade="all")
+    budget_items = relationship("BudgetItem", back_populates="category", cascade="all")

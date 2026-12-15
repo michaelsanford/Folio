@@ -1,7 +1,8 @@
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import or_, select
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session, joinedload, selectinload
 from app.core.batching import batched_commits
 from app.core.database import get_db
@@ -410,6 +411,124 @@ def _non_household_account_ids(db: Session, account_ids: set[str]) -> set[str]:
     return {a.id for a in accounts if a.effective_visibility != AccountVisibility.HOUSEHOLD}
 
 
+LEARNED_RULE_INDEX = "uq_categorization_rules_pattern"
+
+
+class _LostRuleRace(Exception):
+    """Another session added the same rule after this one's snapshot.
+
+    Carries a serialization-failure SQLSTATE so the request is treated as a
+    write conflict and replayed (core/db_retry.py); the replay sees the rule.
+    """
+
+    sqlstate = "40001"
+
+
+def _is_learned_rule_conflict(exc: IntegrityError) -> bool:
+    diag = getattr(exc.orig, "diag", None)
+    name = getattr(diag, "constraint_name", None)
+    return name == LEARNED_RULE_INDEX if name else LEARNED_RULE_INDEX in str(exc.orig)
+
+
+def _learned_rules_for(db: Session, patterns: list[str]) -> dict[str, CategorizationRule]:
+    """The rule each pattern already has: an active one of any type, else the
+    (possibly inactive) CONTAINS rule a learned rule would collide with."""
+    found: dict[str, CategorizationRule] = {}
+    for i in range(0, len(patterns), 500):
+        rules = (
+            db.query(CategorizationRule)
+            .filter(
+                CategorizationRule.pattern.in_(patterns[i : i + 500]),
+                or_(
+                    CategorizationRule.is_active.is_(True),
+                    CategorizationRule.pattern_type == RulePatternType.CONTAINS,
+                ),
+            )
+            .order_by(CategorizationRule.is_active.desc())
+            .all()
+        )
+        for rule in rules:
+            found.setdefault(rule.pattern, rule)
+    return found
+
+
+def _learned_rule_for(db: Session, pattern: str) -> CategorizationRule | None:
+    return _learned_rules_for(db, [pattern]).get(pattern)
+
+
+def _relearn(rule: CategorizationRule, category_id: str, norm: str) -> None:
+    """Point an existing rule at the category just chosen for its payee."""
+    if rule.category_id != category_id:
+        rule.category_id = category_id
+        rule.normalized_payee_override = norm
+    if not rule.is_active:
+        # Choosing a category for the payee again turns its rule back on (this
+        # used to add a second, active rule beside the inactive one).
+        rule.is_active = True
+
+
+def _new_learned_rule(category_id: str, pattern: str, norm: str) -> CategorizationRule:
+    return CategorizationRule(
+        category_id=category_id,
+        priority=10,
+        pattern_type=RulePatternType.CONTAINS,
+        pattern=pattern,
+        normalized_payee_override=norm,
+        is_active=True,
+    )
+
+
+def _insert_learned_rules(db: Session, rules: list[CategorizationRule]) -> dict[str, CategorizationRule]:
+    """Insert new learned rules; a pattern another session added meanwhile is
+    reused instead. Returns the rule now in place for each pattern.
+
+    The unique index on (pattern, pattern_type) settles the race. Each insert
+    runs in a savepoint so losing it leaves the caller's transaction usable;
+    the first attempt inserts the whole batch in one savepoint and only a
+    conflict falls back to one savepoint per rule. The serverless database
+    has no savepoints: there a lost race replays the request.
+    """
+    if not rules:
+        return {}
+    if db.get_bind().dialect.name == "auroradsql":
+        db.add_all(rules)
+        try:
+            db.flush()
+        except IntegrityError as exc:
+            if not _is_learned_rule_conflict(exc):
+                raise
+            raise OperationalError("learn categorization rule", None, _LostRuleRace(str(exc.orig))) from exc
+        return {r.pattern: r for r in rules}
+
+    try:
+        with db.begin_nested():
+            db.add_all(rules)
+        return {r.pattern: r for r in rules}
+    except IntegrityError as exc:
+        if not _is_learned_rule_conflict(exc):
+            raise
+
+    placed: dict[str, CategorizationRule] = {}
+    for candidate in rules:
+        # The rolled-back savepoint left each candidate transient: add a fresh copy.
+        rule = _new_learned_rule(candidate.category_id, candidate.pattern, candidate.normalized_payee_override)
+        try:
+            with db.begin_nested():
+                db.add(rule)
+            placed[rule.pattern] = rule
+            continue
+        except IntegrityError as exc:
+            if not _is_learned_rule_conflict(exc):
+                raise
+        winner = _learned_rule_for(db, rule.pattern)
+        if winner is None:
+            # Committed after this transaction's snapshot: not visible here.
+            raise OperationalError("learn categorization rule", None, _LostRuleRace(rule.pattern))
+        _relearn(winner, rule.category_id, rule.normalized_payee_override)
+        placed[rule.pattern] = winner
+    return placed
+
+
 def auto_learn_rule(
     db: Session,
     raw_payee: str,
@@ -450,28 +569,11 @@ def auto_learn_rule(
 
     pattern, norm = extracted
 
-    existing_rule = db.query(CategorizationRule).filter(
-        CategorizationRule.pattern == pattern,
-        CategorizationRule.is_active.is_(True),
-    ).first()
-
-    if existing_rule:
-        if existing_rule.category_id != category_id:
-            existing_rule.category_id = category_id
-            existing_rule.normalized_payee_override = norm
+    existing_rule = _learned_rule_for(db, pattern)
+    if existing_rule is not None:
+        _relearn(existing_rule, category_id, norm)
         return existing_rule
-
-    new_rule = CategorizationRule(
-        category_id=category_id,
-        priority=10,
-        pattern_type=RulePatternType.CONTAINS,
-        pattern=pattern,
-        normalized_payee_override=norm,
-        is_active=True,
-    )
-    db.add(new_rule)
-    db.flush()
-    return new_rule
+    return _insert_learned_rules(db, [_new_learned_rule(category_id, pattern, norm)]).get(pattern)
 
 
 def auto_learn_rules_bulk(
@@ -525,41 +627,21 @@ def auto_learn_rules_bulk(
         row[0] for row in db.query(Category.id).filter(Category.id.in_(category_ids)).all()
     }
 
-    patterns = list({e[1] for e in entries})
-    existing: dict[str, CategorizationRule] = {}
-    for i in range(0, len(patterns), 500):
-        for rule in (
-            db.query(CategorizationRule)
-            .filter(
-                CategorizationRule.pattern.in_(patterns[i : i + 500]),
-                CategorizationRule.is_active.is_(True),
-            )
-            .all()
-        ):
-            existing.setdefault(rule.pattern, rule)
+    existing = _learned_rules_for(db, list({e[1] for e in entries}))
 
     applied = 0
+    new_rules: dict[str, CategorizationRule] = {}
     for category_id, pattern, norm in entries:
         if category_id not in valid_categories:
             continue
-        rule = existing.get(pattern)
+        rule = existing.get(pattern) or new_rules.get(pattern)
         if rule is not None:
-            if rule.category_id != category_id:
-                rule.category_id = category_id
-                rule.normalized_payee_override = norm
+            _relearn(rule, category_id, norm)
         else:
-            rule = CategorizationRule(
-                category_id=category_id,
-                priority=10,
-                pattern_type=RulePatternType.CONTAINS,
-                pattern=pattern,
-                normalized_payee_override=norm,
-                is_active=True,
-            )
-            db.add(rule)
-            existing[pattern] = rule
+            new_rules[pattern] = _new_learned_rule(category_id, pattern, norm)
         applied += 1
 
+    _insert_learned_rules(db, list(new_rules.values()))
     db.flush()
     return applied
 
@@ -584,6 +666,20 @@ def _reject_unusable_regex(pattern_type: RulePatternType | None, pattern: str | 
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=error)
 
 
+DUPLICATE_RULE_MESSAGE = "A rule with that pattern and match type already exists."
+
+
+def _commit_rule(db: Session) -> None:
+    """Commit a created or edited rule; a second rule for the same pattern is a 409."""
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        if _is_learned_rule_conflict(exc):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=DUPLICATE_RULE_MESSAGE) from exc
+        raise
+
+
 @router.post("", response_model=CategorizationRuleResponse, status_code=status.HTTP_201_CREATED)
 def create_rule(rule_in: CategorizationRuleCreate, db: Session = Depends(get_db)):
     category = db.query(Category).filter(Category.id == rule_in.category_id).first()
@@ -593,7 +689,7 @@ def create_rule(rule_in: CategorizationRuleCreate, db: Session = Depends(get_db)
 
     rule = CategorizationRule(**rule_in.model_dump())
     db.add(rule)
-    db.commit()
+    _commit_rule(db)
     db.refresh(rule)
     return rule
 
@@ -612,7 +708,7 @@ def update_rule(rule_id: str, rule_in: CategorizationRuleUpdate, db: Session = D
     for field, val in update_data.items():
         setattr(rule, field, val)
 
-    db.commit()
+    _commit_rule(db)
     db.refresh(rule)
     return rule
 

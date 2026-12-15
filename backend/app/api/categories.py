@@ -1,9 +1,17 @@
 import re
 import uuid
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.orm import Session
+from sqlalchemy import select
+from sqlalchemy.orm import Session, joinedload
+from app.core.batching import batched_commits
 from app.core.database import get_db
+from app.core.period_lock import locked_before
+from app.core.visibility import unrestricted
+from app.models.budget import BudgetItem
 from app.models.category import Category, CategoryType
+from app.models.goal import Goal
+from app.models.rule import CategorizationRule
+from app.models.transaction import Transaction, TransactionSplit
 from app.schemas.category import CategoryCreate, CategoryUpdate, CategoryResponse
 
 router = APIRouter(prefix="/categories", tags=["Categories"])
@@ -131,12 +139,75 @@ def update_category(category_id: str, cat_in: CategoryUpdate, db: Session = Depe
     return cat
 
 
+def _remove_from_goal_exclusions(db: Session, category_id: str) -> int:
+    """Drop the category from goals' comma-separated excluded categories."""
+    changed = 0
+    for goal in db.query(Goal).filter(Goal.excluded_category_ids.contains(category_id)):
+        ids = [c.strip() for c in goal.excluded_category_ids.split(",") if c.strip()]
+        if category_id in ids:
+            goal.excluded_category_ids = ",".join(c for c in ids if c != category_id) or None
+            changed += 1
+    return changed
+
+
 @router.delete("/{category_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_category(category_id: str, db: Session = Depends(get_db)):
+    """Delete a category, its rules and its budget lines; its transactions
+    become uncategorized.
+
+    Refused (409) when a transaction in a closed year uses it: those cannot
+    change. Runs unrestricted so transactions in accounts the person cannot
+    see are uncategorized (and checked) too: none may keep pointing at a
+    category that no longer exists.
+    """
     cat = db.query(Category).filter(Category.id == category_id).first()
     if not cat:
         raise HTTPException(status_code=404, detail="Category not found")
 
-    db.delete(cat)
-    db.commit()
+    with unrestricted():
+        boundary = locked_before(db)
+        if boundary is not None:
+            locked = db.scalar(
+                select(TransactionSplit.id)
+                .join(Transaction, TransactionSplit.transaction_id == Transaction.id)
+                .where(TransactionSplit.category_id == category_id, Transaction.transaction_date < boundary)
+                .limit(1)
+            )
+            if locked is not None:
+                year = boundary.year - 1
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={
+                        "code": "period_closed",
+                        "message": (
+                            f"Transactions through {year} are closed and some use this category, "
+                            "so it can't be deleted. An owner can reopen the year."
+                        ),
+                        "year": year,
+                    },
+                )
+
+        # Each change goes through the ORM so the closed-year check sees it,
+        # committed in bounded batches (a heavily used category can have more
+        # splits than the serverless database allows in one transaction).
+        # Every step is idempotent: a retry after a failure finishes the job.
+        splits = (
+            db.query(TransactionSplit)
+            .options(joinedload(TransactionSplit.transaction))
+            .filter(TransactionSplit.category_id == category_id)
+            .all()
+        )
+        with batched_commits(db) as batch:
+            for split in splits:
+                split.category_id = None
+                batch.changed()
+            batch.changed(_remove_from_goal_exclusions(db, category_id))
+            for model in (CategorizationRule, BudgetItem):
+                for child in db.query(model).filter(model.category_id == category_id).all():
+                    db.delete(child)
+                    batch.changed()
+            # Collections loaded earlier may still list what was just removed.
+            db.expire(cat, ["splits", "rules", "budget_items"])
+            db.delete(cat)
+            batch.changed()
     return None

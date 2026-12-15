@@ -456,3 +456,53 @@ describe("LedgerWorkspace loading and layout", () => {
   });
 });
 
+
+describe("LedgerWorkspace saving splits", () => {
+  beforeEach(() => {
+    mockViewport("desktop");
+    mockList();
+  });
+
+  it("sends null, never an empty id, for an uncategorized split line", async () => {
+    const update = vi.spyOn(api, "updateTransaction").mockResolvedValue({} as Transaction);
+    renderLedger();
+    await screen.findByText("Hydro One");
+    fireEvent.click(screen.getByRole("button", { name: "Split Hydro One" }));
+    fireEvent.click(screen.getByRole("button", { name: /Add split/ }));
+    fireEvent.change(screen.getByLabelText("Amount for split 1"), { target: { value: "70" } });
+    fireEvent.change(screen.getByLabelText("Amount for split 2"), { target: { value: "50" } });
+    pick(screen.getByRole("button", { name: /^Category for split 2/ }), "Groceries");
+    fireEvent.click(screen.getByRole("button", { name: "Save splits" }));
+    await waitFor(() =>
+      expect(update).toHaveBeenCalledWith("txn-2", {
+        splits: [
+          { category_id: null, amount: -70, memo: undefined },
+          { category_id: "cat-1", amount: -50, memo: undefined },
+        ],
+      })
+    );
+  });
+
+  it("leaves splits to the server when only the amount changes", async () => {
+    const update = vi.spyOn(api, "updateTransaction").mockResolvedValue({} as Transaction);
+    renderLedger();
+    await screen.findByText("Hydro One");
+    fireEvent.click(screen.getByRole("button", { name: "Edit Hydro One" }));
+    fireEvent.change(screen.getByPlaceholderText("-50.00"), { target: { value: "-80" } });
+    fireEvent.submit(screen.getByRole("button", { name: "Save changes" }).closest("form")!);
+    await waitFor(() => expect(update).toHaveBeenCalled());
+    expect(update.mock.calls[0][1]).toMatchObject({ amount: -80, splits: undefined });
+  });
+
+  it("sends a null category when the edit form clears it", async () => {
+    const update = vi.spyOn(api, "updateTransaction").mockResolvedValue({} as Transaction);
+    renderLedger();
+    await screen.findByText("Hydro One");
+    fireEvent.click(screen.getByRole("button", { name: "Edit Loblaws" }));
+    const form = screen.getByRole("button", { name: "Save changes" }).closest("form")!;
+    pick(within(form).getByRole("button", { name: /^Category/ }), "Uncategorized");
+    fireEvent.submit(form);
+    await waitFor(() => expect(update).toHaveBeenCalled());
+    expect(update.mock.calls[0][1]).toMatchObject({ splits: [{ category_id: null, amount: -85.5 }] });
+  });
+});

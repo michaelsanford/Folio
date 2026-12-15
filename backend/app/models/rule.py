@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 import enum
-from sqlalchemy import Column, String, Integer, Boolean, DateTime, Enum, ForeignKey
+from sqlalchemy import Column, String, Integer, Boolean, DateTime, Enum, ForeignKey, Index
 from sqlalchemy.orm import relationship
 from app.core.database import Base
 from app.models.attribution import AttributedMixin
@@ -39,3 +39,9 @@ class CategorizationRule(AttributedMixin, Base):
 
     # Relationships
     category = relationship("Category", back_populates="rules")
+
+    __table_args__ = (
+        # One rule per pattern: learning the same payee twice at once must not
+        # add two rules (migration 0006 removed earlier duplicates).
+        Index("uq_categorization_rules_pattern", "pattern", "pattern_type", unique=True),
+    )
