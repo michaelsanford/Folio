@@ -458,6 +458,24 @@ def commit_ingestion_batch(
             " (rows already saved are skipped)."
         )
 
+    def _settle_partial_import() -> None:
+        """Earlier batches are already committed: keep balances and the file count true to them."""
+        if not saved_count:
+            return
+        try:
+            def _count() -> None:
+                sf = db.query(StatementFile).filter(StatementFile.id == stmt_file_id).first()
+                if sf:
+                    sf.transaction_count = (sf.transaction_count or 0) + saved_count
+                db.commit()
+
+            if stmt_file_id:
+                retry_on_conflict(db, _count)
+            retry_on_conflict(db, lambda: recalculate_account_balances(db, list(touched_account_order)))
+        except Exception:
+            db.rollback()
+            logger.exception("Could not refresh balances after a partial import")
+
     try:
         # 1. Resolve or stage new accounts for keys actually referenced by items
         for key in referenced_keys:
@@ -617,11 +635,13 @@ def commit_ingestion_batch(
         db.commit()
     except HTTPException:
         db.rollback()
+        _settle_partial_import()
         raise
     except DBAPIError as exc:
         db.rollback()
         if is_write_conflict(exc):
             raise  # replayed by DbRetryMiddleware
+        _settle_partial_import()
         if isinstance(exc, IntegrityError):
             logger.warning("Import rejected by a database constraint", exc_info=True)
             raise HTTPException(
@@ -636,6 +656,7 @@ def commit_ingestion_batch(
         )
     except Exception:
         db.rollback()
+        _settle_partial_import()
         logger.exception("Failed to commit statement import")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

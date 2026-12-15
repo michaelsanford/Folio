@@ -114,18 +114,8 @@ def close_year(
     if row is not None and row.is_active:
         raise _error(status.HTTP_409_CONFLICT, "already_closed", f"{year} is already closed.")
 
-    try:
-        # Complete whoever closes it: the archive is the household's record.
-        with unrestricted():
-            archive = create_year_archive(db, year, actor.user_key)
-    except Exception as exc:
-        logger.exception("Archiving %s failed", year)
-        raise _error(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            "archive_failed",
-            f"{year} wasn't closed: its archive couldn't be saved. Please try again.",
-        ) from exc
-
+    # Lock the year first, so nothing can change between the archive's snapshot
+    # and the lock; roll the lock back if the archive can't be saved.
     now = datetime.now(timezone.utc)
     if row is None:
         row = PeriodClosure(year=year)
@@ -133,13 +123,38 @@ def close_year(
     row.closed_through = date(year, 12, 31)
     row.closed_by = actor.user_key
     row.closed_at = now
-    row.archive_key = archive.key
-    row.archive_sha256 = archive.sha256
-    row.archive_bytes = archive.size
-    row.row_counts = archive.row_counts
     row.reopened_at = None
     row.reopened_by = None
     db.commit()
+
+    try:
+        # Complete whoever closes it: the archive is the household's record.
+        with unrestricted():
+            archive = create_year_archive(db, year, actor.user_key)
+        row = db.get(PeriodClosure, year)
+        row.archive_key = archive.key
+        row.archive_sha256 = archive.sha256
+        row.archive_bytes = archive.size
+        row.row_counts = archive.row_counts
+        db.commit()
+    except Exception as exc:
+        logger.exception("Archiving %s failed", year)
+        db.rollback()
+        failed = db.get(PeriodClosure, year)
+        if failed is not None:
+            failed.reopened_at = datetime.now(timezone.utc)
+            failed.reopened_by = actor.user_key
+            failed.archive_key = None
+            failed.archive_sha256 = None
+            failed.archive_bytes = None
+            failed.row_counts = None
+            db.commit()
+        raise _error(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "archive_failed",
+            f"{year} wasn't closed: its archive couldn't be saved. Please try again.",
+        ) from exc
+
     db.refresh(row)
     logger.info("Closed %s (%s transactions archived)", year, archive.row_counts.get("transactions"))
     return _closure_response(row, attribution_labels(db, [row.closed_by]))
@@ -151,6 +166,13 @@ def reopen_year(year: int, actor: Actor = Depends(require_owner), db: Session = 
     row = db.get(PeriodClosure, year)
     if row is None or not row.is_active:
         raise _error(status.HTTP_404_NOT_FOUND, "not_closed", f"{year} isn't closed.")
+    latest = closed_through_year(db)
+    if latest is not None and year != latest:
+        raise _error(
+            status.HTTP_409_CONFLICT,
+            "reopen_latest_first",
+            f"Reopen {latest} first: years can only be reopened from the most recent one.",
+        )
     row.reopened_at = datetime.now(timezone.utc)
     row.reopened_by = actor.user_key
     db.commit()

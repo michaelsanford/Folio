@@ -37,8 +37,8 @@ class TransactionBase(BaseModel):
 
 
 class TransactionCreate(TransactionBase):
+    # Must add up to ``amount``; leave out (or send []) for one uncategorized split.
     splits: list[TransactionSplitCreate] | None = None
-    transfer_transaction_id: str | None = None
 
 
 class TransactionUpdate(BaseModel):
@@ -52,7 +52,9 @@ class TransactionUpdate(BaseModel):
     status: TransactionStatus | None = None
     notes: str | None = None
     assigned_member_id: str | None = None
-    transfer_transaction_id: str | None = None
+    # Replaces every split; must add up to the (new) amount. [] leaves one
+    # uncategorized split. Left out while the amount changes, a single split
+    # follows the new amount. Transfers are paired with POST /link-transfer.
     splits: list[TransactionSplitCreate] | None = None
 
 
