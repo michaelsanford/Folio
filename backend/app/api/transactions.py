@@ -72,6 +72,12 @@ def recalculate_account_balance(db: Session, account_id: str):
     recalculate_account_balances(db, [account_id])
 
 
+def _require_visible_transfer(db: Session, transfer_id: str | None) -> None:
+    """A transfer link may only point at a transaction the viewer can see."""
+    if transfer_id and not db.query(Transaction.id).filter(Transaction.id == transfer_id).first():
+        raise HTTPException(status_code=404, detail="Transaction not found")
+
+
 @router.get("", response_model=TransactionListResponse)
 def list_transactions(
     account_id: str | None = None,
@@ -166,6 +172,8 @@ def create_transaction(txn_in: TransactionCreate, db: Session = Depends(get_db))
     if not account:
         raise HTTPException(status_code=404, detail="Account not found")
 
+    _require_visible_transfer(db, txn_in.transfer_transaction_id)
+
     txn_data = txn_in.model_dump(exclude={"splits"})
     txn = Transaction(**txn_data)
 
@@ -224,6 +232,12 @@ def update_transaction(
         raise HTTPException(status_code=404, detail="Transaction not found")
 
     update_data = txn_in.model_dump(exclude={"splits"}, exclude_unset=True)
+    old_account_id = txn.account_id
+    new_account_id = update_data.get("account_id")
+    if new_account_id is not None and new_account_id != old_account_id:
+        if not db.query(Account.id).filter(Account.id == new_account_id).first():
+            raise HTTPException(status_code=404, detail="Account not found")
+    _require_visible_transfer(db, update_data.get("transfer_transaction_id"))
     for field, val in update_data.items():
         setattr(txn, field, val)
 
@@ -248,7 +262,7 @@ def update_transaction(
         )
         db.commit()
 
-    recalculate_account_balance(db, txn.account_id)
+    recalculate_account_balances(db, list(dict.fromkeys([old_account_id, txn.account_id])))
     return txn
 
 

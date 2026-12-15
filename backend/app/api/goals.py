@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.money import from_cents, to_cents
+from app.core.visibility import visible_account_ids
 from app.models.account import Account
 from app.models.goal import Goal
 from app.schemas.goal import (
@@ -39,7 +40,9 @@ def _to_goal_response(goal: Goal, db: Session) -> GoalResponse:
         target_date=goal.target_date,
         emergency_fund_months=goal.emergency_fund_months,
         excluded_category_ids=goal.excluded_category_ids,
-        linked_account_id=goal.linked_account_id,
+        linked_account_id=goal.linked_account_id
+        if goal.linked_account_id and goal.linked_account_id in visible_account_ids(db)
+        else None,
         owner_member_id=goal.owner_member_id,
         notes=goal.notes,
         created_at=goal.created_at,

@@ -199,14 +199,14 @@ class TokenResponse(BaseModel):
     expires_in_days: int
 
 
-def _register_sign_in(db: Session, access_token: str, email: str | None) -> None:
+def _register_sign_in(db: Session, access_token: str) -> None:
     """Add the person to the household on their first sign-in; stamp the time."""
     try:
         claims = decode_cognito_token(access_token)
     except HTTPException:
         claims = None  # identity provider unreachable: registration waits for the next request
     if claims:
-        record_sign_in(db, claims, email=email)
+        record_sign_in(db, claims)
 
 
 def _finish_cognito_result(
@@ -218,7 +218,7 @@ def _finish_cognito_result(
     """Set HttpOnly cookies on completed Cognito login or serialize the next challenge."""
     if result["status"] == "authenticated":
         if db is not None:
-            _register_sign_in(db, result["access_token"], result.get("username"))
+            _register_sign_in(db, result["access_token"])
         _set_session_cookies(
             response,
             request,

@@ -42,7 +42,7 @@ class CategorizationRuleResponse(CategorizationRuleBase):
 
 
 class TestRuleMatchRequest(BaseModel):
-    raw_payee: str
+    raw_payee: str = Field(..., max_length=512)
     amount: float | None = None
     account_id: str | None = None
 

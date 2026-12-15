@@ -578,7 +578,7 @@ def _admin_error(exc: Exception, action: str) -> CognitoAuthError:
 
 
 def admin_get_user(username: str) -> dict[str, str] | None:
-    """``{"sub", "email", "name", "status", "enabled"}`` for a pool user, None if absent."""
+    """``{"sub", "email", "email_verified", "name", "status", "enabled"}`` for a pool user, None if absent."""
     try:
         user = get_cognito_admin_client().admin_get_user(
             UserPoolId=settings.COGNITO_USER_POOL_ID, Username=username
@@ -593,6 +593,7 @@ def admin_get_user(username: str) -> dict[str, str] | None:
     return {
         "sub": attrs.get("sub", ""),
         "email": attrs.get("email", "").lower(),
+        "email_verified": attrs.get("email_verified", "false").lower(),
         "name": attrs.get("name", ""),
         "status": user.get("UserStatus", ""),
         "enabled": "true" if user.get("Enabled", True) else "false",

@@ -18,7 +18,7 @@ from app.schemas.rule import (
 )
 from app.services.categorization.generic_payees import extract_learnable_pattern
 from app.services.categorization.normalizer import normalize_payee
-from app.services.categorization.rules_engine import evaluate_rules
+from app.services.categorization.rules_engine import evaluate_rules, regex_pattern_error
 
 router = APIRouter(prefix="/rules", tags=["Categorization Rules"])
 
@@ -545,11 +545,21 @@ def list_rules(db: Session = Depends(get_db)):
     )
 
 
+def _reject_unusable_regex(pattern_type: RulePatternType | None, pattern: str | None) -> None:
+    """A regex rule that can't be compiled would silently never match: refuse it."""
+    if pattern_type != RulePatternType.REGEX or not pattern:
+        return
+    error = regex_pattern_error(pattern)
+    if error:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=error)
+
+
 @router.post("", response_model=CategorizationRuleResponse, status_code=status.HTTP_201_CREATED)
 def create_rule(rule_in: CategorizationRuleCreate, db: Session = Depends(get_db)):
     category = db.query(Category).filter(Category.id == rule_in.category_id).first()
     if not category:
         raise HTTPException(status_code=404, detail="Category not found")
+    _reject_unusable_regex(rule_in.pattern_type, rule_in.pattern)
 
     rule = CategorizationRule(**rule_in.model_dump())
     db.add(rule)
@@ -565,6 +575,10 @@ def update_rule(rule_id: str, rule_in: CategorizationRuleUpdate, db: Session = D
         raise HTTPException(status_code=404, detail="Rule not found")
 
     update_data = rule_in.model_dump(exclude_unset=True)
+    _reject_unusable_regex(
+        update_data.get("pattern_type") or rule.pattern_type,
+        update_data.get("pattern") or rule.pattern,
+    )
     for field, val in update_data.items():
         setattr(rule, field, val)
 

@@ -133,13 +133,23 @@ def _actor_from_row(row: AppUser, wrote: bool = False) -> Actor:
     )
 
 
-def resolve_actor(db: Session, claims: dict, email: str | None = None) -> Actor:
+def _verified_profile_email(profile: dict[str, str]) -> str | None:
+    """The profile's email, only when the identity provider has verified it."""
+    if (profile.get("email_verified") or "").lower() != "true":
+        return None
+    return (profile.get("email") or "").strip().lower()[:254] or None
+
+
+def resolve_actor(db: Session, claims: dict) -> Actor:
     """The person behind verified ``claims``, registering them on first sight.
+
+    Identity (and so the owner email check) comes only from the signed token
+    or the identity provider's verified profile, never from a request body.
 
     - A key that is not a Cognito one is the local passphrase owner.
     - A Cognito person not yet in ``app_users`` is added: as OWNER when their
-      email is ``FOLIO_OWNER_EMAIL`` or nobody is an owner yet, otherwise as
-      MEMBER. The pool only accepts people an administrator created, so
+      verified email is ``FOLIO_OWNER_EMAIL`` or nobody is an owner yet,
+      otherwise as MEMBER. The pool only accepts people an administrator created, so
       everyone in it was invited on purpose.
     - An INVITED person becomes ACTIVE on their first request.
     """
@@ -157,14 +167,14 @@ def resolve_actor(db: Session, claims: dict, email: str | None = None) -> Actor:
             local=True,
         )
 
-    email = (email or "").strip().lower() or _claims_email(claims)
+    email = _claims_email(claims)
     owner_email = _owner_email()
     row = db.get(AppUser, key)
     now = datetime.now(timezone.utc)
 
     if row is None:
         profile = _lookup_profile(claims)
-        email = email or profile.get("email") or None
+        email = email or _verified_profile_email(profile)
         profile_name = (profile.get("name") or "").strip() or None
         has_owner = db.scalar(select(AppUser.user_key).where(AppUser.role == AppRole.OWNER.value).limit(1))
         role = AppRole.OWNER if (email and email == owner_email) or not has_owner else AppRole.MEMBER
@@ -190,7 +200,7 @@ def resolve_actor(db: Session, claims: dict, email: str | None = None) -> Actor:
     if email and not row.email:
         row.email = email
         wrote = True
-    if owner_email and email == owner_email and row.role != AppRole.OWNER.value:
+    if owner_email and (email or row.email) == owner_email and row.role != AppRole.OWNER.value:
         row.role = AppRole.OWNER.value
         wrote = True
     if wrote:
@@ -232,11 +242,11 @@ def require_owner(actor: Actor = Depends(authorize)) -> Actor:
     return actor
 
 
-def record_sign_in(db: Session, claims: dict, email: str | None = None) -> None:
+def record_sign_in(db: Session, claims: dict) -> None:
     """Register the person and stamp ``last_sign_in_at`` after a completed
     sign-in (a POST, so the write is uploaded before it returns)."""
     try:
-        actor = resolve_actor(db, claims, email=email)
+        actor = resolve_actor(db, claims)
         if actor.local:
             return
         row = db.get(AppUser, actor.user_key)

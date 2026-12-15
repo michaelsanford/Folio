@@ -181,3 +181,23 @@ describe("HouseholdModal on a phone", () => {
     expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("Emma");
   });
 });
+
+describe("HouseholdModal: a member who is not an owner", () => {
+  const me: Me = { ...owner, user_key: "cognito:sam", role: "MEMBER", is_owner: false, can_manage_people: false, member_id: "m-sam" };
+  const sam: HouseholdMember = { ...kid, id: "m-sam", name: "Sam", role: "Partner" };
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    setSession(me, []);
+    vi.spyOn(api.people, "list").mockResolvedValue({ people: [], can_manage_people: false });
+  });
+  afterEach(() => clearSession());
+
+  it("edits only their own member and cannot add or delete anyone", () => {
+    renderModal([sam, kid]);
+    expect(screen.getByRole("button", { name: "Edit Sam" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Edit Emma" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Delete / })).toBeNull();
+    expect(screen.queryByLabelText("Name")).toBeNull();
+  });
+});

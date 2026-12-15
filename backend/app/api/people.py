@@ -33,6 +33,8 @@ from app.core.cognito import (
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.rate_limit import SlidingWindowLimiter
+from app.core.visibility import unrestricted
+from app.models.account import account_owners
 from app.models.app_user import AppRole, AppUser, AppUserStatus
 from app.api.household import add_member
 from app.models.household import HouseholdMember
@@ -125,6 +127,24 @@ def _check_member(db: Session, member_id: str | None, user_key: str) -> None:
         )
 
 
+def _member_owns_accounts(db: Session, member_id: str) -> bool:
+    """Whether the member owns any account, hidden ones included."""
+    with unrestricted():
+        return (
+            db.scalar(
+                select(account_owners.c.account_id).where(account_owners.c.member_id == member_id).limit(1)
+            )
+            is not None
+        )
+
+
+def _may_claim(db: Session, actor: Actor, member_id: str) -> bool:
+    """Linking yourself to a member makes you an owner of their accounts (and
+    lets you see their hidden ones), so only a household owner may link
+    someone to a member who already owns accounts."""
+    return actor.is_owner or not _member_owns_accounts(db, member_id)
+
+
 def _other_active_owners(db: Session, user_key: str) -> int:
     return db.scalar(
         select(func.count())
@@ -191,8 +211,15 @@ def update_me(body: MeUpdate, actor: Actor = Depends(authorize), db: Session = D
         )
         db.add(person)
     if "member_id" in fields:
-        _check_member(db, fields["member_id"], actor.user_key)
-        person.member_id = fields["member_id"]
+        new_member_id = fields["member_id"]
+        _check_member(db, new_member_id, actor.user_key)
+        if new_member_id is not None and new_member_id != person.member_id and not _may_claim(db, actor, new_member_id):
+            raise _error(
+                status.HTTP_403_FORBIDDEN,
+                "member_has_accounts",
+                "That person already has accounts. Ask the household owner to link you to them.",
+            )
+        person.member_id = new_member_id
     if "display_name" in fields:
         person.display_name = (fields["display_name"] or "").strip() or None
     db.commit()
@@ -371,12 +398,15 @@ def welcome(body: WelcomeRequest, actor: Actor = Depends(authorize), db: Session
             .where(func.lower(HouseholdMember.name) == body.name.lower(), HouseholdMember.id.not_in(linked))
             .limit(1)
         )
-        if member is None:
-            relationship = body.relationship or ("Self" if actor.is_owner else "Other")
-            member = add_member(db, body.name, relationship)
-        elif body.relationship:
-            member.role = body.relationship
-        person.member_id = member.id
+        # Someone with that name who already has accounts is linked by the
+        # owner (Household > Sign-ins), not by whoever types the name.
+        if member is None or _may_claim(db, actor, member.id):
+            if member is None:
+                relationship = body.relationship or ("Self" if actor.is_owner else "Other")
+                member = add_member(db, body.name, relationship)
+            elif body.relationship:
+                member.role = body.relationship
+            person.member_id = member.id
     person.display_name = body.name
     db.commit()
     db.refresh(person)

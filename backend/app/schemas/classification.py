@@ -1,13 +1,17 @@
 from pydantic import BaseModel, Field
 from app.services.categorization.engine import ClassificationTier
 
+# Free text that is run through user-authored patterns and keyword matching on
+# every request; bank payee/memo fields are far shorter than this.
+MAX_CLASSIFICATION_TEXT_LENGTH = 512
+
 
 class ClassificationEvaluateRequest(BaseModel):
-    raw_payee: str = Field(..., description="Raw payee string from transaction description")
-    notes: str | None = Field(None, description="Optional transaction memo/notes (e.g. Description 2)")
+    raw_payee: str = Field(..., max_length=MAX_CLASSIFICATION_TEXT_LENGTH, description="Raw payee string from transaction description")
+    notes: str | None = Field(None, max_length=MAX_CLASSIFICATION_TEXT_LENGTH, description="Optional transaction memo/notes (e.g. Description 2)")
     amount: float | None = Field(None, description="Transaction amount")
-    account_id: str | None = Field(None, description="Optional account ID")
-    account_type: str | None = Field(None, description="Optional account type (e.g. CHECKING, CREDIT_CARD, MORTGAGE)")
+    account_id: str | None = Field(None, max_length=64, description="Optional account ID")
+    account_type: str | None = Field(None, max_length=64, description="Optional account type (e.g. CHECKING, CREDIT_CARD, MORTGAGE)")
     enable_bedrock: bool = Field(False, description="Whether to fall back to the AI model for ambiguous items")
     min_confidence: float = Field(0.70, description="Minimum confidence threshold (0.0 to 1.0)")
 
@@ -25,7 +29,7 @@ class ClassificationEvaluateResponse(BaseModel):
 
 
 class BatchClassificationRequest(BaseModel):
-    transactions: list[ClassificationEvaluateRequest]
+    transactions: list[ClassificationEvaluateRequest] = Field(..., max_length=1000)
     enable_bedrock: bool = Field(False, description="Whether to fall back to the AI model for ambiguous items")
     min_confidence: float = Field(0.70, description="Minimum confidence threshold (0.0 to 1.0)")
 
@@ -40,7 +44,7 @@ class BatchClassificationResponse(BaseModel):
 class AutoClassifyUncategorizedRequest(BaseModel):
     threshold: float = Field(0.70, description="Minimum confidence threshold for auto-classification")
     enable_bedrock: bool = Field(False, description="Whether to fall back to the AI model for ambiguous items")
-    account_id: str | None = Field(None, description="Optional account ID filter")
+    account_id: str | None = Field(None, max_length=64, description="Optional account ID filter")
     dry_run: bool = Field(False, description="If true, returns results without committing changes to the database")
 
 

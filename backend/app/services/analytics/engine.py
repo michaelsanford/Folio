@@ -6,6 +6,7 @@ from app.models.account import LIABILITY_TYPES, Account, AccountType
 from app.models.transaction import Transaction, TransactionSplit
 from app.models.category import Category
 from app.core.money import from_cents
+from app.core.visibility import is_restricted, visible_account_ids
 from app.services.analytics.classification import split_kind_case
 from app.services.snapshots.balance_history import net_worth_series
 from app.core.category_style import DEFAULT_COLOR, DEFAULT_ICON
@@ -99,6 +100,10 @@ def get_dashboard_analytics(
     balances, their net-worth history and their transactions.
     """
     excluded = set(exclude_account_ids)
+    if excluded and is_restricted():
+        # Accounts the viewer sees only as totals must stay folded into the
+        # aggregate: excluding the rest would isolate one of them.
+        excluded &= visible_account_ids(db)
     now = datetime.now()
     target_year = year or now.year
     target_month = month or now.month

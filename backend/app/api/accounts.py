@@ -167,7 +167,9 @@ def _check_ownership(
     changes_owners = members is not None and {m.id for m in members} != current_owner_ids
 
     if account is not None and current_owner_ids and not caller_owns:
-        if changes_visibility or (changes_owners and current_visibility != AccountVisibility.HOUSEHOLD):
+        # Taking ownership of someone else's account is the first step of hiding
+        # it from them, so a non-owner may not change owners at any visibility.
+        if changes_visibility or changes_owners:
             raise HTTPException(
                 status_code=403,
                 detail={"code": "not_account_owner", "message": "Only the account’s owners can change who sees it."},

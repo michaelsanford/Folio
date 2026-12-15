@@ -2,6 +2,7 @@ import logging
 import re
 from functools import lru_cache
 
+import re2
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.money import to_cents
@@ -12,33 +13,67 @@ from app.services.categorization.semantic_classifier import classify_by_semantic
 
 logger = logging.getLogger("folio.rules")
 
-# A user-authored pattern is compiled and run against every payee. Nested
-# quantifiers can backtrack catastrophically, so patterns are length-bounded and
-# compilation is cached rather than repeated per transaction.
-MAX_PATTERN_LENGTH = 200
-_NESTED_QUANTIFIER = re.compile(r"(\([^)]*[+*]\)[+*])|(\[[^\]]*\][+*]\{)|([+*]\s*[+*])")
+# A user-authored pattern is compiled and run against every payee. Python's `re`
+# backtracks, so a crafted pattern such as `(\w+\s?)+$` can take exponential time.
+# User patterns are therefore compiled with RE2, whose matching time is linear in
+# the input. RE2 deliberately omits backtracking-only features (backreferences,
+# lookaround, possessive quantifiers); such patterns are rejected when a rule is
+# saved and never match at evaluation time. Compilation is cached rather than
+# repeated per transaction.
+MAX_PATTERN_LENGTH = 255
+# RE2 bounds its own memory use; this keeps one pathological pattern from
+# claiming more than a modest slice (DFA falls back to the slower, still-linear NFA).
+_RE2_MAX_MEM = 8 << 20
+
+UNSUPPORTED_PATTERN_MESSAGE = (
+    "This pattern uses features that aren't supported, such as back-references "
+    "(\\1) or look-ahead/look-behind ((?=...), (?<=...)). Rewrite it without them."
+)
+INVALID_PATTERN_MESSAGE = "This pattern isn't a valid regular expression."
+PATTERN_TOO_LONG_MESSAGE = f"Patterns can be at most {MAX_PATTERN_LENGTH} characters."
+
+
+def _re2_options() -> re2.Options:
+    options = re2.Options()
+    options.case_sensitive = False  # same as the previous re.IGNORECASE
+    options.log_errors = False  # invalid user input is expected; don't spam stderr
+    options.max_mem = _RE2_MAX_MEM
+    return options
 
 
 @lru_cache(maxsize=512)
-def _compile_pattern(pattern: str) -> re.Pattern | None:
+def _compile_pattern(pattern: str) -> re2._Regexp | None:
     if len(pattern) > MAX_PATTERN_LENGTH:
         logger.warning("Ignoring categorization regex over %d characters", MAX_PATTERN_LENGTH)
         return None
-    if _NESTED_QUANTIFIER.search(pattern):
-        logger.warning("Ignoring categorization regex with nested quantifiers: %r", pattern[:60])
-        return None
     try:
-        return re.compile(pattern, re.IGNORECASE)
-    except re.error:
+        return re2.compile(pattern, _re2_options())
+    except re2.error:
+        logger.warning("Ignoring categorization regex that cannot be compiled: %r", pattern[:60])
         return None
+
+
+def regex_pattern_error(pattern: str) -> str | None:
+    """Plain-language reason a user regex can't be saved, or None if it's usable."""
+    if len(pattern) > MAX_PATTERN_LENGTH:
+        return PATTERN_TOO_LONG_MESSAGE
+    if _compile_pattern(pattern) is not None:
+        return None
+    # Distinguish "valid regex, unsupported feature" from plain syntax errors.
+    # re.compile only parses here; nothing is ever matched with the backtracking engine.
+    try:
+        re.compile(pattern)
+    except (re.error, OverflowError, RecursionError):
+        return INVALID_PATTERN_MESSAGE
+    return UNSUPPORTED_PATTERN_MESSAGE
 
 
 def safe_regex_search(pattern: str, text: str) -> bool:
-    """Match a user-supplied pattern, refusing shapes that can backtrack badly."""
+    """Match a user-supplied pattern in linear time; unusable patterns never match."""
     compiled = _compile_pattern(pattern)
     if compiled is None:
         return False
-    return bool(compiled.search(text))
+    return compiled.search(text) is not None
 
 
 class RuleMatchResult:

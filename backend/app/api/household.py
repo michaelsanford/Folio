@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import exists, func, select
 from sqlalchemy.orm import Session
+from app.core.actor import Actor, authorize, require_owner
 from app.core.database import get_db
 from app.models.account import account_owners
 from app.models.household import HouseholdMember
@@ -34,7 +35,11 @@ def add_member(db: Session, name: str, relationship: str | None, color: str | No
 
 
 @router.post("/members", response_model=HouseholdMemberResponse, status_code=status.HTTP_201_CREATED)
-def create_household_member(member_in: HouseholdMemberCreate, db: Session = Depends(get_db)):
+def create_household_member(
+    member_in: HouseholdMemberCreate,
+    _owner: Actor = Depends(require_owner),
+    db: Session = Depends(get_db),
+):
     """Creates a new household member (e.g. Self, Partner, Dependent, Roommate)."""
     member = HouseholdMember(**member_in.model_dump())
     db.add(member)
@@ -55,8 +60,15 @@ def get_household_member(member_id: str, db: Session = Depends(get_db)):
 def update_household_member(
     member_id: str,
     member_in: HouseholdMemberUpdate,
+    actor: Actor = Depends(authorize),
     db: Session = Depends(get_db),
 ):
+    # Owners edit anyone; everyone else only the member record linked to them.
+    if not actor.is_owner and (actor.member_id is None or actor.member_id != member_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "owner_only", "message": "Only a household owner can do this."},
+        )
     member = db.query(HouseholdMember).filter(HouseholdMember.id == member_id).first()
     if not member:
         raise HTTPException(status_code=404, detail="Household member not found")
@@ -70,7 +82,11 @@ def update_household_member(
 
 
 @router.delete("/members/{member_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_household_member(member_id: str, db: Session = Depends(get_db)):
+def delete_household_member(
+    member_id: str,
+    _owner: Actor = Depends(require_owner),
+    db: Session = Depends(get_db),
+):
     member = db.query(HouseholdMember).filter(HouseholdMember.id == member_id).first()
     if not member:
         raise HTTPException(status_code=404, detail="Household member not found")
@@ -87,12 +103,11 @@ def delete_household_member(member_id: str, db: Session = Depends(get_db)):
         )
     ).scalar_one()
     if sole:
-        noun = "account" if sole == 1 else "accounts"
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={
                 "code": "sole_owner",
-                "message": f"{member.name} is the only owner of {sole} {noun}. Give them another owner first.",
+                "message": "This person still owns accounts. Give those accounts another owner first.",
             },
         )
 

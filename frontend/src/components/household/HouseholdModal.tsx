@@ -66,6 +66,10 @@ export const HouseholdModal: React.FC<HouseholdModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const { me } = useSession();
   const canEdit = me?.can_edit ?? true;
+  // Owners manage everyone; others may only edit the member linked to them.
+  const isOwner = me?.is_owner ?? true;
+  const canManageMembers = canEdit && isOwner;
+  const canEditMember = (m: HouseholdMember) => canEdit && (isOwner || me?.member_id === m.id);
   // Owners of a household where people sign in add people in one step.
   const canInvite = !!me?.can_manage_people;
   const isPhone = useIsPhone();
@@ -296,7 +300,7 @@ export const HouseholdModal: React.FC<HouseholdModalProps> = ({
                         {m.notes && <div className="text-sm text-sub break-words whitespace-pre-line">{m.notes}</div>}
                       </div>
                     </div>
-                    {canEdit && isPhone && (
+                    {canEditMember(m) && isPhone && (
                       <button
                         type="button"
                         onClick={() => setSheetMember(m)}
@@ -306,7 +310,7 @@ export const HouseholdModal: React.FC<HouseholdModalProps> = ({
                         <MoreHorizontal className="w-5 h-5" strokeWidth={1.75} />
                       </button>
                     )}
-                    {canEdit && !isPhone && (
+                    {canEditMember(m) && !isPhone && (
                     <div className="flex items-center gap-1 shrink-0">
                       {canInvite && !signInFor(m.id) && (
                         <button
@@ -330,6 +334,7 @@ export const HouseholdModal: React.FC<HouseholdModalProps> = ({
                       >
                         <Edit2 className="w-4 h-4" strokeWidth={1.5} />
                       </button>
+                      {canManageMembers && (
                       <button
                         onClick={() => handleDelete(m.id, m.name)}
                         className={dangerIconButton}
@@ -338,6 +343,7 @@ export const HouseholdModal: React.FC<HouseholdModalProps> = ({
                       >
                         <Trash2 className="w-4 h-4" strokeWidth={1.5} />
                       </button>
+                      )}
                     </div>
                     )}
                     {invitingMember === m.id && (
@@ -385,7 +391,7 @@ export const HouseholdModal: React.FC<HouseholdModalProps> = ({
           </div>
 
           {/* Add / Edit Form */}
-          {canEdit && (
+          {(canManageMembers || editingMember) && (
           <form onSubmit={handleSave} className="space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-x-4">
               <h4 className="font-display text-lg font-semibold text-main break-words">
@@ -584,12 +590,16 @@ export const HouseholdModal: React.FC<HouseholdModalProps> = ({
                 ] satisfies SheetAction[])
               : []),
             { label: "Edit member", icon: Edit2, onSelect: () => handleStartEdit(sheetMember) },
-            {
-              label: "Delete member",
-              icon: Trash2,
-              destructive: true,
-              onSelect: () => handleDelete(sheetMember.id, sheetMember.name),
-            },
+            ...(canManageMembers
+              ? ([
+                  {
+                    label: "Delete member",
+                    icon: Trash2,
+                    destructive: true,
+                    onSelect: () => handleDelete(sheetMember.id, sheetMember.name),
+                  },
+                ] satisfies SheetAction[])
+              : []),
           ]}
         />
       )}

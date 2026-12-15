@@ -294,6 +294,10 @@ Resources:
           EmailMessage: 'You have been invited to Folio. Sign in with email {username} and temporary password: {####}'
       AutoVerifiedAttributes:
         - email
+      # A new email only takes effect once its owner proves they receive it.
+      UserAttributeUpdateSettings:
+        AttributesRequireVerificationBeforeUpdate:
+          - email
       MfaConfiguration: "ON"     # Supports TOTP Authenticator apps (Google Authenticator, 1Password, Apple Keychain)
       EnabledMfas:
         - SOFTWARE_TOKEN_MFA
@@ -362,6 +366,11 @@ Resources:
         - ALLOW_REFRESH_TOKEN_AUTH
       PreventUserExistenceErrors: ENABLED
       EnableTokenRevocation: true
+      # People cannot change their own email with their token: identity
+      # (and the owner check) is keyed on it. The backend sets names through
+      # the admin API.
+      WriteAttributes:
+        - name
       TokenValidityUnits:
         AccessToken: minutes
         IdToken: minutes
