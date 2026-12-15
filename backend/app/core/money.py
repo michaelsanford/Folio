@@ -42,6 +42,15 @@ def from_cents(cents: int | None) -> Decimal:
     return (Decimal(cents) / CENTS_PER_UNIT).quantize(_QUANT)
 
 
+def round_half_up_cents(cents: Decimal) -> int:
+    """Round a fractional number of cents to whole cents, half-up.
+
+    For results computed in cents, such as a balance in cents times a periodic
+    interest rate: ``round_half_up_cents(Decimal("1234.5")) == 1235``.
+    """
+    return int(cents.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
 def to_cents_optional(value: Decimal | float | int | str | None) -> int | None:
     """Like :func:`to_cents` but preserves None, for nullable columns."""
     return None if value is None else to_cents(value)

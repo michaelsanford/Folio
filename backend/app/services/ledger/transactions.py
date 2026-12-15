@@ -22,6 +22,7 @@ from datetime import date, datetime, time, timedelta
 from sqlalchemy import case, func, literal, or_, select
 from sqlalchemy.orm import Session, selectinload
 
+from app.core import clock
 from app.core.money import from_cents, to_cents
 from app.core.visibility import unrestricted
 from app.models.account import Account
@@ -115,7 +116,7 @@ def anchor_account_balance(account: Account, balance_cents: int, as_of: date | N
     from app.models.account import ledger_from_balance_cents
 
     account.balance_anchor_cents = ledger_from_balance_cents(account.type, balance_cents)
-    account.balance_anchor_date = as_of or date.today()
+    account.balance_anchor_date = as_of or clock.today()
 
 
 def recalculate_account_balance(db: Session, account_id: str, *, commit: bool = True) -> None:

@@ -8,7 +8,7 @@ import { QuoteBadge, formatQuoteTime } from "./QuoteBadge";
 import { QuoteTicker } from "./QuoteTicker";
 import { isInvestmentAccount } from "../../constants/canadianAccountTypes";
 import { useChartTheme } from "../../hooks/useChartTheme";
-import { formatMoney, formatMoneyCompact, formatNumber, escapeHtml } from "../../utils/format";
+import { formatMoney, formatMoneyCompact, formatNumber, escapeHtml, todayIsoDate } from "../../utils/format";
 import type {
   Account,
   HoldingValuation,
@@ -66,7 +66,7 @@ const PERIOD_ORDER = ["1M", "3M", "YTD", "1Y", "ALL"] as const;
 const percent = (value: number | null) =>
   value === null || value === undefined ? "—" : `${value > 0 ? "+" : ""}${value.toFixed(2)}%`;
 
-const todayIso = () => new Date().toISOString().split("T")[0];
+const todayIso = todayIsoDate;
 
 /** Line under a price: when it was quoted, or that it was typed in. */
 function priceDetail(h: HoldingValuation, currency: string): string {

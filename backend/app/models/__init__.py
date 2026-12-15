@@ -12,6 +12,7 @@ from app.models.goal import Goal, GoalType
 from app.models.user_preference import UserPreference
 from app.models.app_user import AppRole, AppUser, AppUserStatus
 from app.models.period_closure import PeriodClosure
+from app.models.fx_rate import FxRate
 from app.models.investment import (
     AssetClass,
     Holding,
@@ -24,6 +25,7 @@ from app.models.investment import (
 
 __all__ = [
     "Base",
+    "FxRate",
     "Account",
     "AccountType",
     "LoanCompounding",

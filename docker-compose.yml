@@ -40,6 +40,7 @@ services:
       - FOLIO_DATA_DIR=/app/data
       - FOLIO_UPLOAD_DIR=/app/data/uploads
       - FOLIO_ENV=${FOLIO_ENV:-development}
+      - FOLIO_TIMEZONE=${FOLIO_TIMEZONE:-America/Toronto}
       # Authentication is fail-closed: without one of these the app starts but
       # every API call is rejected and the UI stays locked. Generate a hash with:
       #   uv run --directory backend python scripts/hash_password.py   (reads the passphrase on stdin)

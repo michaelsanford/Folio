@@ -21,6 +21,8 @@ import type {
   LoanSplitSuggestion,
   LoanTerm,
   LoanTermInput,
+  LoanCompounding,
+  PaymentFrequency,
   DashboardAnalyticsResponse,
   HoldingValuation,
   PerformanceResponse,
@@ -57,6 +59,23 @@ import type {
   UiPreferences,
 } from "../types";
 import { emitWriteConflict, notify } from "./notifications";
+
+/** What a loan's payment would be, as the schedule computes it. */
+export interface LoanPaymentEstimateQuery {
+  principal: number;
+  interest_rate: number;
+  compounding: LoanCompounding;
+  payment_frequency: PaymentFrequency;
+  /** Leave out for the first period's interest alone. */
+  amortization_months?: number | null;
+}
+
+export interface LoanPaymentEstimate {
+  /** Principal + interest per payment; null without an amortization. */
+  payment: number | null;
+  first_period_interest: number;
+  payments_per_year: number;
+}
 
 const API_BASE = "/api";
 
@@ -465,6 +484,16 @@ export const api = {
     return request<LoanSplitSuggestion>(
       `/accounts/${id}/suggest-split${query}`
     );
+  },
+  getLoanPaymentEstimate: (query: LoanPaymentEstimateQuery, signal?: AbortSignal) => {
+    const q = new URLSearchParams({
+      principal: String(query.principal),
+      interest_rate: String(query.interest_rate),
+      compounding: query.compounding,
+      payment_frequency: query.payment_frequency,
+    });
+    if (query.amortization_months) q.set("amortization_months", String(query.amortization_months));
+    return request<LoanPaymentEstimate>(`/accounts/loans/payment-estimate?${q.toString()}`, { signal });
   },
   getLoanTerms: (accountId: string) =>
     request<LoanTerm[]>(`/accounts/${accountId}/terms`),

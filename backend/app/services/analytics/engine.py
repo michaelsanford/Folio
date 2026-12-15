@@ -2,11 +2,13 @@ from collections.abc import Collection
 from datetime import datetime
 from sqlalchemy import func
 from sqlalchemy.orm import Session
+from app.core import clock
 from app.models.account import LIABILITY_TYPES, Account, AccountType
 from app.models.transaction import Transaction, TransactionSplit
 from app.models.category import Category
 from app.core.money import from_cents
 from app.core.visibility import is_restricted, visible_account_ids
+from app.services.fx import household_amount_cents, load_rates, unconverted
 from app.services.analytics.classification import split_kind_case
 from app.services.snapshots.balance_history import net_worth_series
 from app.core.category_style import DEFAULT_COLOR, DEFAULT_ICON
@@ -63,22 +65,25 @@ def monthly_income_expense_cents(
     two totals and used to build the entire dashboard, net-worth history
     included, to read them.
     """
-    now = datetime.now()
+    now = clock.now_local()
     start, end = _month_bounds(year or now.year, month or now.month)
     kind = split_kind_case().label("kind")
+    currency = Account.currency.label("currency")
+    rates = load_rates(db)
     rows = (
-        db.query(kind, func.sum(TransactionSplit.amount_cents).label("total_cents"))
+        db.query(kind, currency, func.sum(TransactionSplit.amount_cents).label("total_cents"))
         .join(Transaction, TransactionSplit.transaction_id == Transaction.id)
+        .join(Account, Transaction.account_id == Account.id)
         .outerjoin(Category, TransactionSplit.category_id == Category.id)
         .filter(Transaction.transaction_date >= start, Transaction.transaction_date < end)
     )
     if exclude_account_ids:
         rows = rows.filter(Transaction.account_id.notin_(list(exclude_account_ids)))
-    rows = rows.group_by(kind).all()
+    rows = rows.group_by(kind, currency).all()
     income_cents = 0
     expenses_cents = 0
     for row in rows:
-        total = row.total_cents or 0
+        total = household_amount_cents(row.total_cents or 0, row.currency, rates)
         if row.kind == "INCOME":
             income_cents += total
         elif row.kind == "EXPENSE":
@@ -104,7 +109,7 @@ def get_dashboard_analytics(
         # Accounts the viewer sees only as totals must stay folded into the
         # aggregate: excluding the rest would isolate one of them.
         excluded &= visible_account_ids(db)
-    now = datetime.now()
+    now = clock.now_local()
     target_year = year or now.year
     target_month = month or now.month
 
@@ -112,8 +117,14 @@ def get_dashboard_analytics(
     accounts = [
         a for a in db.query(Account).filter(Account.is_active.is_(True)).all() if a.id not in excluded
     ]
-    assets_cents = sum(a.current_balance_cents for a in accounts if a.type in ASSET_TYPES)
-    liabilities_cents = sum(a.current_balance_cents for a in accounts if a.type in LIABILITY_TYPES)
+    rates = load_rates(db)
+
+    def household_balance(a: Account) -> int:
+        return household_amount_cents(a.current_balance_cents, a.currency, rates)
+
+    assets_cents = sum(household_balance(a) for a in accounts if a.type in ASSET_TYPES)
+    liabilities_cents = sum(household_balance(a) for a in accounts if a.type in LIABILITY_TYPES)
+    missing_rates = unconverted((a.currency for a in accounts), rates)
     net_worth_cents = assets_cents - liabilities_cents
 
     # Real net worth history from recorded balance snapshots. If an account has
@@ -122,7 +133,7 @@ def get_dashboard_analytics(
     net_worth_history: list[NetWorthPoint] = [
         NetWorthPoint(date=label, assets=assets, liabilities=liabilities, net_worth=nw)
         for label, assets, liabilities, nw in net_worth_series(
-            db, ASSET_TYPES, LIABILITY_TYPES, months=history_months, exclude_account_ids=excluded
+            db, ASSET_TYPES, LIABILITY_TYPES, months=history_months, exclude_account_ids=excluded, rates=rates
         )
     ]
 
@@ -138,6 +149,7 @@ def get_dashboard_analytics(
     rows = (
         db.query(
             kind,
+            Account.currency.label("currency"),
             TransactionSplit.category_id.label("category_id"),
             Category.name.label("category_name"),
             Category.color.label("category_color"),
@@ -148,6 +160,7 @@ def get_dashboard_analytics(
             func.sum(func.abs(TransactionSplit.amount_cents)).label("gross_cents"),
         )
         .join(Transaction, TransactionSplit.transaction_id == Transaction.id)
+        .join(Account, Transaction.account_id == Account.id)
         .outerjoin(Category, TransactionSplit.category_id == Category.id)
         .filter(
             Transaction.transaction_date >= start_of_month,
@@ -156,6 +169,7 @@ def get_dashboard_analytics(
         )
         .group_by(
             kind,
+            Account.currency,
             TransactionSplit.category_id,
             Category.name,
             Category.color,
@@ -171,11 +185,11 @@ def get_dashboard_analytics(
     category_spend_map: dict[str, dict] = {}
 
     for row in rows:
-        total = row.total_cents or 0
+        total = household_amount_cents(row.total_cents or 0, row.currency, rates)
         if row.kind == "TRANSFER":
             # Movement between the household's own accounts is neither earned nor
             # spent. Reported separately so the volume stays visible.
-            transfers_cents += row.gross_cents or 0
+            transfers_cents += household_amount_cents(row.gross_cents or 0, row.currency, rates)
             continue
 
         if row.kind == "INCOME":
@@ -272,4 +286,5 @@ def get_dashboard_analytics(
         net_worth_history=net_worth_history,
         category_spending=category_spending,
         sankey=sankey,
+        unconverted_currencies=missing_rates,
     )

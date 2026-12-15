@@ -1,5 +1,6 @@
 from datetime import date, datetime, timedelta
 from sqlalchemy.orm import Session, selectinload
+from app.core import clock
 from app.core.money import from_cents
 from app.models.account import REVOLVING_TYPES, Account, AccountType
 from app.schemas.budget import (
@@ -11,6 +12,7 @@ from app.services.loans.amortization import (
     generate_amortization_schedule,
     generate_revolving_schedule,
 )
+from app.services.fx import household_amount_cents, load_rates, unconverted
 from app.services.analytics.engine import monthly_income_expense_cents
 
 
@@ -43,7 +45,7 @@ def project_cash_flow(
     Factors in Canadian bi-weekly or semi-monthly payroll cycles, scheduled mortgage
     and vehicle loan amortization dates, and recurring envelope outflows.
     """
-    today = date.today()
+    today = clock.today()
     end_date = today + timedelta(days=days)
 
     # 1. Starting liquid balance
@@ -52,7 +54,10 @@ def project_cash_flow(
         .filter(Account.is_active.is_(True), Account.type.in_(LIQUID_ACCOUNT_TYPES))
         .all()
     )
-    starting_balance_cents = sum(a.current_balance_cents for a in liquid_accounts)
+    rates = load_rates(db)
+    starting_balance_cents = sum(
+        household_amount_cents(a.current_balance_cents, a.currency, rates) for a in liquid_accounts
+    )
     current_running_balance = float(from_cents(starting_balance_cents))
 
     # This month's income and spending, computed directly (one grouped query).
@@ -208,4 +213,5 @@ def project_cash_flow(
         is_overdraft_risk=lowest_balance < 0.0,
         points=points,
         events=events,
+        unconverted_currencies=unconverted((a.currency for a in liquid_accounts), rates),
     )

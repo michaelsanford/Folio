@@ -18,15 +18,10 @@ import {
   type AccountCategoryGroup,
 } from "../../constants/canadianAccountTypes";
 import { PAYMENT_FREQUENCIES, paymentFrequencyMeta } from "../../constants/paymentFrequency";
-import {
-  addMonthsIso,
-  estimatePeriodInterest,
-  estimateRegularPayment,
-  formatYearsMonths,
-  todayIsoDate,
-} from "../../utils/loanMath";
+import { addMonthsIso, formatYearsMonths, todayIsoDate } from "../../utils/loanMath";
 import { formatMoney } from "../../utils/format";
 import { RenewTermModal } from "../loans/LoanTermDialogs";
+import { useLoanPaymentEstimate } from "../loans/useLoanPaymentEstimate";
 import { AccountIcon } from "../common/AccountIcon";
 import { AccountTypePicker } from "./AccountTypePicker";
 import { AccountIconPickerModal } from "./AccountIconPickerModal";
@@ -233,6 +228,23 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
 
   const [formData, setFormData] = useState<AccountForm>(() => emptyForm("CHECKING"));
   const estimatedMinimum = estimateMinimumPayment(formData);
+  const formAmortMonths = (formData.amort_years ?? 0) * 12 + (formData.amort_months ?? 0);
+  // A term loan's payment (when left blank) and one period's interest, from the server.
+  const loanEstimate = useLoanPaymentEstimate(
+    isLoanAccount(formData.type) &&
+      !isRevolvingAccount(formData.type) &&
+      (formData.current_balance ?? 0) > 0 &&
+      formData.interest_rate !== null
+      ? {
+          principal: formData.current_balance ?? 0,
+          interest_rate: formData.interest_rate,
+          compounding: formData.compounding,
+          payment_frequency: formData.payment_frequency,
+          amortization_months:
+            formData.monthly_payment === null && formAmortMonths > 0 ? formAmortMonths : null,
+        }
+      : null,
+  );
   // Balance and date as the form opened: the date is only sent when one of them changed.
   const initialBalance = useRef<{ balance: number | null; date: string }>({
     balance: null,
@@ -1045,29 +1057,12 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
               {/* Term Loan / Mortgage Fields */}
               {isLoanAccount(formData.type) && !isRevolvingAccount(formData.type) && (() => {
                 const freqMeta = paymentFrequencyMeta(formData.payment_frequency);
-                const totalAmort = (formData.amort_years ?? 0) * 12 + (formData.amort_months ?? 0);
                 const estPayment =
-                  formData.monthly_payment === null &&
-                  (formData.current_balance ?? 0) > 0 &&
-                  formData.interest_rate !== null &&
-                  totalAmort > 0
-                    ? estimateRegularPayment(
-                        Math.abs(formData.current_balance ?? 0),
-                        formData.interest_rate,
-                        totalAmort,
-                        formData.compounding,
-                        formData.payment_frequency,
-                      )
+                  formData.monthly_payment === null && formAmortMonths > 0
+                    ? (loanEstimate?.payment ?? null)
                     : null;
                 const periodInterest =
-                  (formData.current_balance ?? 0) > 0 && (formData.interest_rate ?? 0) > 0
-                    ? estimatePeriodInterest(
-                        Math.abs(formData.current_balance ?? 0),
-                        formData.interest_rate ?? 0,
-                        formData.compounding,
-                        formData.payment_frequency,
-                      )
-                    : 0;
+                  (formData.interest_rate ?? 0) > 0 ? (loanEstimate?.first_period_interest ?? 0) : 0;
                 const paymentTooLow =
                   formData.monthly_payment !== null &&
                   formData.monthly_payment > 0 &&

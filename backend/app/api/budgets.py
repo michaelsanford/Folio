@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
+from app.core import clock
 from app.core.database import get_db
 from app.core.visibility import detail_scope
 from app.core.money import from_cents
@@ -221,7 +222,7 @@ def get_cash_flow_forecast(
 
 @router.get("/current", response_model=BudgetResponse)
 def get_current_budget(db: Session = Depends(get_db)):
-    now = datetime.now()
+    now = clock.now_local()
     return get_budget_by_month(now.year, now.month, db)
 
 

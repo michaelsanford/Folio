@@ -17,6 +17,7 @@ from datetime import datetime
 from sqlalchemy import event, func, inspect, select, true
 from sqlalchemy.orm import Session
 
+from app.core.clock import household_zone
 from app.models.period_closure import PeriodClosure
 from app.models.transaction import Transaction, TransactionSplit
 
@@ -69,6 +70,10 @@ def _naive(value) -> datetime | None:
     if value is None:
         return None
     if isinstance(value, datetime):
+        # Stored transaction datetimes are naive household-local time, so an
+        # aware instant is converted to that zone before tzinfo is dropped.
+        if value.tzinfo is not None:
+            value = value.astimezone(household_zone())
         return value.replace(tzinfo=None)
     return datetime(value.year, value.month, value.day)
 

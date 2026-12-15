@@ -214,3 +214,13 @@ class LoanSplitSuggestion(BaseModel):
     principal_category_id: str | None = None
     interest_category_id: str | None = None
     escrow_category_id: str | None = None
+
+
+class LoanPaymentEstimate(BaseModel):
+    """A loan's regular payment and first period's interest, before it is saved."""
+
+    # Principal + interest per payment at ``payment_frequency``; None without an amortization.
+    payment: float | None = None
+    # Interest charged on the principal over the first payment period.
+    first_period_interest: float
+    payments_per_year: int

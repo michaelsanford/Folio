@@ -8,6 +8,9 @@ import {
   formatMoneyCompact,
   formatNumber,
   formatPercent,
+  localIsoDate,
+  parseIsoDate,
+  todayIsoDate,
   getDateLocale,
   getFormatPrefs,
   normalizePrefs,
@@ -175,5 +178,33 @@ describe("escapeHtml", () => {
     expect(escapeHtml("Rent – March")).toBe("Rent – March");
     expect(escapeHtml(undefined)).toBe("");
     expect(escapeHtml(42)).toBe("42");
+  });
+});
+
+describe("local calendar dates", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("formats a Date by its local fields, not UTC", () => {
+    // 23:30 local on 31 Jan; UTC would already be February west of Greenwich.
+    expect(localIsoDate(new Date(2026, 0, 31, 23, 30))).toBe("2026-01-31");
+    expect(localIsoDate(new Date(2026, 8, 5, 0, 5))).toBe("2026-09-05");
+  });
+
+  it("todayIsoDate follows the (mocked) local clock", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 6, 31, 23, 30));
+    expect(todayIsoDate()).toBe("2026-07-31");
+  });
+
+  it("parses YYYY-MM-DD as local midnight", () => {
+    const d = parseIsoDate("2026-03-01");
+    expect([d.getFullYear(), d.getMonth(), d.getDate(), d.getHours()]).toEqual([2026, 2, 1, 0]);
+    expect(localIsoDate(parseIsoDate("2026-12-31"))).toBe("2026-12-31");
+  });
+
+  it("ignores a time part when parsing", () => {
+    expect(localIsoDate(parseIsoDate("2026-03-01T22:00:00"))).toBe("2026-03-01");
   });
 });

@@ -1,6 +1,7 @@
 from datetime import date, datetime
 from sqlalchemy import func
 from sqlalchemy.orm import Session
+from app.core import clock
 from app.core.money import from_cents
 from app.models.account import Account, AccountType
 from app.models.category import Category, CategoryType
@@ -38,7 +39,7 @@ def calculate_emergency_fund(
     and Travel to model a lean survival emergency fund).
     """
     excluded_set = set(excluded_category_ids or [])
-    today = date.today()
+    today = clock.today()
 
     # Lookback boundary
     # Go back `lookback_months`
@@ -63,7 +64,7 @@ def calculate_emergency_fund(
         .outerjoin(Category, TransactionSplit.category_id == Category.id)
         .filter(
             Transaction.transaction_date >= start_date,
-            Transaction.transaction_date <= datetime.now(),
+            Transaction.transaction_date <= clock.now_local_naive(),
             Transaction.transfer_transaction_id.is_(None),  # Exclude transfers
         )
         .group_by(TransactionSplit.category_id, Category.name, Category.color, Category.type)
@@ -133,7 +134,7 @@ def get_cra_contribution_summary(
     Calculates year-to-date contributions against CRA statutory limits for TFSA and FHSA accounts.
     Segments by household member so spousal/partner individual limits are tracked independently.
     """
-    target_year = year or date.today().year
+    target_year = year or clock.today().year
     year_start = datetime(target_year, 1, 1)
     year_end = datetime(target_year, 12, 31, 23, 59, 59)
 

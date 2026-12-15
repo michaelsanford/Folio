@@ -85,3 +85,4 @@ class CashFlowForecastResponse(BaseModel):
     is_overdraft_risk: bool
     points: list[CashFlowForecastPoint]
     events: list[CashFlowForecastEvent] = []
+    unconverted_currencies: list[str] = []

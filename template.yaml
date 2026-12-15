@@ -28,6 +28,15 @@ Parameters:
       the first person to sign in becomes the owner. Owners invite everyone
       else from the app (Settings > People).
 
+  HouseholdTimeZone:
+    Type: String
+    Default: America/Toronto
+    AllowedPattern: '^[A-Za-z_]+(/[A-Za-z0-9_+-]+)*$'
+    Description: >-
+      The household's time zone (IANA name, e.g. America/Vancouver). Today's
+      date, the current month and closed years follow it; the server runs on
+      UTC.
+
   AllowedOrigin:
     Type: String
     Default: ''
@@ -659,6 +668,7 @@ Resources:
           AWS_LWA_ASYNC_INIT: "true"
           AWS_LWA_READINESS_CHECK_PATH: "/api/health"
           FOLIO_ENV: !Ref EnvironmentName
+          FOLIO_TIMEZONE: !Ref HouseholdTimeZone
           # Local files (generated keys); Lambda can only write under /tmp.
           FOLIO_DATA_DIR: "/tmp/folio"
           DSQL_ENDPOINT: !GetAtt FolioDatabase.Endpoint

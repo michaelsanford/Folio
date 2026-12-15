@@ -248,3 +248,22 @@ export const escapeHtml = (text: unknown): string =>
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+
+/** A date as ``YYYY-MM-DD`` in the device's local time zone (not UTC, which
+ * ``toISOString()`` uses: in the evening in Canada that is already tomorrow). */
+export function localIsoDate(when: Date = new Date()): string {
+  const y = when.getFullYear();
+  const m = String(when.getMonth() + 1).padStart(2, "0");
+  const d = String(when.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+/** Today as ``YYYY-MM-DD`` in local time. */
+export const todayIsoDate = (): string => localIsoDate();
+
+/** A ``YYYY-MM-DD`` string as local midnight (``new Date("YYYY-MM-DD")`` is
+ * UTC midnight, the previous day west of Greenwich). */
+export function parseIsoDate(iso: string): Date {
+  const [y, m, d] = iso.slice(0, 10).split("-").map(Number);
+  return new Date(y, (m || 1) - 1, d || 1);
+}

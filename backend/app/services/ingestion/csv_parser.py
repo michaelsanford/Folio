@@ -3,6 +3,7 @@ import re
 from collections import Counter
 from datetime import date, datetime
 from sqlalchemy.orm import Session
+from app.core import clock
 from app.core.config import settings
 from app.models.account import Account, AccountType
 from app.schemas.ingestion import (
@@ -350,7 +351,7 @@ def parse_csv_content(
 
     extracted_rows: list[tuple[str, str, str, datetime, str, str | None, float, str]] = []
     row_errors: list[ParsedRowError] = []
-    today = date.today()
+    today = clock.today()
     for row in reader:
         raw_date_str = (row.get(mapping.date_column) or "").strip()
         raw_payee = (row.get(mapping.payee_column) or "").strip()

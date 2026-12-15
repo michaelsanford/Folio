@@ -501,6 +501,12 @@ def update_quotes_for_securities(
 
     results, fx_rate, timed_out = fetch_quotes_concurrently(to_fetch, deadline_seconds=deadline_seconds)
 
+    if fx_rate:
+        # Household totals convert USD accounts with the latest stored rate.
+        from app.services.fx import record_rate
+
+        record_rate(db, "USD", fx_rate)
+
     by_id = {s.id: s for s in securities}
     updated: list[dict] = []
     failures: list[dict] = []

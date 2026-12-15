@@ -165,6 +165,11 @@ class Settings(BaseSettings):
     # assume CAD -- so a foreign-currency row is the exception, not the baseline.
     DEFAULT_CURRENCY: str = os.getenv("FOLIO_DEFAULT_CURRENCY", "CAD")
 
+    # The household's time zone (IANA name). "Today", the current month and
+    # closed-year boundaries follow it, not the server's clock (UTC on the
+    # serverless deployment, where 20:00 in Toronto is already tomorrow).
+    TIMEZONE: str = os.getenv("FOLIO_TIMEZONE", "America/Toronto")
+
     # Skip migration + seeding on app startup. Set by the test suite, which builds
     # its own schema in the test database and must not touch the developer one.
     SKIP_STARTUP_TASKS: bool = os.getenv("FOLIO_SKIP_STARTUP_TASKS", "").lower() in ("1", "true", "yes")
