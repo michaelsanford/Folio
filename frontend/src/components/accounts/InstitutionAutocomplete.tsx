@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from "react";
+import React, { useState, useRef, useEffect, useId } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, X } from "lucide-react";
 import {
@@ -12,6 +12,8 @@ interface InstitutionAutocompleteProps {
   onChange: (value: string) => void;
   placeholder?: string;
   className?: string;
+  /** Id for the input, so a visible label can point at it. */
+  id?: string;
 }
 
 export const InstitutionAutocomplete: React.FC<InstitutionAutocompleteProps> = ({
@@ -19,10 +21,14 @@ export const InstitutionAutocomplete: React.FC<InstitutionAutocompleteProps> = (
   onChange,
   placeholder = "RBC, TD, Wealthsimple…",
   className = "",
+  id,
 }) => {
+  const listId = useId();
+  const optionId = (i: number) => `${listId}-opt-${i}`;
   const [isOpen, setIsOpen] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
   const inputRef = useRef<HTMLInputElement>(null);
+  const wrapperRef = useRef<HTMLDivElement>(null);
   const [popoverStyle, setPopoverStyle] = useState<{
     top: number;
     left: number;
@@ -69,6 +75,13 @@ export const InstitutionAutocomplete: React.FC<InstitutionAutocompleteProps> = (
     }
   }, [isOpen]);
 
+  // Keep the arrowed-to option in view.
+  useEffect(() => {
+    if (isOpen && highlightedIndex >= 0) {
+      document.getElementById(optionId(highlightedIndex))?.scrollIntoView?.({ block: "nearest" });
+    }
+  }, [highlightedIndex, isOpen]);
+
   const handleSelect = (inst: CanadianInstitution) => {
     onChange(inst.shortName);
     setIsOpen(false);
@@ -96,17 +109,34 @@ export const InstitutionAutocomplete: React.FC<InstitutionAutocompleteProps> = (
         handleSelect(filtered[highlightedIndex]);
       }
     } else if (e.key === "Escape") {
+      // Closes the list only; a second Escape reaches the dialog around it.
+      e.preventDefault();
+      e.stopPropagation();
       setIsOpen(false);
       setHighlightedIndex(-1);
+    } else if (e.key === "Tab") {
+      setIsOpen(false);
     }
   };
 
   return (
-    <div className={`relative ${className}`}>
+    <div ref={wrapperRef} className={`relative ${className}`}>
       <div className="relative flex items-center">
         <input
           ref={inputRef}
+          id={id}
           type="text"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={isOpen}
+          aria-haspopup="listbox"
+          aria-controls={isOpen && filtered.length > 0 ? listId : undefined}
+          aria-activedescendant={
+            isOpen && highlightedIndex >= 0 && highlightedIndex < filtered.length
+              ? optionId(highlightedIndex)
+              : undefined
+          }
+          autoComplete="off"
           value={value}
           placeholder={placeholder}
           onFocus={() => setIsOpen(true)}
@@ -116,6 +146,13 @@ export const InstitutionAutocomplete: React.FC<InstitutionAutocompleteProps> = (
             setHighlightedIndex(-1);
           }}
           onKeyDown={handleKeyDown}
+          onBlur={(e) => {
+            const next = e.relatedTarget as Node | null;
+            if (!next || !wrapperRef.current?.contains(next)) {
+              setIsOpen(false);
+              setHighlightedIndex(-1);
+            }
+          }}
           className="w-full h-11 md:h-10 pl-3 pr-12 md:pr-10 rounded-t-lg rounded-b-none border-0 border-b-2 border-default bg-surface-subtle focus:outline-none focus:border-[var(--accent-primary)] text-main text-base md:text-sm transition-colors placeholder:text-sub"
         />
 
@@ -130,16 +167,18 @@ export const InstitutionAutocomplete: React.FC<InstitutionAutocompleteProps> = (
               }}
               className="size-11 md:size-8 flex items-center justify-center text-sub hover:text-main rounded-full transition-colors cursor-pointer"
             >
-              <X className="w-4 h-4" strokeWidth={1.5} />
+              <X className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
             </button>
           ) : (
             <button
               type="button"
               aria-label="Show institutions"
+              aria-expanded={isOpen}
+              tabIndex={-1}
               onClick={() => setIsOpen(!isOpen)}
               className="size-11 md:size-8 flex items-center justify-center text-sub hover:text-main rounded-full transition-colors cursor-pointer"
             >
-              <ChevronDown className="w-4 h-4" strokeWidth={1.5} />
+              <ChevronDown className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
             </button>
           )}
         </div>
@@ -149,12 +188,7 @@ export const InstitutionAutocomplete: React.FC<InstitutionAutocompleteProps> = (
       {isOpen &&
         popoverStyle &&
         createPortal(
-          <>
-            <div
-              className="fixed inset-0 z-[100]"
-              onClick={() => setIsOpen(false)}
-            />
-
+          <div>
             <div
               style={{
                 position: "fixed",
@@ -166,16 +200,24 @@ export const InstitutionAutocomplete: React.FC<InstitutionAutocompleteProps> = (
               className={`z-[101] rounded-lg ${raised} overflow-y-auto p-1 flex flex-col gap-0.5 animate-in fade-in zoom-in-95 text-base md:text-sm`}
             >
               {filtered.length > 0 ? (
-                filtered.map((inst, index) => {
+                <div
+                  id={listId}
+                  role="listbox"
+                  aria-label="Institutions"
+                  className="flex flex-col gap-0.5"
+                >
+                {filtered.map((inst, index) => {
                   const isSelected =
                     value.toLowerCase() === inst.shortName.toLowerCase() ||
                     value.toLowerCase() === inst.name.toLowerCase();
                   const isHighlighted = index === highlightedIndex;
 
                   return (
-                    <button
+                    <div
                       key={inst.id}
-                      type="button"
+                      id={optionId(index)}
+                      role="option"
+                      aria-selected={isHighlighted}
                       onMouseDown={(e) => {
                         e.preventDefault();
                         handleSelect(inst);
@@ -199,19 +241,21 @@ export const InstitutionAutocomplete: React.FC<InstitutionAutocompleteProps> = (
                       </div>
 
                       {isSelected && (
-                        <Check className="w-4 h-4 text-accent-subtle shrink-0" strokeWidth={1.5} />
+                        <Check className="w-4 h-4 text-accent-subtle shrink-0" strokeWidth={1.5} aria-hidden="true" />
                       )}
-                    </button>
+                    </div>
                   );
-                })
+                })}
+                </div>
               ) : (
-                <div className="p-3 text-center text-sm text-sub break-words">
+                <div role="status" className="p-3 text-center text-sm text-sub break-words">
                   Press Enter to use “<span className="text-main">{value}</span>”
                 </div>
               )}
             </div>
-          </>,
-          document.body
+          </div>,
+          // Inside the open dialog, if any: the rest of the page is inert while it is up.
+          inputRef.current?.closest("dialog") ?? document.body
         )}
     </div>
   );

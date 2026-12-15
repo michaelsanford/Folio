@@ -1,5 +1,6 @@
 import React from "react";
 import { Money } from "../common/Money";
+import { formatPercent } from "../../utils/format";
 
 interface CreditUsageProps {
   /** Amount owed (positive), or a credit when negative. */
@@ -48,13 +49,13 @@ export const CreditUsage: React.FC<CreditUsageProps> = ({ balance, limit, compac
     );
   }
 
-  const percentUsed = Math.round(ratio * 100);
+  const percentUsed = formatPercent(Math.round(ratio * 100));
   return (
     <div className="space-y-1.5">
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-sm">
         <span className="font-medium">{headline}</span>
         <span className="text-sub tabular-nums">
-          {balance < 0 ? <>{money(-balance)} credit · </> : `${percentUsed}% used · `}
+          {balance < 0 ? <>{money(-balance)} credit · </> : `${percentUsed} used · `}
           {money(limit)} limit
         </span>
       </div>
@@ -64,7 +65,7 @@ export const CreditUsage: React.FC<CreditUsageProps> = ({ balance, limit, compac
         aria-valuemin={0}
         aria-valuemax={limit}
         aria-valuenow={Math.max(0, Math.min(balance, limit))}
-        aria-valuetext={`${percentUsed}% of the limit used`}
+        aria-valuetext={`${percentUsed} of the limit used`}
         className="h-1.5 rounded-full bg-surface-subtle overflow-hidden"
       >
         <div
