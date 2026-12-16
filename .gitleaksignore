@@ -1,6 +1,7 @@
 # False positive: `openapi_url=None if is_prod else f"..."` matched generic-api-key
 # in an old commit. No secret was ever committed here.
 6e482f798843c787ffa9ff14c97626e2138b250d:backend/app/main.py:generic-api-key:63
-# False positive: `household_zone().key == "America/Vancouver"` (a time zone
-# name in a test) matched generic-api-key. No secret was committed.
+# False positives: a time zone name compared in a test matched generic-api-key,
+# and so did the first wording of this comment. No secret was committed.
 481ee4f4e3d7114d7955bf36db08da28aaec9b1a:backend/tests/test_household_clock.py:generic-api-key:73
+38320a215bf26e20bb9c9f1001c842b8b6b1c2c3:.gitleaksignore:generic-api-key:4

@@ -1,8 +1,8 @@
 import hashlib
-import hmac
 import secrets
 import logging
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 import bcrypt
 import jwt
 from jwt import PyJWKClient
@@ -87,13 +87,19 @@ def credential_version() -> str:
     Local session tokens carry it as ``ver``; changing the passphrase changes
     it, which signs out every existing session.
     """
-    # Keyed with the server secret: the token's payload is readable, so a
-    # plain digest of the passphrase would let anyone holding a token test
-    # guesses offline.
     secret = settings.FOLIO_MASTER_PASSWORD_HASH or settings.FOLIO_MASTER_PASSWORD or ""
-    return hmac.new(
-        settings.SECRET_KEY.encode("utf-8"), secret.encode("utf-8"), hashlib.sha256
-    ).hexdigest()[:16]
+    return _credential_fingerprint(secret, settings.SECRET_KEY)
+
+
+@lru_cache(maxsize=4)
+def _credential_fingerprint(secret: str, server_key: str) -> str:
+    # The token's payload is readable, so a fast digest of the passphrase would
+    # let anyone holding a token test guesses offline. A slow derivation salted
+    # with the server secret can't be checked without the server; the cache
+    # keeps it to one derivation per passphrase.
+    return hashlib.pbkdf2_hmac(
+        "sha256", secret.encode("utf-8"), server_key.encode("utf-8"), 600_000
+    ).hex()[:16]
 
 
 # A local session is renewed (sliding expiry) once it is this old.
