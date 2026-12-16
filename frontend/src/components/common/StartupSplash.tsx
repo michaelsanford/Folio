@@ -521,7 +521,7 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({
               <FolioMark className="w-13 h-13 md:w-14 md:h-14" label="Folio" />
               <p
                 role="status"
-                className={`splash-status mt-4 whitespace-nowrap text-lg md:text-xl text-sub min-h-[1.75rem] ${
+                className={`splash-status mt-4 text-center break-words text-lg md:text-xl text-sub min-h-[1.75rem] ${
                   waking ? "opacity-100 translate-y-0" : "opacity-0 translate-y-1"
                 }`}
               >

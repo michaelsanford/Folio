@@ -3,7 +3,7 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import React from "react";
 import { InvestmentsView, summarizeRefresh } from "./InvestmentsView";
 import { ThemeProvider } from "../../context/ThemeContext";
-import { api } from "../../services/api";
+import { ApiError, api } from "../../services/api";
 import type { Account, PerformanceResponse, QuoteRefreshResponse } from "../../types";
 
 vi.mock("../common/LazyChart", () => ({
@@ -146,7 +146,7 @@ describe("InvestmentsView quotes", () => {
 
   it("reports a failed refresh", async () => {
     sessionStorage.setItem("folio.quotes.autoRefreshed", "1");
-    vi.mocked(api.fetchAutomatedQuotes).mockRejectedValueOnce(new Error("Network connection failure"));
+    vi.mocked(api.fetchAutomatedQuotes).mockRejectedValueOnce(new ApiError("Network connection failure", 503));
     renderWithTheme(<InvestmentsView accounts={[mockAccount]} onDataModified={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: /Refresh prices/i }));
     expect(await screen.findByText(/Network connection failure/i)).toBeDefined();

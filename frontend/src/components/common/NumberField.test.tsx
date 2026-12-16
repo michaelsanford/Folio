@@ -53,3 +53,24 @@ describe("NumberField", () => {
     expect(screen.getByTestId("state").textContent).toBe("300");
   });
 });
+
+describe("NumberField accessibility", () => {
+  it("links its label, is decimal by default and wires an error", () => {
+    render(
+      <>
+        <label htmlFor="amt">Amount</label>
+        <NumberField id="amt" value={null} onValueChange={() => {}} error="Enter an amount" />
+      </>,
+    );
+    const input = screen.getByLabelText("Amount");
+    expect(input.getAttribute("inputmode")).toBe("decimal");
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    const msg = screen.getByText("Enter an amount");
+    expect(input.getAttribute("aria-describedby")).toBe(msg.id);
+  });
+
+  it("is not invalid without an error", () => {
+    render(<NumberField aria-label="n" value={1} onValueChange={() => {}} />);
+    expect(screen.getByLabelText("n").getAttribute("aria-invalid")).toBeNull();
+  });
+});

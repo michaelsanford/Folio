@@ -1,14 +1,14 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useId, useMemo, useState } from "react";
 import { LazyChart } from "../common/LazyChart";
 import { Money } from "../common/Money";
 import { NumberField } from "../common/NumberField";
 import { Stat, Stats } from "../common/Stat";
 import { useChartTheme } from "../../hooks/useChartTheme";
-import { api } from "../../services/api";
-import { formatMoney, formatMoneyCompact, getDateLocale } from "../../utils/format";
+import { api, errorMessage } from "../../services/api";
+import { formatDate, formatMoney, formatMoneyCompact, formatPercent } from "../../utils/format";
 import { projectBalances } from "../../utils/projection";
 import type { ReturnHistoryResponse } from "../../types";
-import { inputClass, labelText, loneText, segmentButton, segmentTrack } from "../common/ui";
+import { inputClass, labelText, loneText, secondaryButton, segmentButton, segmentTrack } from "../common/ui";
 
 interface ProjectionPanelProps {
   accountId: string;
@@ -20,12 +20,14 @@ interface ProjectionPanelProps {
 const HORIZONS = [5, 10, 20, 30] as const;
 const PATHS = 1000;
 
-const pct = (v: number) => `${(v * 100).toFixed(1)}%`;
+const pct = (v: number) => formatPercent(v * 100, { digits: 1 });
 
 /** Month labels continuing on from an ISO date (`2026-11-30` → Dec 2026, Jan 2027, …). */
 const monthLabel = (iso: string, offset = 0): string => {
   const [y, m] = iso.split("-").map(Number);
-  return new Date(y, m - 1 + offset, 1).toLocaleDateString(getDateLocale(), { month: "short", year: "numeric" });
+  const shifted = new Date(y, m - 1 + offset, 1);
+  const month = String(shifted.getMonth() + 1).padStart(2, "0");
+  return formatDate(`${shifted.getFullYear()}-${month}-01`, "monthYear");
 };
 
 /**
@@ -35,6 +37,8 @@ const monthLabel = (iso: string, offset = 0): string => {
  */
 export const ProjectionPanel: React.FC<ProjectionPanelProps> = ({ accountId, currency, marketValue }) => {
   const chartTheme = useChartTheme();
+  const uid = useId();
+  const [reloadKey, setReloadKey] = useState(0);
   const [history, setHistory] = useState<ReturnHistoryResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [years, setYears] = useState<(typeof HORIZONS)[number]>(10);
@@ -52,11 +56,11 @@ export const ProjectionPanel: React.FC<ProjectionPanelProps> = ({ accountId, cur
         const avg = Math.round(h.average_monthly_contribution);
         setContribution(avg > 0 ? avg : null);
       })
-      .catch((err: any) => !cancelled && setError(err?.message || "Could not load the return history."));
+      .catch((err) => !cancelled && setError(errorMessage(err)));
     return () => {
       cancelled = true;
     };
-  }, [accountId]);
+  }, [accountId, reloadKey]);
 
   const mu = history?.mean_monthly_log_return ?? null;
   const sigma = history?.stdev_monthly_log_return ?? null;
@@ -188,8 +192,24 @@ export const ProjectionPanel: React.FC<ProjectionPanelProps> = ({ accountId, cur
     };
   }, [history, projection, marketValue, currency, chartTheme]);
 
-  if (error) return <p className="text-base text-negative">{error}</p>;
-  if (!history) return <p role="status" className={`py-8 text-center ${loneText}`}>Loading return history…</p>;
+  if (error) {
+    return (
+      <div role="alert" className="py-8 text-center">
+        <p className={`${loneText} text-main font-medium break-words`}>Couldn&rsquo;t load the return history.</p>
+        <p className="mt-2 text-base md:text-sm text-sub break-words">{error}</p>
+        <button type="button" onClick={() => setReloadKey((k) => k + 1)} className={`${secondaryButton} mt-4 mx-auto`}>
+          Retry
+        </button>
+      </div>
+    );
+  }
+  if (!history) {
+    return (
+      <p role="status" aria-busy="true" className={`py-8 text-center ${loneText}`}>
+        Loading return history…
+      </p>
+    );
+  }
   if (!projection) {
     return (
       <p className={`py-8 text-center ${loneText}`}>
@@ -201,33 +221,38 @@ export const ProjectionPanel: React.FC<ProjectionPanelProps> = ({ accountId, cur
   }
 
   const end = projection.points.at(-1)!;
+  const endYear = Number(history.as_of.slice(0, 4)) + years;
+  const chartLabel = `Projected value in ${endYear}: median ${formatMoney(end.p50, { currency, cents: false })}, with 80% of outcomes between ${formatMoneyCompact(end.p10, currency)} and ${formatMoneyCompact(end.p90, currency)}, at ${pct(history.annualized_return ?? 0)} a year`;
 
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-col sm:flex-row sm:items-end gap-4 sm:justify-between">
         <div className="flex flex-wrap items-end gap-6">
           <div>
-            <div className={`${labelText} mb-1`} id="projection-horizon">
+            <div className={`${labelText} mb-1`} id={`${uid}-horizon`}>
               Horizon
             </div>
-            <div role="radiogroup" aria-labelledby="projection-horizon" className={segmentTrack}>
+            <div role="group" aria-labelledby={`${uid}-horizon`} className={segmentTrack}>
               {HORIZONS.map((y) => (
-                <button key={y} type="button" role="radio" aria-checked={years === y} onClick={() => setYears(y)} className={segmentButton(years === y)}>
+                <button key={y} type="button" aria-pressed={years === y} onClick={() => setYears(y)} className={segmentButton(years === y)}>
                   {y} yr
                 </button>
               ))}
             </div>
           </div>
-          <label className="block">
-            <span className={`block ${labelText} mb-1`}>Monthly contribution</span>
+          <div>
+            <label htmlFor={`${uid}-contribution`} className={`block ${labelText} mb-1`}>
+              Monthly contribution
+            </label>
             <NumberField
+              id={`${uid}-contribution`}
               value={contribution}
               onValueChange={setContribution}
               step="any"
               placeholder="0"
               className={`${inputClass.replace("w-full ", "")} w-36 tabular-nums`}
             />
-          </label>
+          </div>
         </div>
         <p className="text-sm text-sub">
           Based on <span className="tabular-nums">{history.months_of_history}</span> months:{" "}
@@ -236,7 +261,7 @@ export const ProjectionPanel: React.FC<ProjectionPanelProps> = ({ accountId, cur
         </p>
       </div>
 
-      {option && <LazyChart option={option} ariaLabel="Projected portfolio value range" className="h-72" />}
+      {option && <LazyChart option={option} ariaLabel={chartLabel} className="h-72" />}
 
       <Stats>
         <Stat label={`Median in ${years} years`}>

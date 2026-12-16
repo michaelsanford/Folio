@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import type { LucideIcon } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, type LucideIcon } from "lucide-react";
 import { FilterChips, ToggleChip } from "./FilterChips";
 import { ListRow, type ListRowProps } from "./ListRow";
 import { checkboxClass } from "./ui";
@@ -10,10 +10,12 @@ export interface Column<Row> {
   key: string;
   label: string;
   align?: "left" | "right";
-  /** Never wraps (dates, short codes). */
+  /** Kept for callers; text always wraps, never scrolls sideways. */
   nowrap?: boolean;
   /** 3 = hidden below 720px of table width. */
   priority?: 1 | 2 | 3;
+  /** The header becomes a button that asks the owner to sort by this column. */
+  sortable?: boolean;
   /** Gets a Show chip. */
   optional?: boolean;
   /** Optional columns start shown unless false. */
@@ -69,6 +71,11 @@ export interface DataTableProps<Row extends { id: RowId }> {
   /** A message in place of the rows (loading, empty). */
   emptyMessage?: React.ReactNode;
   className?: string;
+  /** The column the rows are sorted by, if any (shown with `aria-sort`). */
+  sortKey?: string | null;
+  sortDirection?: "asc" | "desc";
+  /** Called when a sortable header is pressed. The owner sorts the rows. */
+  onSortChange?: (key: string) => void;
 }
 
 const NARROW = 560;
@@ -127,10 +134,16 @@ export function DataTable<Row extends { id: RowId }>({
   onRowOpen,
   emptyMessage,
   className,
+  sortKey = null,
+  sortDirection = "asc",
+  onSortChange,
 }: DataTableProps<Row>) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const width = useWidth(wrapRef);
-  const narrow = Boolean(toListRow) && width !== null && width < NARROW;
+  const isNarrow = width !== null && width < NARROW;
+  const narrow = Boolean(toListRow) && isNarrow;
+  // No phone mapping given: restack each row as a card of label/value pairs.
+  const cards = !toListRow && isNarrow;
 
   const optional = useMemo(
     () => [
@@ -165,7 +178,7 @@ export function DataTable<Row extends { id: RowId }>({
 
   return (
     <div ref={wrapRef} className={`@container min-w-0 ${className ?? ""}`}>
-      {showRow && !narrow ? (
+      {showRow && !narrow && !cards ? (
         <div className="mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
           {optional.length > 0 ? (
             <FilterChips
@@ -214,6 +227,30 @@ export function DataTable<Row extends { id: RowId }>({
             })}
           </ul>
         )
+      ) : cards ? (
+        rows.length === 0 ? (
+          <p className="py-8 text-center text-sub">{emptyMessage}</p>
+        ) : (
+          <ul className="money-stack divide-y divide-subtle" aria-label={caption}>
+            {rows.map((row) => (
+              <li key={row.id} className="py-3">
+                <dl className="grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-x-4 gap-y-1.5 text-sm">
+                  {visibleColumns.map((c) => (
+                    <React.Fragment key={c.key}>
+                      <dt className="text-sub break-words">{c.label}</dt>
+                      <dd className="text-main text-right break-words min-w-0">{c.render(row, shown)}</dd>
+                    </React.Fragment>
+                  ))}
+                </dl>
+                {onRowOpen ? (
+                  <button type="button" onClick={() => onRowOpen(row)} className="mt-2 text-sm text-accent-subtle underline underline-offset-4 cursor-pointer">
+                    Open {rowLabel(row)}
+                  </button>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        )
       ) : (
         <table className="money-stack w-full border-collapse text-sm">
           <caption className="sr-only">{caption}</caption>
@@ -237,11 +274,27 @@ export function DataTable<Row extends { id: RowId }>({
                 <th
                   key={c.key}
                   scope="col"
-                  className={`py-2 px-3 first:pl-0 last:pr-0 align-bottom text-sm font-normal text-sub whitespace-nowrap ${
+                  aria-sort={c.sortable ? (sortKey === c.key ? (sortDirection === "asc" ? "ascending" : "descending") : "none") : undefined}
+                  className={`py-2 px-3 first:pl-0 last:pr-0 align-bottom text-sm font-normal text-sub break-words ${
                     c.align === "right" ? "text-right" : "text-left"
                   } ${c.width ?? ""} ${priorityClass(c)}`}
                 >
-                  {c.label}
+                  {c.sortable ? (
+                    <button
+                      type="button"
+                      onClick={() => onSortChange?.(c.key)}
+                      className="inline-flex min-h-11 md:min-h-8 items-center gap-1 text-left cursor-pointer hover:text-main"
+                    >
+                      <span>{c.label}</span>
+                      {sortKey === c.key ? (
+                        sortDirection === "asc" ? <ArrowUp size={14} aria-hidden="true" /> : <ArrowDown size={14} aria-hidden="true" />
+                      ) : (
+                        <ArrowUpDown size={14} aria-hidden="true" className="opacity-50" />
+                      )}
+                    </button>
+                  ) : (
+                    c.label
+                  )}
                 </th>
               ))}
               {rowActions.length ? (
@@ -285,13 +338,13 @@ export function DataTable<Row extends { id: RowId }>({
                         key={c.key}
                         className={`min-h-11 py-3 px-3 first:pl-0 last:pr-0 break-words ${
                           c.align === "right" ? "text-right" : "text-left"
-                        } ${c.nowrap ? "whitespace-nowrap" : ""} ${priorityClass(c)}`}
+                        } ${priorityClass(c)}`}
                       >
                         {c.render(row, shown)}
                       </td>
                     ))}
                     {rowActions.length ? (
-                      <td className="py-2 pl-3 text-right whitespace-nowrap">
+                      <td className="py-2 pl-3 text-right">
                         <span className="inline-flex gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100">
                           {rowActions
                             .filter((a) => !a.hidden?.(row))

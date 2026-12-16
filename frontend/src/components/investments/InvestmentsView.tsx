@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import { AlertTriangle, ChevronDown, MoreHorizontal, Plus, RefreshCw, Trash2, UploadCloud } from "lucide-react";
 import { LazyChart } from "../common/LazyChart";
 import { Money } from "../common/Money";
@@ -8,7 +8,7 @@ import { QuoteBadge, formatQuoteTime } from "./QuoteBadge";
 import { QuoteTicker } from "./QuoteTicker";
 import { isInvestmentAccount } from "../../constants/canadianAccountTypes";
 import { useChartTheme } from "../../hooks/useChartTheme";
-import { formatMoney, formatMoneyCompact, formatNumber, escapeHtml, todayIsoDate } from "../../utils/format";
+import { formatDate, formatMoney, formatMoneyCompact, formatNumber, formatPercent, escapeHtml, todayIsoDate } from "../../utils/format";
 import type {
   Account,
   HoldingValuation,
@@ -18,17 +18,16 @@ import type {
   QuoteSource,
   SymbolLookupResponse,
 } from "../../types";
-import { api } from "../../services/api";
+import { api, errorMessage } from "../../services/api";
 import { useCanEdit } from "../../hooks/useSession";
 import { ActionSheet, DetailList } from "../common/ActionSheet";
+import { Dialog } from "../common/Dialog";
 import {
   dangerIconButton,
   iconButton,
   inputClass,
   labelText,
   loneText,
-  modalOverlay,
-  modalPanel,
   pageStack,
   primaryButton,
   secondaryButton,
@@ -63,8 +62,14 @@ const parseAmount = (raw: string): number | null => {
 
 const PERIOD_ORDER = ["1M", "3M", "YTD", "1Y", "ALL"] as const;
 
-const percent = (value: number | null) =>
-  value === null || value === undefined ? "—" : `${value > 0 ? "+" : ""}${value.toFixed(2)}%`;
+const percent = (value: number | null) => formatPercent(value, { digits: 2, signed: true });
+
+/** "Name 48%, Name 40%, ..." for a chart's screen-reader summary. */
+const shareSummary = (title: string, data: { name: string; value: number }[]): string => {
+  const total = data.reduce((sum, d) => sum + d.value, 0);
+  if (data.length === 0 || total <= 0) return `${title}: no positions with a value yet`;
+  return `${title}: ${data.map((d) => `${d.name} ${formatPercent((d.value / total) * 100)}`).join(", ")}`;
+};
 
 const todayIso = todayIsoDate;
 
@@ -72,13 +77,12 @@ const todayIso = todayIsoDate;
 function priceDetail(h: HoldingValuation, currency: string): string {
   if (!h.price_source || h.price_source === "MANUAL") {
     if (!h.price_as_of) return "";
-    const [y, m, d] = h.price_as_of.split("-").map(Number);
-    return `Entered ${new Date(y, m - 1, d).toLocaleDateString("en-CA", { month: "short", day: "numeric" })}`;
+    return `Entered ${formatDate(h.price_as_of, "month")}`;
   }
   if ((h.price_session === "PRE" || h.price_session === "POST") && h.previous_close != null) {
     return `Close ${formatMoney(h.previous_close, { currency })}`;
   }
-  return formatQuoteTime(h.price_quoted_at) ?? `As of ${h.price_as_of}`;
+  return formatQuoteTime(h.price_quoted_at) ?? `As of ${formatDate(h.price_as_of, "month")}`;
 }
 
 const ASSET_CLASS_LABELS: Record<string, string> = {
@@ -150,6 +154,8 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
   const [accountId, setAccountId] = useState<string>("");
   const [performance, setPerformance] = useState<PerformanceResponse | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  // A failed load shows in the holdings area, with Retry; `error` is for actions (refreshing quotes).
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [isFetchingQuotes, setIsFetchingQuotes] = useState(false);
@@ -159,6 +165,27 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
     source?: string;
     as_of_date?: string;
   } | null>(null);
+
+  useEffect(() => {
+    const previous = document.title;
+    document.title = "Investments · Folio";
+    return () => {
+      document.title = previous;
+    };
+  }, []);
+
+  const uid = useId();
+  const addFormId = `${uid}-add`;
+  const priceFormId = `${uid}-prices`;
+  const [addError, setAddError] = useState<string | null>(null);
+  const [addSaving, setAddSaving] = useState(false);
+  const [priceError, setPriceError] = useState<string | null>(null);
+  const [priceSaving, setPriceSaving] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState<HoldingValuation | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const deleteOpenerRef = useRef<HTMLElement | null>(null);
+  const keepButtonRef = useRef<HTMLButtonElement>(null);
 
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [newHolding, setNewHolding] = useState(emptyHolding);
@@ -204,9 +231,9 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
     setIsLoading(true);
     try {
       setPerformance(await api.getPerformance(id));
-      setError(null);
-    } catch (err: any) {
-      setError(err?.message || "Could not load investment performance.");
+      setLoadError(null);
+    } catch (err) {
+      setLoadError(errorMessage(err));
     } finally {
       setIsLoading(false);
     }
@@ -240,7 +267,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
   );
   const totalValue = sortedHoldings.reduce((sum, h) => sum + Math.max(0, h.market_value), 0);
   const weight = (h: HoldingValuation) =>
-    totalValue > 0 ? `${((Math.max(0, h.market_value) / totalValue) * 100).toFixed(1)}%` : "—";
+    totalValue > 0 ? formatPercent((Math.max(0, h.market_value) / totalValue) * 100, { digits: 1 }) : "—";
 
   /**
    * Refresh delayed quotes. The first visit in a session does this by itself
@@ -268,9 +295,9 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
       if (automatic) autoRefreshPendingRef.current = false;
       await load(accountIdRef.current);
       onDataModified();
-    } catch (err: any) {
+    } catch (err) {
       if (!automatic) {
-        setError(err?.message || "Could not refresh quotes.");
+        setError(`Couldn't refresh the prices. ${errorMessage(err)}`);
       } else {
         // The page skipped its first load for this refresh, so load it now.
         autoRefreshPendingRef.current = false;
@@ -339,6 +366,9 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
 
   const handleAddHolding = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (addSaving) return;
+    setAddError(null);
+    setAddSaving(true);
     const price = newHolding.price.trim();
     const lookedUp = Boolean(symbolLookup?.found && price && price === autoPriceRef.current && symbolLookup.source);
     try {
@@ -373,20 +403,24 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
       setSymbolLookup(null);
       await load();
       onDataModified();
-    } catch (err: any) {
-      setError(err?.message || "Could not save holding.");
+    } catch (err) {
+      setAddError(`Couldn't save the holding. ${errorMessage(err)}`);
+    } finally {
+      setAddSaving(false);
     }
   };
 
   const handleSavePrices = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (priceSaving) return;
+    setPriceError(null);
     const quotes: { symbol: string; as_of_date: string; price: string }[] = [];
     for (const rawLine of priceText.split("\n")) {
       const line = rawLine.trim();
       if (!line) continue;
       const parts = line.split(",").map((p) => p.trim());
       if (parts.length < 2) {
-        setError(`Could not parse line: "${line}". Expected SYMBOL,PRICE.`);
+        setPriceError(`Couldn't read the line "${line}". Write each price as SYMBOL,PRICE.`);
         return;
       }
       quotes.push({
@@ -396,9 +430,10 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
       });
     }
     if (quotes.length === 0) {
-      setError("Enter at least one price.");
+      setPriceError("Enter at least one price.");
       return;
     }
+    setPriceSaving(true);
     try {
       const res = await api.upsertPrices(quotes);
       await api.revalueInvestments();
@@ -407,18 +442,52 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
       setNotice(`Updated ${res.length} holding prices.`);
       await load();
       onDataModified();
-    } catch (err: any) {
-      setError(err?.message || "Could not save prices.");
+    } catch (err) {
+      setPriceError(`Couldn't save the prices. ${errorMessage(err)}`);
+    } finally {
+      setPriceSaving(false);
     }
   };
 
-  const handleDelete = async (holding: HoldingValuation) => {
+  const accountName = investmentAccounts.find((a) => a.id === accountId)?.name ?? "this account";
+
+  const requestDelete = (holding: HoldingValuation) => {
+    deleteOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setDeleteError(null);
+    setConfirmingDelete(holding);
+  };
+
+  const cancelDelete = () => {
+    setConfirmingDelete(null);
+    setDeleteError(null);
+    const opener = deleteOpenerRef.current;
+    requestAnimationFrame(() => {
+      if (opener?.isConnected) opener.focus();
+    });
+  };
+
+  // Move focus to the safe choice when the question appears.
+  useEffect(() => {
+    if (!confirmingDelete) return;
+    const frame = requestAnimationFrame(() => keepButtonRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [confirmingDelete]);
+
+  const handleDelete = async () => {
+    if (!confirmingDelete || deleting) return;
+    const holding = confirmingDelete;
+    setDeleting(true);
+    setDeleteError(null);
     try {
       await api.deleteHolding(holding.holding_id);
+      setConfirmingDelete(null);
+      setNotice(`Deleted ${holding.symbol} from ${accountName}.`);
       await load();
       onDataModified();
-    } catch (err: any) {
-      setError(err?.message || "Could not remove the holding.");
+    } catch (err) {
+      setDeleteError(`Couldn't delete ${holding.symbol}. ${errorMessage(err)}`);
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -663,6 +732,30 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
     };
   }, [performance, currency, chartTheme]);
 
+  const allocationLabel = shareSummary("Allocation by position", allocationOptions.series[0].data);
+  const assetClassLabel = shareSummary("Allocation by asset class", assetClassOptions.series[0].data);
+  const gainLossLabel = (() => {
+    const all = performance?.holdings ?? [];
+    if (all.length === 0) return "Gain or loss by position: no holdings";
+    const ranked = [...all].sort((a, b) => b.unrealized_gain - a.unrealized_gain);
+    const shown = ranked.slice(0, 6).map((h) => `${h.symbol} ${formatMoney(h.unrealized_gain, { currency, signed: true, cents: false })}`);
+    const more = ranked.length > 6 ? `, and ${ranked.length - 6} more` : "";
+    return `Gain or loss by position, largest first: ${shown.join(", ")}${more}`;
+  })();
+  const returnsLabel = (() => {
+    const parts = PERIOD_ORDER.flatMap((p) => {
+      const tw = performance?.returns[p]?.time_weighted;
+      const mw = performance?.returns[p]?.money_weighted;
+      if ((tw ?? null) === null && (mw ?? null) === null) return [];
+      const bits = [tw != null ? `time-weighted ${percent(tw)}` : null, mw != null ? `money-weighted ${percent(mw)}` : null];
+      return [`${p} ${bits.filter(Boolean).join(", ")}`];
+    });
+    return parts.length ? `Returns by period: ${parts.join("; ")}` : "Returns by period: not enough data yet";
+  })();
+  const growthLabel = performance
+    ? `Contributions and growth: you added ${formatMoney(performance.net_invested, { currency, cents: false })} and the market added ${formatMoney(performance.market_growth, { currency, signed: true, cents: false })}, for a value of ${formatMoney(performance.market_value, { currency, cents: false })}`
+    : "";
+
   const btnPrimary = primaryButton;
   const btnSecondary = secondaryButton;
   const inputCls = inputClass;
@@ -671,35 +764,41 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
   if (investmentAccounts.length === 0) {
     return (
       <div className="max-w-3xl mx-auto px-4 py-16 text-center">
-        <h2 className={sectionTitle}>No investment accounts yet</h2>
+        <h1 className="text-2xl md:text-3xl font-semibold text-main break-words">No investment accounts yet</h1>
         <p className="mt-2 text-base text-sub max-w-md mx-auto">
           Create an account of type <span className="text-main font-medium">Investment</span>{" "}
           to track holdings, cost basis, and returns. Balances are derived from your positions.
         </p>
         {onImportHoldings && canEdit && (
           <button onClick={onImportHoldings} className={`${btnSecondary} mt-4 mx-auto`}>
-            <UploadCloud className="w-4 h-4 text-sub" strokeWidth={1.5} /> Import a holdings export
+            <UploadCloud className="w-4 h-4 text-sub" strokeWidth={1.5} aria-hidden="true" /> Import a holdings export
           </button>
         )}
       </div>
     );
   }
 
+  const openAdd = () => {
+    setAddError(null);
+    setIsAddOpen(true);
+  };
+
   const fxAvailable = fxRate?.rate !== null && fxRate?.rate !== undefined;
 
   return (
     <div className={`max-w-7xl mx-auto ${pageStack}`}>
+      <h1 className="text-3xl md:text-4xl leading-tight font-semibold text-main">Investments</h1>
       {error && (
-        <div className="p-4 rounded-lg bg-negative-subtle text-base md:text-sm text-negative flex items-center justify-between gap-3">
-          <span>{error}</span>
+        <div role="alert" className="p-4 rounded-lg bg-negative-subtle text-base md:text-sm text-negative flex flex-wrap items-center justify-between gap-3">
+          <span className="break-words min-w-0">{error}</span>
           <button onClick={() => setError(null)} className="text-negative hover:underline underline-offset-4 font-medium">
             Dismiss
           </button>
         </div>
       )}
       {notice && (
-        <div className="p-4 rounded-lg bg-positive-subtle text-base md:text-sm text-positive flex items-center justify-between gap-3">
-          <span>{notice}</span>
+        <div role="status" className="p-4 rounded-lg bg-positive-subtle text-base md:text-sm text-positive flex flex-wrap items-center justify-between gap-3">
+          <span className="break-words min-w-0">{notice}</span>
           <button onClick={() => setNotice(null)} className="text-positive hover:underline underline-offset-4 font-medium">
             Dismiss
           </button>
@@ -710,6 +809,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3">
           <select
+            aria-label="Account"
             value={accountId}
             onChange={(e) => {
               setAccountId(e.target.value);
@@ -728,9 +828,9 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
           {fxAvailable && fxRate && (
             <div
               className="inline-flex items-center gap-2 text-sm text-sub"
-              title={`Bank of Canada USD/CAD daily exchange rate${fxRate.as_of_date ? ` as of ${fxRate.as_of_date}` : ""}`}
+              title={`Bank of Canada USD/CAD daily exchange rate${fxRate.as_of_date ? ` as of ${formatDate(fxRate.as_of_date)}` : ""}`}
             >
-              <span className="w-1.5 h-1.5 rounded-full bg-positive" />
+              <span className="w-1.5 h-1.5 rounded-full bg-positive" aria-hidden="true" />
               <span>USD/CAD</span>
               <span className="tabular-nums text-main">{fxRate.rate!.toFixed(4)}</span>
               <span className="text-sm text-sub hidden sm:inline">Bank of Canada</span>
@@ -750,25 +850,27 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
           <button
             onClick={() => void refreshQuotes()}
             disabled={isFetchingQuotes}
+            aria-busy={isFetchingQuotes}
             className={`${btnSecondary} disabled:opacity-50 disabled:cursor-not-allowed`}
             title="Fetch delayed prices (Yahoo Finance, with TMX Money for TSX/TSX-V) and the Bank of Canada USD/CAD rate. Listings outside their trading hours are skipped once their close is recorded."
           >
             <RefreshCw
-              className={`w-4 h-4 text-sub ${isFetchingQuotes ? "animate-spin" : ""}`}
+              className={`w-4 h-4 text-sub ${isFetchingQuotes ? "animate-spin motion-reduce:animate-none" : ""}`}
               strokeWidth={1.5}
+              aria-hidden="true"
             />
             Refresh prices
           </button>
-          <button onClick={() => setIsPriceOpen(true)} className={btnSecondary}>
+          <button type="button" onClick={() => { setPriceError(null); setIsPriceOpen(true); }} className={btnSecondary}>
             Enter prices…
           </button>
           {onImportHoldings && (
-            <button onClick={onImportHoldings} className={btnSecondary}>
-              <UploadCloud className="w-4 h-4 text-sub" strokeWidth={1.5} /> Import holdings
+            <button type="button" onClick={onImportHoldings} className={btnSecondary}>
+              <UploadCloud className="w-4 h-4 text-sub" strokeWidth={1.5} aria-hidden="true" /> Import holdings
             </button>
           )}
-          <button onClick={() => setIsAddOpen(true)} className={btnPrimary}>
-            <Plus className="w-4 h-4" strokeWidth={1.5} /> Add holding
+          <button type="button" onClick={openAdd} className={btnPrimary}>
+            <Plus className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" /> Add holding
           </button>
           </>)}
         </div>
@@ -776,7 +878,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
 
       {performance && performance.unpriced_holdings.length > 0 && (
         <div className="p-4 rounded-lg bg-warning-subtle text-base md:text-sm text-warning flex items-start gap-2">
-          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" strokeWidth={1.5} />
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" strokeWidth={1.5} aria-hidden="true" />
           <span>
             No price recorded for{" "}
             <span className="font-medium font-mono">{performance.unpriced_holdings.join(", ")}</span>. Those
@@ -816,170 +918,201 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
         </Stats>
       )}
 
-      {/* Holdings table */}
-      <section className={section}>
+      {/* Holdings */}
+      <section className={section} aria-labelledby={`${uid}-holdings`} aria-busy={isLoading}>
         <div className={sectionHeader}>
-          <h2 className={sectionTitle}>Holdings</h2>
+          <h2 id={`${uid}-holdings`} className={sectionTitle}>Holdings</h2>
         </div>
 
-        {/* Phone rows (< md): read-only; details and Remove are in a sheet */}
-        <div className="money-stack block md:hidden border-y border-subtle divide-y divide-subtle" data-testid="holdings-phone-list">
-          {isLoading ? (
-            <div className={`py-10 px-4 text-center ${loneText}`}>Loading positions…</div>
-          ) : (performance?.holdings.length ?? 0) === 0 ? (
-            <div className={`py-10 px-4 text-center ${loneText}`}>
-              No holdings yet. Add one, or import a holdings export from your broker.
-            </div>
-          ) : (
-            sortedHoldings.map((h) => (
-              <div
-                key={h.holding_id}
-                className="py-4 space-y-2"
-                onClick={(e) => {
-                  if (!(e.target as HTMLElement).closest("button, a")) setSheetHolding(h);
-                }}
+        {confirmingDelete && (
+          <div role="alert" className="mb-4 rounded-lg bg-negative-subtle p-4">
+            <p className="text-base text-main break-words">
+              <span className="font-semibold">
+                Delete {confirmingDelete.symbol} from {accountName}?
+              </span>{" "}
+              This removes the holding and its purchase history. It can&rsquo;t be undone.
+            </p>
+            {deleteError && <p className="mt-2 text-base md:text-sm text-negative break-words">{deleteError}</p>}
+            <div className="mt-4 flex flex-wrap justify-end gap-2">
+              <button ref={keepButtonRef} type="button" onClick={cancelDelete} className={btnSecondary}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleDelete()}
+                disabled={deleting}
+                aria-busy={deleting}
+                className="h-11 md:h-10 px-5 inline-flex items-center justify-center gap-2 rounded-lg bg-[var(--fin-negative)] text-white text-base md:text-sm font-semibold transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer"
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0 flex-1">
-                    <div className="text-base text-main font-mono break-all">{h.symbol}</div>
-                    {h.name && <div className="text-sm text-sub break-words">{h.name}</div>}
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <div className="text-right">
-                      <div>
-                        <Money value={h.market_value} currency={currency} className="text-base text-main" />
-                      </div>
-                      <div className="text-sm">
-                        <Money value={h.unrealized_gain} currency={currency} signed />
-                      </div>
-                      <div className="text-sm tabular-nums text-sub">{percent(h.unrealized_gain_pct)}</div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setSheetHolding(h)}
-                      aria-label={`${h.symbol}: details and actions`}
-                      className={iconButton}
-                    >
-                      <MoreHorizontal className="w-5 h-5" strokeWidth={1.75} />
-                    </button>
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-sub tabular-nums">
-                  <span>{weight(h)} of portfolio</span>
-                  <span>·</span>
-                  <span>Qty {formatNumber(Number(h.quantity), 8)}</span>
-                  <span>·</span>
-                  <span>
-                    {h.is_priced ? (
-                      <>
-                        Price <Money value={h.price ?? 0} currency={currency} className="text-sub" />
-                        <QuoteBadge source={h.price_source} session={h.price_session} quotedAt={h.price_quoted_at} />
-                      </>
-                    ) : (
-                      <span className="text-warning">No price</span>
-                    )}
-                  </span>
-                  <span>·</span>
-                  <span>
-                    Cost <Money value={h.cost_basis} currency={currency} className="text-sub" />
-                  </span>
-                </div>
+                <Trash2 className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+                {deleting ? "Deleting…" : "Delete for good"}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {isLoading || (!performance && !loadError) ? (
+          <p role="status" className={`py-10 px-4 text-center ${loneText}`}>
+            Loading positions…
+          </p>
+        ) : loadError ? (
+          <div role="alert" className="py-10 px-4 text-center">
+            <p className={`${loneText} text-main font-medium break-words`}>{"Couldn't load your holdings."}</p>
+            <p className="mt-2 text-base md:text-sm text-sub break-words">{loadError}</p>
+            <button type="button" onClick={() => void load()} className={`${btnSecondary} mt-4 mx-auto`}>
+              <RefreshCw className="w-4 h-4 text-sub" strokeWidth={1.5} aria-hidden="true" /> Retry
+            </button>
+          </div>
+        ) : sortedHoldings.length === 0 ? (
+          <div className="py-10 px-4 text-center">
+            <p className={`${loneText} text-main font-medium break-words`}>No holdings yet</p>
+            <p className="mt-2 text-base md:text-sm text-sub max-w-md mx-auto">
+              Add what you own in {accountName} to see its value, gains and returns. Type a position in, or import a
+              holdings export from your broker.
+            </p>
+            {canEdit && (
+              <div className="mt-4 flex flex-wrap justify-center gap-2">
+                <button type="button" onClick={openAdd} className={btnPrimary}>
+                  <Plus className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" /> Add your first holding
+                </button>
+                {onImportHoldings && (
+                  <button type="button" onClick={onImportHoldings} className={btnSecondary}>
+                    <UploadCloud className="w-4 h-4 text-sub" strokeWidth={1.5} aria-hidden="true" /> Import a broker file
+                  </button>
+                )}
               </div>
-            ))
-          )}
-        </div>
-
-        {/* Holdings table (tablet and desktop); cost basis and weight from lg */}
-        <div className="hidden md:block border-b border-subtle">
-          <table className="money-stack w-full table-fixed text-sm lg:text-base">
-            <thead>
-              <tr className="text-sm text-sub border-y border-subtle">
-                <th className="text-left font-normal h-10 px-3 w-[20%]">Symbol</th>
-                <th className="text-right font-normal h-10 px-3 w-[12%]">Quantity</th>
-                <th className="text-right font-normal h-10 px-3 w-[14%]">Price</th>
-                <th className="hidden lg:table-cell text-right font-normal h-10 px-3 w-[13%]">Cost basis</th>
-                <th className="text-right font-normal h-10 px-3 w-[14%]">Market value</th>
-                <th className="hidden lg:table-cell text-right font-normal h-10 px-3 w-[9%]">Weight</th>
-                <th className="text-right font-normal h-10 px-3 w-[13%]">Unrealized</th>
-                <th className="h-10 px-2 w-11"></th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-subtle">
-              {isLoading && (
-                <tr>
-                  <td colSpan={8} className={`py-10 px-4 text-center ${loneText}`}>
-                    Loading positions…
-                  </td>
-                </tr>
-              )}
-
-              {!isLoading && (performance?.holdings.length ?? 0) === 0 && (
-                <tr>
-                  <td colSpan={8} className={`py-10 px-4 text-center ${loneText}`}>
-                    No holdings yet. Add one, or import a holdings export from your broker.
-                  </td>
-                </tr>
-              )}
-
-              {!isLoading &&
-                sortedHoldings.map((h) => (
-                  <tr key={h.holding_id} className="h-14 bg-surface-hover transition-colors">
-                    <td className="px-3 min-w-0">
-                      <div className="text-main font-mono break-all">
-                        {h.symbol}
-                      </div>
-                      {h.name && (
-                        <div className="text-sm text-sub break-words">
-                          {h.name}
+            )}
+          </div>
+        ) : (
+          <>
+            {/* Phone rows (< md): read-only; details and Delete are in a sheet */}
+            <div className="money-stack block md:hidden border-y border-subtle divide-y divide-subtle" data-testid="holdings-phone-list">
+              {sortedHoldings.map((h) => (
+                <div
+                  key={h.holding_id}
+                  className="py-4 space-y-2"
+                  onClick={(e) => {
+                    if (!(e.target as HTMLElement).closest("button, a")) setSheetHolding(h);
+                  }}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="text-base text-main font-mono break-all">{h.symbol}</div>
+                      {h.name && <div className="text-sm text-sub break-words">{h.name}</div>}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <div className="text-right">
+                        <div>
+                          <Money value={h.market_value} currency={currency} className="text-base text-main" />
                         </div>
-                      )}
-                    </td>
-                    <td className="px-3 text-right text-sub tabular-nums whitespace-nowrap">
-                      {formatNumber(Number(h.quantity), 8)}
-                    </td>
-                    <td className="px-3 text-right whitespace-nowrap">
+                        <div className="text-sm">
+                          <Money value={h.unrealized_gain} currency={currency} signed />
+                        </div>
+                        <div className="text-sm tabular-nums text-sub">{percent(h.unrealized_gain_pct)}</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSheetHolding(h)}
+                        aria-label={`${h.symbol}: details and actions`}
+                        className={iconButton}
+                      >
+                        <MoreHorizontal className="w-5 h-5" strokeWidth={1.75} aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-sub tabular-nums">
+                    <span>{weight(h)} of portfolio</span>
+                    <span aria-hidden="true">·</span>
+                    <span>Qty {formatNumber(Number(h.quantity), 8)}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>
                       {h.is_priced ? (
                         <>
-                          <Money value={h.price ?? 0} currency={currency} className="text-main" />
+                          Price <Money value={h.price ?? 0} currency={currency} className="text-sub" />
                           <QuoteBadge source={h.price_source} session={h.price_session} quotedAt={h.price_quoted_at} />
-                          <div className="text-sm tabular-nums text-sub">{priceDetail(h, currency)}</div>
                         </>
                       ) : (
-                        <span className="text-sm text-warning">No price</span>
+                        <span className="text-warning">No price</span>
                       )}
-                    </td>
-                    <td className="hidden lg:table-cell px-3 text-right whitespace-nowrap">
-                      <Money value={h.cost_basis} currency={currency} className="text-sub" />
-                    </td>
-                    <td className="px-3 text-right whitespace-nowrap">
-                      <Money value={h.market_value} currency={currency} className="text-main" />
-                    </td>
-                    <td className="hidden lg:table-cell px-3 text-right text-sub tabular-nums whitespace-nowrap">{weight(h)}</td>
-                    <td className="px-3 text-right whitespace-nowrap">
-                      <Money
-                        value={h.unrealized_gain}
-                        currency={currency}
-                        signed
-                      />
-                      <div className="text-sm tabular-nums text-sub">
-                        {percent(h.unrealized_gain_pct)}
-                      </div>
-                    </td>
-                    <td className="px-2 text-right">
-                      <button
-                        onClick={() => handleDelete(h)}
-                        title={`Remove ${h.symbol}`}
-                        aria-label={`Remove ${h.symbol}`}
-                        className={dangerIconButton}
-                      >
-                        <Trash2 className="w-4 h-4" strokeWidth={1.5} />
-                      </button>
-                    </td>
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      Cost <Money value={h.cost_basis} currency={currency} className="text-sub" />
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Holdings table (tablet and desktop); cost basis and weight from lg */}
+            <div className="hidden md:block border-b border-subtle">
+              <table className="money-stack w-full table-fixed text-sm lg:text-base">
+                <caption className="sr-only">Holdings in {accountName}, largest first</caption>
+                <thead>
+                  <tr className="text-sm text-sub border-y border-subtle">
+                    <th scope="col" className="text-left font-normal h-10 px-3 w-[20%]">Symbol</th>
+                    <th scope="col" className="text-right font-normal h-10 px-3 w-[12%]">Quantity</th>
+                    <th scope="col" className="text-right font-normal h-10 px-3 w-[14%]">Price</th>
+                    <th scope="col" className="hidden lg:table-cell text-right font-normal h-10 px-3 w-[13%]">Cost basis</th>
+                    <th scope="col" className="text-right font-normal h-10 px-3 w-[14%]">Market value</th>
+                    <th scope="col" className="hidden lg:table-cell text-right font-normal h-10 px-3 w-[9%]">Weight</th>
+                    <th scope="col" className="text-right font-normal h-10 px-3 w-[13%]">Unrealized</th>
+                    <th scope="col" className="h-10 px-2 w-11">
+                      <span className="sr-only">Actions</span>
+                    </th>
                   </tr>
-                ))}
-            </tbody>
-          </table>
-        </div>
+                </thead>
+                <tbody className="divide-y divide-subtle">
+                  {sortedHoldings.map((h) => (
+                    <tr key={h.holding_id} className="h-14 bg-surface-hover transition-colors">
+                      <td className="px-3 min-w-0">
+                        <div className="text-main font-mono break-all">{h.symbol}</div>
+                        {h.name && <div className="text-sm text-sub break-words">{h.name}</div>}
+                      </td>
+                      <td className="px-3 text-right text-sub tabular-nums break-words">
+                        {formatNumber(Number(h.quantity), 8)}
+                      </td>
+                      <td className="px-3 text-right break-words">
+                        {h.is_priced ? (
+                          <>
+                            <Money value={h.price ?? 0} currency={currency} className="text-main" />
+                            <QuoteBadge source={h.price_source} session={h.price_session} quotedAt={h.price_quoted_at} />
+                            <div className="text-sm tabular-nums text-sub">{priceDetail(h, currency)}</div>
+                          </>
+                        ) : (
+                          <span className="text-sm text-warning">No price</span>
+                        )}
+                      </td>
+                      <td className="hidden lg:table-cell px-3 text-right break-words">
+                        <Money value={h.cost_basis} currency={currency} className="text-sub" />
+                      </td>
+                      <td className="px-3 text-right break-words">
+                        <Money value={h.market_value} currency={currency} className="text-main" />
+                      </td>
+                      <td className="hidden lg:table-cell px-3 text-right text-sub tabular-nums break-words">{weight(h)}</td>
+                      <td className="px-3 text-right break-words">
+                        <Money value={h.unrealized_gain} currency={currency} signed />
+                        <div className="text-sm tabular-nums text-sub">{percent(h.unrealized_gain_pct)}</div>
+                      </td>
+                      <td className="px-2 text-right">
+                        {canEdit && (
+                          <button
+                            type="button"
+                            onClick={() => requestDelete(h)}
+                            aria-label={`Delete ${h.symbol}`}
+                            className={dangerIconButton}
+                          >
+                            <Trash2 className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
       </section>
 
       {/* Returns */}
@@ -995,11 +1128,12 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
 
           <div>
             <table className="w-full table-fixed text-sm sm:text-base">
+              <caption className="sr-only">Returns by period</caption>
               <thead>
                 <tr className="text-sm text-sub border-y border-subtle">
-                  <th className="text-left font-normal h-10 pr-2 w-[32%] sm:w-auto">Measure</th>
+                  <th scope="col" className="text-left font-normal h-10 pr-2 w-[32%] sm:w-auto">Measure</th>
                   {PERIOD_ORDER.map((p) => (
-                    <th key={p} className="text-right font-normal h-10 px-1 sm:px-3">
+                    <th key={p} scope="col" className="text-right font-normal h-10 px-1 sm:px-3">
                       {p}
                     </th>
                   ))}
@@ -1013,7 +1147,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
                   ] as const
                 ).map(([label, key]) => (
                   <tr key={key} className="h-12 border-b border-subtle">
-                    <td className="pr-2 text-main break-words">{label}</td>
+                    <th scope="row" className="pr-2 text-left font-normal text-main break-words">{label}</th>
                     {PERIOD_ORDER.map((p) => {
                       const value = performance.returns[p]?.[key] ?? null;
                       return (
@@ -1042,7 +1176,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
           {returnsChartOptions && (
             <>
               <h3 className="mt-10 text-base font-semibold text-main">Returns by period</h3>
-              <LazyChart option={returnsChartOptions} ariaLabel="Monthly returns" className="h-56 mt-3" />
+              <LazyChart option={returnsChartOptions} ariaLabel={returnsLabel} className="h-56 mt-3" />
             </>
           )}
         </section>
@@ -1056,7 +1190,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
             <h2 className={sectionTitle}>Allocation by position</h2>
             <p className={sectionSub}>Share of market value. Positions under 3% are grouped</p>
             </div>
-            <LazyChart option={allocationOptions} ariaLabel="Allocation by holding" className="h-64" />
+            <LazyChart option={allocationOptions} ariaLabel={allocationLabel} className="h-64" />
           </section>
 
           <section className={section}>
@@ -1064,7 +1198,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
             <h2 className={sectionTitle}>Allocation by asset class</h2>
             <p className={sectionSub}>Equity, bonds, cash and the rest</p>
             </div>
-            <LazyChart option={assetClassOptions} ariaLabel="Allocation by asset class" className="h-64" />
+            <LazyChart option={assetClassOptions} ariaLabel={assetClassLabel} className="h-64" />
           </section>
 
           <section className={section}>
@@ -1073,7 +1207,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
             <p className={sectionSub}>Unrealized, against what each position cost</p>
             </div>
             <LazyChart
-              option={gainLossOptions} ariaLabel="Gain or loss by holding"
+              option={gainLossOptions} ariaLabel={gainLossLabel}
               style={{ height: Math.max(160, performance.holdings.length * 28 + 32) }}
             />
           </section>
@@ -1085,7 +1219,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
               How much of the balance you saved, and how much the market added
             </p>
             </div>
-            {growthOptions && <LazyChart option={growthOptions} ariaLabel="Portfolio value over time" className="h-64" />}
+            {growthOptions && <LazyChart option={growthOptions} ariaLabel={growthLabel} className="h-64" />}
           </section>
         </div>
       )}
@@ -1100,7 +1234,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
             <span className={sectionTitle}>Projection</span>
             <span className="flex items-center gap-2 text-sm text-sub">
               <span className="hidden sm:inline">Where this account could be, from its own past returns</span>
-              <ChevronDown className="w-5 h-5 shrink-0 transition-transform group-open:rotate-180" strokeWidth={1.5} />
+              <ChevronDown className="w-5 h-5 shrink-0 transition-transform group-open:rotate-180" strokeWidth={1.5} aria-hidden="true" />
             </span>
           </summary>
           <div className="pb-8 pt-2">
@@ -1135,31 +1269,48 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
           <span>Bank of Canada FX daily</span>
         </div>
         {fxAvailable && fxRate && (
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2">
             <span>BoC Valet daily</span>
             <span className="tabular-nums text-main">{fxRate.rate!.toFixed(4)}</span>
-            {fxRate.as_of_date && <span className="tabular-nums">{fxRate.as_of_date}</span>}
+            {fxRate.as_of_date && <span className="tabular-nums">{formatDate(fxRate.as_of_date)}</span>}
           </div>
         )}
       </div>
 
-      {/* Add holding modal */}
       {isAddOpen && (
-        <div className={modalOverlay}>
-          <form
-            onSubmit={handleAddHolding}
-            className={`${modalPanel} md:max-w-md flex flex-col gap-4`}
-          >
-            <h3 className={sectionTitle}>Add holding</h3>
-
-            <div className="grid grid-cols-2 gap-4">
+        <Dialog
+          title="Add holding"
+          description={`To ${accountName}`}
+          onClose={() => setIsAddOpen(false)}
+          dismissOnBackdrop={false}
+          footer={
+            <>
+              {addError && (
+                <p role="alert" className="w-full text-base md:text-sm text-negative break-words">
+                  {addError}
+                </p>
+              )}
+              <button type="button" onClick={() => setIsAddOpen(false)} className={btnSecondary}>
+                Cancel
+              </button>
+              <button type="submit" form={addFormId} disabled={addSaving} aria-busy={addSaving} className={btnPrimary}>
+                {addSaving ? "Saving…" : "Save holding"}
+              </button>
+            </>
+          }
+        >
+          <form id={addFormId} onSubmit={handleAddHolding} className="flex flex-col gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
-                <label className={labelCls}>Symbol</label>
+                <label htmlFor={`${uid}-symbol`} className={labelCls}>Symbol</label>
                 <input
+                  id={`${uid}-symbol`}
                   required
                   value={newHolding.symbol}
                   onChange={(e) => setNewHolding({ ...newHolding, symbol: e.target.value })}
                   placeholder="VFV or VFV.TO"
+                  autoCapitalize="characters"
+                  autoComplete="off"
                   aria-describedby="symbol-lookup"
                   className={`${inputCls} tabular-nums`}
                 />
@@ -1177,7 +1328,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
             </div>
 
             {newHolding.symbol.trim() && (
-              <div id="symbol-lookup" aria-live="polite" className="-mt-2 text-sm">
+              <div id="symbol-lookup" aria-live="polite" className="-mt-2 text-sm break-words">
                 {isLookingUp && !symbolLookup ? (
                   <span className="text-sub">Looking up {newHolding.symbol.trim().toUpperCase()}…</span>
                 ) : symbolLookup?.found ? (
@@ -1208,10 +1359,11 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
-                <label className={labelCls}>Purchase date</label>
+                <label htmlFor={`${uid}-date`} className={labelCls}>Purchase date</label>
                 <input
+                  id={`${uid}-date`}
                   type="date"
                   required
                   value={newHolding.trade_date}
@@ -1232,11 +1384,13 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div>
-                <label className={labelCls}>Quantity</label>
+                <label htmlFor={`${uid}-quantity`} className={labelCls}>Quantity</label>
                 <input
+                  id={`${uid}-quantity`}
                   required
+                  inputMode="decimal"
                   value={newHolding.quantity}
                   onChange={(e) => setNewHolding({ ...newHolding, quantity: e.target.value })}
                   placeholder="100"
@@ -1244,9 +1398,11 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
                 />
               </div>
               <div>
-                <label className={labelCls}>Total cost</label>
+                <label htmlFor={`${uid}-cost`} className={labelCls}>Total cost</label>
                 <input
+                  id={`${uid}-cost`}
                   required
+                  inputMode="decimal"
                   value={newHolding.cost_basis}
                   onChange={(e) => setNewHolding({ ...newHolding, cost_basis: e.target.value })}
                   placeholder="10000.00"
@@ -1254,8 +1410,10 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
                 />
               </div>
               <div>
-                <label className={labelCls}>Commission</label>
+                <label htmlFor={`${uid}-fee`} className={labelCls}>Commission</label>
                 <input
+                  id={`${uid}-fee`}
+                  inputMode="decimal"
                   value={newHolding.fee}
                   onChange={(e) => setNewHolding({ ...newHolding, fee: e.target.value })}
                   className={`${inputCls} tabular-nums`}
@@ -1263,7 +1421,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
               </div>
             </div>
             {addMarketValue !== null && (
-              <p className="-mt-2 text-sm text-sub" aria-live="polite" data-testid="new-holding-value">
+              <p className="-mt-2 text-sm text-sub break-words" aria-live="polite" data-testid="new-holding-value">
                 Market value ≈{" "}
                 <span className="tabular-nums text-main">{formatMoney(addMarketValue, { currency })}</span>{" "}
                 ({formatNumber(addQuantity!, 8)} × {formatMoney(addPrice!, { currency })})
@@ -1275,39 +1433,41 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
               <span className="font-mono text-sub">.V</span> for TSX Venture. US equities use standard tickers (e.g.{" "}
               <span className="font-mono text-sub">AAPL</span>). Total cost is for the entire position, not per share.
             </p>
-
-            <div className="flex justify-end gap-2 pt-4 border-t border-subtle">
-              <button type="button" onClick={() => setIsAddOpen(false)} className={btnSecondary}>
-                Cancel
-              </button>
-              <button type="submit" className={btnPrimary}>
-                Add holding
-              </button>
-            </div>
           </form>
-        </div>
+        </Dialog>
       )}
 
-      {/* Price entry modal */}
       {isPriceOpen && (
-        <div className={modalOverlay}>
-          <form
-            onSubmit={handleSavePrices}
-            className={`${modalPanel} md:max-w-md flex flex-col gap-4`}
-          >
+        <Dialog
+          title="Enter prices"
+          description="Manual quote overrides. Paste one SYMBOL,PRICE per line."
+          onClose={() => setIsPriceOpen(false)}
+          dismissOnBackdrop={false}
+          footer={
+            <>
+              {priceError && (
+                <p role="alert" className="w-full text-base md:text-sm text-negative break-words">
+                  {priceError}
+                </p>
+              )}
+              <button type="button" onClick={() => setIsPriceOpen(false)} className={btnSecondary}>
+                Cancel
+              </button>
+              <button type="submit" form={priceFormId} disabled={priceSaving} aria-busy={priceSaving} className={btnPrimary}>
+                {priceSaving ? "Saving…" : "Save & revalue"}
+              </button>
+            </>
+          }
+        >
+          <form id={priceFormId} onSubmit={handleSavePrices} className="flex flex-col gap-4">
+            <p className="text-sm text-sub">
+              Folio also fetches automated quotes for TSX/TSX-V (<span className="font-mono text-sub">.TO</span>,{" "}
+              <span className="font-mono text-sub">.V</span>), US equities, and Bank of Canada exchange rates.
+            </p>
             <div>
-              <h3 className={sectionTitle}>Enter prices</h3>
-              <p className={sectionSub}>
-                Manual quote overrides. Folio also fetches automated quotes for TSX/TSX-V (
-                <span className="font-mono text-sub">.TO</span>, <span className="font-mono text-sub">.V</span>), US
-                equities, and Bank of Canada exchange rates. Paste one{" "}
-                <span className="font-mono text-sub">SYMBOL,PRICE</span> per line.
-              </p>
-            </div>
-
-            <div>
-              <label className={labelCls}>Prices as of</label>
+              <label htmlFor={`${uid}-price-date`} className={labelCls}>Prices as of</label>
               <input
+                id={`${uid}-price-date`}
                 type="date"
                 required
                 value={priceDate}
@@ -1315,10 +1475,10 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
                 className={`${inputCls} tabular-nums`}
               />
             </div>
-
             <div>
-              <label className={labelCls}>Quotes</label>
+              <label htmlFor={`${uid}-quotes`} className={labelCls}>Quotes</label>
               <textarea
+                id={`${uid}-quotes`}
                 required
                 rows={7}
                 value={priceText}
@@ -1327,17 +1487,8 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
                 className="w-full px-3 py-2 rounded-t-lg rounded-b-none border-0 border-b-2 border-default bg-surface-subtle text-base md:text-sm text-main font-mono placeholder:text-sub focus:outline-none focus:border-[var(--accent-primary)]"
               />
             </div>
-
-            <div className="flex justify-end gap-2 pt-4 border-t border-subtle">
-              <button type="button" onClick={() => setIsPriceOpen(false)} className={btnSecondary}>
-                Cancel
-              </button>
-              <button type="submit" className={btnPrimary}>
-                Save &amp; revalue
-              </button>
-            </div>
           </form>
-        </div>
+        </Dialog>
       )}
       {/* Phone: a holding's details and Remove */}
       {sheetHolding && (
@@ -1348,10 +1499,10 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
           subtitle={sheetHolding.name}
           actions={[
             {
-              label: `Remove ${sheetHolding.symbol}`,
+              label: `Delete ${sheetHolding.symbol}`,
               icon: Trash2,
               destructive: true,
-              onSelect: () => handleDelete(sheetHolding),
+              onSelect: () => requestDelete(sheetHolding),
             },
           ]}
         >

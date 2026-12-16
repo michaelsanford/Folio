@@ -28,13 +28,13 @@ const usePrefersReducedMotion = () => {
   return reduced;
 };
 
-const TickerItem: React.FC<{ h: HoldingValuation; currency: string; flash: boolean }> = ({ h, currency, flash }) => {
+const TickerItem: React.FC<{ h: HoldingValuation; currency: string; flash: boolean; still: boolean }> = ({ h, currency, flash, still }) => {
   const change = h.day_change;
   const tone = change == null || change === 0 ? "text-sub" : change > 0 ? "text-positive" : "text-negative";
   const arrow = change == null || change === 0 ? "" : change > 0 ? "▲" : "▼";
   return (
     <li
-      className="ticker-item flex items-baseline gap-2 px-4 h-10 shrink-0 rounded-md whitespace-nowrap"
+      className={`ticker-item flex flex-wrap items-baseline gap-x-2 px-4 rounded-md ${still ? "min-h-10 py-1 break-words" : "h-10 shrink-0 whitespace-nowrap"}`}
       data-flash={flash ? "true" : undefined}
     >
       <span className="font-mono text-sm text-main">{h.quote_symbol || h.symbol}</span>
@@ -90,7 +90,7 @@ export const QuoteTicker: React.FC<QuoteTickerProps> = ({ holdings, currency }) 
   const isStatic = reducedMotion || holdings.length < MIN_SCROLLING_ITEMS;
   const items = (copy: number) =>
     holdings.map((h) => (
-      <TickerItem key={`${copy}-${h.holding_id}`} h={h} currency={currency} flash={copy === 0 && flashing.has(h.holding_id)} />
+      <TickerItem key={`${copy}-${h.holding_id}`} h={h} currency={currency} flash={copy === 0 && flashing.has(h.holding_id)} still={isStatic} />
     ));
 
   return (
@@ -99,6 +99,8 @@ export const QuoteTicker: React.FC<QuoteTickerProps> = ({ holdings, currency }) 
       data-static={isStatic ? "true" : undefined}
       style={{ ["--ticker-duration" as string]: `${holdings.length * SECONDS_PER_ITEM}s` }}
       tabIndex={isStatic ? undefined : 0}
+      role={isStatic ? undefined : "group"}
+      aria-label={isStatic ? undefined : "Latest prices, paused while you hover or focus"}
     >
       <div className="ticker-track">
         <ul role="list" aria-label="Holdings ticker" className="flex items-center">

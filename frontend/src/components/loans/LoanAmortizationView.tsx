@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { RefreshCw, Scale } from "lucide-react";
 import { LazyChart } from "../common/LazyChart";
 import { Money } from "../common/Money";
@@ -7,10 +7,16 @@ import { isLoanAccount } from "../../constants/canadianAccountTypes";
 import { paymentFrequencyMeta } from "../../constants/paymentFrequency";
 import { useChartTheme } from "../../hooks/useChartTheme";
 import { useCanEdit } from "../../hooks/useSession";
-import { formatMoney, formatMoneyCompact, escapeHtml } from "../../utils/format";
+import {
+  formatDate,
+  formatMoney,
+  formatMoneyCompact,
+  formatPercent,
+  escapeHtml,
+} from "../../utils/format";
 import { addMonthsIso, formatYearsMonths, todayIsoDate } from "../../utils/loanMath";
 import type { Account, AmortizationScheduleResponse } from "../../types";
-import { api } from "../../services/api";
+import { api, errorMessage } from "../../services/api";
 import { LoanPrepaymentsSection } from "./LoanPrepaymentsSection";
 import { RenewTermModal, UpdateBalanceModal } from "./LoanTermDialogs";
 import {
@@ -41,26 +47,47 @@ export const LoanAmortizationView: React.FC<LoanAmortizationViewProps> = ({
   const loanAccounts = accounts.filter((a) => isLoanAccount(a.type));
 
   const [selectedLoanId, setSelectedLoanId] = useState<string>(loanAccounts[0]?.id || "");
-  const [scheduleData, setScheduleData] = useState<AmortizationScheduleResponse | null>(null);
+  // The schedule is kept with the loan it belongs to, so one loan's figures
+  // never show under another's name while the next one loads.
+  const [schedule, setSchedule] = useState<{ loanId: string; data: AmortizationScheduleResponse } | null>(null);
+  const [loadError, setLoadError] = useState<{ loanId: string; message: string } | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [scheduleScope, setScheduleScope] = useState<"UPCOMING" | "FULL">("UPCOMING");
   const [updateBalanceOpen, setUpdateBalanceOpen] = useState(false);
   const [renewOpen, setRenewOpen] = useState(false);
+  const latestRequest = useRef(0);
 
   const effectiveLoanId =
     loanAccounts.find((a) => a.id === selectedLoanId)?.id ?? loanAccounts[0]?.id ?? "";
   const selectedAccount = loanAccounts.find((a) => a.id === effectiveLoanId) ?? null;
+  const scheduleData = schedule?.loanId === effectiveLoanId ? schedule.data : null;
+  const scheduleError = loadError?.loanId === effectiveLoanId ? loadError.message : null;
+
+  useEffect(() => {
+    const previous = document.title;
+    document.title = "Loans \u00b7 Folio";
+    return () => {
+      document.title = previous;
+    };
+  }, []);
 
   const fetchSchedule = useCallback(async (loanId: string) => {
     if (!loanId) return;
+    const requestId = ++latestRequest.current;
     setIsLoading(true);
+    setLoadError(null);
     try {
       const data = await api.getAmortizationSchedule(loanId);
-      setScheduleData(data);
+      // A slower answer for a loan that is no longer the one on screen is dropped.
+      if (requestId !== latestRequest.current) return;
+      setSchedule({ loanId, data });
     } catch (err) {
+      if (requestId !== latestRequest.current) return;
       console.error("Failed to load loan amortization schedule:", err);
+      setSchedule(null);
+      setLoadError({ loanId, message: errorMessage(err) });
     } finally {
-      setIsLoading(false);
+      if (requestId === latestRequest.current) setIsLoading(false);
     }
   }, []);
 
@@ -112,7 +139,8 @@ export const LoanAmortizationView: React.FC<LoanAmortizationViewProps> = ({
   if (loanAccounts.length === 0) {
     return (
       <div className="px-4 py-16 text-center">
-        <h3 className={sectionTitle}>No liability accounts yet</h3>
+        <h1 className="font-display text-2xl font-semibold text-main">Loans</h1>
+        <h2 className={`mt-6 ${sectionTitle}`}>No liability accounts yet</h2>
         <p className={`mt-2 max-w-md mx-auto ${loneText}`}>
           Add a mortgage, vehicle loan, or other liability account under Accounts to see its amortization schedule
         </p>
@@ -150,6 +178,20 @@ export const LoanAmortizationView: React.FC<LoanAmortizationViewProps> = ({
     scheduleScope === "FULL" && hasPastRows
       ? visibleRows.findIndex((r) => r.payment_date >= todayStr)
       : -1;
+
+  const chartLabel = (() => {
+    const first = next12Months[0];
+    const last = next12Months.at(-1);
+    if (!first || !last) return "Principal and interest paid each month: no payments in the next 12 months";
+    const range = `${formatDate(`${first.month}-01`, "monthYear")} to ${formatDate(`${last.month}-01`, "monthYear")}`;
+    const from = formatMoney(first.Interest, { cents: false });
+    const to = formatMoney(last.Interest, { cents: false });
+    const trend =
+      first.Interest === last.Interest
+        ? `interest stays at ${from}`
+        : `interest ${last.Interest < first.Interest ? "falls" : "rises"} from ${from} to ${to}`;
+    return `Principal and interest paid each month, ${range}: ${trend}`;
+  })();
 
   // ECharts stacked bar options: principal carries the accent, the rest stay neutral.
   const barOptions = {
@@ -263,9 +305,10 @@ export const LoanAmortizationView: React.FC<LoanAmortizationViewProps> = ({
 
   return (
     <div className={`max-w-7xl mx-auto ${pageStack}`}>
+      <h1 className="font-display text-2xl font-semibold text-main">Loans</h1>
       {/* Loan selector + term actions */}
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className={segmentTrack}>
+        <div className={segmentTrack} role="group" aria-label="Loan">
           {loanAccounts.map((acc) => (
             <button
               key={acc.id}
@@ -286,7 +329,7 @@ export const LoanAmortizationView: React.FC<LoanAmortizationViewProps> = ({
               onClick={() => setUpdateBalanceOpen(true)}
               className={secondaryButton}
             >
-              <Scale className="w-4 h-4" strokeWidth={1.75} />
+              <Scale className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
               Update balance
             </button>
             <button
@@ -294,14 +337,27 @@ export const LoanAmortizationView: React.FC<LoanAmortizationViewProps> = ({
               onClick={() => setRenewOpen(true)}
               className={secondaryButton}
             >
-              <RefreshCw className="w-4 h-4" strokeWidth={1.75} />
+              <RefreshCw className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
               Renew term
             </button>
           </div>
         )}
       </div>
 
-      {isLoading ? (
+      {scheduleError ? (
+        <div role="alert" className="rounded-xl bg-negative-subtle px-4 py-4">
+          <p className="text-base md:text-sm text-main break-words">
+            <span className="font-semibold">Couldn&rsquo;t load the schedule.</span> {scheduleError}
+          </p>
+          <button
+            type="button"
+            onClick={() => fetchSchedule(effectiveLoanId)}
+            className={`${secondaryButton} mt-3`}
+          >
+            Retry
+          </button>
+        </div>
+      ) : isLoading || !scheduleData ? (
         <div
           role="status"
           className={`flex items-center justify-center h-48 px-4 text-center ${loneText}`}
@@ -309,7 +365,7 @@ export const LoanAmortizationView: React.FC<LoanAmortizationViewProps> = ({
           <div className="animate-spin rounded-full h-5 w-5 border-2 border-subtle border-t-[var(--accent-primary)] mr-3"></div>
           Calculating amortization schedule…
         </div>
-      ) : scheduleData ? (
+      ) : (
         <>
           {scheduleData.negative_amortization && (
             <div role="alert" className="rounded-xl bg-negative-subtle px-4 py-3 text-sm text-negative">
@@ -328,7 +384,7 @@ export const LoanAmortizationView: React.FC<LoanAmortizationViewProps> = ({
                   <span className="flex flex-col gap-0.5">
                     {scheduleData.balance_as_of_date && scheduleData.balance_as_of != null ? (
                       <span>
-                        As of {scheduleData.balance_as_of_date}:{" "}
+                        As of {formatDate(scheduleData.balance_as_of_date)}:{" "}
                         <span className="tabular-nums">
                           {formatMoney(scheduleData.balance_as_of)}
                         </span>
@@ -373,7 +429,7 @@ export const LoanAmortizationView: React.FC<LoanAmortizationViewProps> = ({
                         ? "Semi-annual compounding"
                         : "Monthly compounding"}
                       {scheduleData.term_maturity_date
-                        ? ` · renews ${scheduleData.term_maturity_date}`
+                        ? ` · renews ${formatDate(scheduleData.term_maturity_date)}`
                         : ""}
                     </span>
                     <span>
@@ -390,7 +446,7 @@ export const LoanAmortizationView: React.FC<LoanAmortizationViewProps> = ({
               }
             >
               <span className="money-l tabular-nums text-main">
-                {scheduleData.interest_rate ?? 0}%
+                {formatPercent(scheduleData.interest_rate, { digits: 2 })}
               </span>
             </Stat>
 
@@ -461,7 +517,7 @@ export const LoanAmortizationView: React.FC<LoanAmortizationViewProps> = ({
                 }
               >
                 <span className="money-l tabular-nums text-main break-words">
-                  {scheduleData.payoff_date || "—"}
+                  {formatDate(scheduleData.payoff_date) || "—"}
                 </span>
               </Stat>
             )}
@@ -490,7 +546,7 @@ export const LoanAmortizationView: React.FC<LoanAmortizationViewProps> = ({
               </p>
             </div>
 
-            <LazyChart option={barOptions} ariaLabel="Principal and interest paid each year" className="h-64" />
+            <LazyChart option={barOptions} ariaLabel={chartLabel} className="h-64" />
           </section>
 
           {/* Full / upcoming schedule */}
@@ -508,11 +564,10 @@ export const LoanAmortizationView: React.FC<LoanAmortizationViewProps> = ({
               </div>
 
               {hasPastRows && (
-                <div className={segmentTrack} role="tablist" aria-label="Schedule range">
+                <div className={segmentTrack} role="group" aria-label="Schedule range">
                   <button
                     type="button"
-                    role="tab"
-                    aria-selected={scheduleScope === "UPCOMING"}
+                    aria-pressed={scheduleScope === "UPCOMING"}
                     onClick={() => setScheduleScope("UPCOMING")}
                     className={segmentButton(scheduleScope === "UPCOMING")}
                   >
@@ -520,8 +575,7 @@ export const LoanAmortizationView: React.FC<LoanAmortizationViewProps> = ({
                   </button>
                   <button
                     type="button"
-                    role="tab"
-                    aria-selected={scheduleScope === "FULL"}
+                    aria-pressed={scheduleScope === "FULL"}
                     onClick={() => setScheduleScope("FULL")}
                     className={segmentButton(scheduleScope === "FULL")}
                   >
@@ -541,7 +595,7 @@ export const LoanAmortizationView: React.FC<LoanAmortizationViewProps> = ({
                   <React.Fragment key={rowKey}>
                     {idx === firstUpcomingIdx && (
                       <div className="py-2 text-xs font-semibold uppercase tracking-wide text-accent-subtle">
-                        Today · {todayStr}
+                        Today · {formatDate(todayStr)}
                       </div>
                     )}
                     <div className={`py-3 flex flex-col gap-2 ${isPast ? "opacity-60" : ""}`}>
@@ -552,7 +606,7 @@ export const LoanAmortizationView: React.FC<LoanAmortizationViewProps> = ({
                           ) : (
                             <span>#{row.period}</span>
                           )}
-                          <span>· {row.payment_date}</span>
+                          <span>· {formatDate(row.payment_date)}</span>
                         </span>
                         <Money value={row.total_payment} className="text-main" />
                       </div>
@@ -629,7 +683,7 @@ export const LoanAmortizationView: React.FC<LoanAmortizationViewProps> = ({
                               colSpan={hasExtraColumn ? 8 : 7}
                               className="px-2.5 xl:px-4 py-1.5 text-xs font-semibold uppercase tracking-wide text-accent-subtle"
                             >
-                              Today · {todayStr}
+                              Today · {formatDate(todayStr)}
                             </td>
                           </tr>
                         )}
@@ -645,16 +699,16 @@ export const LoanAmortizationView: React.FC<LoanAmortizationViewProps> = ({
                               `#${row.period}`
                             )}
                           </td>
-                          <td className="px-2.5 xl:px-4 py-1.5 tabular-nums whitespace-nowrap">
+                          <td className="px-2.5 xl:px-4 py-1.5 tabular-nums">
                             <span className="lg:hidden">
                               {isLump ? "Lump sum · " : `#${row.period} · `}
                             </span>
-                            {row.payment_date}
+                            {formatDate(row.payment_date)}
                           </td>
-                          <td className="px-2.5 xl:px-4 py-1.5 text-right whitespace-nowrap">
+                          <td className="px-2.5 xl:px-4 py-1.5 text-right">
                             <Money value={row.total_payment} className="text-main" />
                             {isLump && row.note && (
-                              <div className="text-xs text-sub truncate">{row.note}</div>
+                              <div className="text-xs text-sub break-words">{row.note}</div>
                             )}
                             {row.escrow > 0 && (
                               <div className="lg:hidden">
@@ -662,11 +716,11 @@ export const LoanAmortizationView: React.FC<LoanAmortizationViewProps> = ({
                               </div>
                             )}
                           </td>
-                          <td className="px-2.5 xl:px-4 text-right whitespace-nowrap">
+                          <td className="px-2.5 xl:px-4 text-right">
                             <Money value={row.principal} />
                           </td>
                           {hasExtraColumn && (
-                            <td className="px-2.5 xl:px-4 text-right whitespace-nowrap">
+                            <td className="px-2.5 xl:px-4 text-right">
                               {(row.extra_principal ?? 0) > 0 ? (
                                 <Money value={row.extra_principal ?? 0} className="text-positive" />
                               ) : (
@@ -674,13 +728,13 @@ export const LoanAmortizationView: React.FC<LoanAmortizationViewProps> = ({
                               )}
                             </td>
                           )}
-                          <td className="px-2.5 xl:px-4 text-right whitespace-nowrap">
+                          <td className="px-2.5 xl:px-4 text-right">
                             <Money value={row.interest} />
                           </td>
-                          <td className="hidden lg:table-cell px-2.5 xl:px-4 text-right whitespace-nowrap">
+                          <td className="hidden lg:table-cell px-2.5 xl:px-4 text-right">
                             <Money value={row.escrow} />
                           </td>
-                          <td className="px-2.5 xl:px-4 text-right whitespace-nowrap">
+                          <td className="px-2.5 xl:px-4 text-right">
                             <Money value={row.remaining_balance} tone="plain" className="text-main" />
                           </td>
                         </tr>
@@ -714,20 +768,20 @@ export const LoanAmortizationView: React.FC<LoanAmortizationViewProps> = ({
                     <tbody className="divide-y divide-subtle">
                       {scheduleData.terms?.map((t) => (
                         <tr key={t.id} className="h-10">
-                          <td className="px-2.5 tabular-nums whitespace-nowrap">{t.start_date}</td>
-                          <td className="hidden sm:table-cell px-2.5 tabular-nums whitespace-nowrap">
-                            {t.maturity_date}
+                          <td className="px-2.5 tabular-nums">{formatDate(t.start_date)}</td>
+                          <td className="hidden sm:table-cell px-2.5 tabular-nums">
+                            {formatDate(t.maturity_date)}
                           </td>
-                          <td className="px-2.5 text-right tabular-nums whitespace-nowrap">
-                            {t.interest_rate}%
+                          <td className="px-2.5 text-right tabular-nums">
+                            {formatPercent(t.interest_rate, { digits: 2 })}
                           </td>
-                          <td className="hidden md:table-cell px-2.5 truncate">
+                          <td className="hidden md:table-cell px-2.5 break-words">
                             {paymentFrequencyMeta(t.payment_frequency).label}
                           </td>
-                          <td className="px-2.5 text-right whitespace-nowrap">
+                          <td className="px-2.5 text-right">
                             <Money value={t.payment} />
                           </td>
-                          <td className="hidden sm:table-cell px-2.5 text-right whitespace-nowrap">
+                          <td className="hidden sm:table-cell px-2.5 text-right">
                             <Money value={t.interest_in_term} />
                           </td>
                         </tr>
@@ -739,7 +793,7 @@ export const LoanAmortizationView: React.FC<LoanAmortizationViewProps> = ({
             </section>
           )}
         </>
-      ) : null}
+      )}
 
       {selectedAccount && (
         <>

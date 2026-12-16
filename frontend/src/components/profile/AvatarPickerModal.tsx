@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from "react";
-import { Dices, X } from "lucide-react";
+import { Dices } from "lucide-react";
 import { Avatar } from "../common/avatar/Avatar";
 import { AVATAR_GLYPH_NAMES, AVATAR_GLYPHS, DEFAULT_GLYPH, glyphLabel } from "../common/avatar/glyphs";
 import { avatarTints, TINT_NAMES } from "../common/avatar/palette";
 import { randomSeed } from "../common/avatar/seed";
 import { useAvatarPalette, useMyAvatar } from "../../hooks/useAvatar";
 import { setAvatarPref, type AvatarChoice, type AvatarStyle } from "../../utils/avatarPref";
-import { chipTab, iconButton, labelText, modalOverlay, primaryButton, secondaryButton } from "../common/ui";
+import { Dialog } from "../common/Dialog";
+import { chipTab, labelText, primaryButton, secondaryButton } from "../common/ui";
 
 interface AvatarPickerModalProps {
   isOpen: boolean;
@@ -59,13 +60,12 @@ export const AvatarPickerBody: React.FC<AvatarPickerBodyProps> = ({ draft, setDr
 
       {/* Families */}
       <div>
-        <div role="tablist" aria-label="Avatar style" className="grid grid-cols-4 sm:flex sm:flex-wrap items-end sm:gap-x-1 border-b border-subtle">
+        <div role="group" aria-label="Avatar style" className="grid grid-cols-4 sm:flex sm:flex-wrap items-end sm:gap-x-1 border-b border-subtle">
           {FAMILIES.map((f) => (
             <button
               key={f.style}
               type="button"
-              role="tab"
-              aria-selected={draft.style === f.style}
+              aria-pressed={draft.style === f.style}
               onClick={() => chooseFamily(f.style)}
               className={`-mb-px justify-center px-1! sm:px-3! ${chipTab(draft.style === f.style)}`}
             >
@@ -79,8 +79,8 @@ export const AvatarPickerBody: React.FC<AvatarPickerBodyProps> = ({ draft, setDr
       {draft.style === "glyph" ? (
         <>
           <div>
-            <span className={`block mb-2 ${labelText}`}>Emblem</span>
-            <div className="flex flex-wrap gap-1">
+            <span id="avatar-emblem-label" className={`block mb-2 ${labelText}`}>Emblem</span>
+            <div role="group" aria-labelledby="avatar-emblem-label" className="flex flex-wrap gap-1">
               {AVATAR_GLYPH_NAMES.map((name) => {
                 const Icon = AVATAR_GLYPHS[name];
                 const selected = glyph === name;
@@ -103,8 +103,8 @@ export const AvatarPickerBody: React.FC<AvatarPickerBodyProps> = ({ draft, setDr
             </div>
           </div>
           <div>
-            <span className={`block mb-2 ${labelText}`}>Tint</span>
-            <div className="flex flex-wrap gap-3">
+            <span id="avatar-tint-label" className={`block mb-2 ${labelText}`}>Tint</span>
+            <div role="group" aria-labelledby="avatar-tint-label" className="flex flex-wrap gap-3">
               {tints.map((c, i) => (
                 <button
                   key={TINT_NAMES[i]}
@@ -124,8 +124,8 @@ export const AvatarPickerBody: React.FC<AvatarPickerBodyProps> = ({ draft, setDr
         </>
       ) : (
         <div>
-          <span className={`block mb-3 ${labelText}`}>From your email, or a random one</span>
-          <div className="grid grid-cols-4 justify-items-center gap-3 w-fit sm:flex sm:flex-wrap">
+          <span id="avatar-seed-label" className={`block mb-3 ${labelText}`}>From your email, or a random one</span>
+          <div role="group" aria-labelledby="avatar-seed-label" className="grid grid-cols-4 justify-items-center gap-3 w-fit sm:flex sm:flex-wrap">
             <button
               type="button"
               aria-label="From your email"
@@ -177,15 +177,6 @@ export const AvatarPickerModal: React.FC<AvatarPickerModalProps> = ({ isOpen, on
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [isOpen, onClose]);
-
   if (!isOpen) return null;
 
   const glyph = draft.glyph && AVATAR_GLYPHS[draft.glyph] ? draft.glyph : DEFAULT_GLYPH;
@@ -197,38 +188,24 @@ export const AvatarPickerModal: React.FC<AvatarPickerModalProps> = ({ isOpen, on
   };
 
   return (
-    <div className={modalOverlay} onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="avatar-modal-title"
-        className="w-full md:max-w-xl bg-surface elevation-3 rounded-t-2xl md:rounded-2xl overflow-hidden flex flex-col max-h-[92dvh] md:max-h-[90vh] pb-[env(safe-area-inset-bottom)] animate-in sheet-enter"
-      >
-        <div className="flex items-start justify-between gap-3 px-6 pt-6 pb-2 md:px-8 md:pt-8">
-          <div className="min-w-0">
-            <h2 id="avatar-modal-title" className="font-display text-xl md:text-2xl font-semibold text-main">
-              Your avatar
-            </h2>
-            <p className="text-sm text-sub mt-1">Shown beside your name across Folio, on every device.</p>
-          </div>
-          <button type="button" onClick={onClose} className={iconButton} aria-label="Close">
-            <X className="w-5 h-5" strokeWidth={1.75} />
-          </button>
-        </div>
-
-        <div className="flex-1 overflow-y-auto overflow-x-hidden px-6 md:px-8 pb-6">
-          <AvatarPickerBody draft={draft} setDraft={setDraft} />
-        </div>
-
-        <div className="px-6 md:px-8 py-4 flex flex-wrap justify-end gap-2">
+    <Dialog
+      title="Your avatar"
+      description="Shown beside your name across Folio, on every device."
+      size="lg"
+      onClose={onClose}
+      dismissOnBackdrop={false}
+      footer={
+        <>
           <button type="button" onClick={onClose} className={secondaryButton}>
             Cancel
           </button>
           <button type="button" onClick={save} className={primaryButton}>
             Save
           </button>
-        </div>
-      </div>
-    </div>
+        </>
+      }
+    >
+      <AvatarPickerBody draft={draft} setDraft={setDraft} />
+    </Dialog>
   );
 };

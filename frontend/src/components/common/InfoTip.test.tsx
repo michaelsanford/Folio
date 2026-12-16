@@ -100,3 +100,20 @@ describe("InfoTip", () => {
     expect(trigger.className).toContain("text-negative");
   });
 });
+
+describe("InfoTip keyboard", () => {
+  it("is a button that toggles open and closed, and Escape closes it", () => {
+    render(<InfoTip label="About fees" description="Fees explained." />);
+    const button = screen.getByRole("button", { name: "About fees" });
+    expect(button.tagName).toBe("BUTTON");
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(button);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("Fees explained.")).toBeDefined();
+    fireEvent.click(button);
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(button);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByText("Fees explained.")).toBeNull();
+  });
+});

@@ -4,7 +4,7 @@ import React from "react";
 import { HouseholdModal } from "./HouseholdModal";
 import { WelcomeDialog } from "./WelcomeDialog";
 import { CRA_URLS } from "../../constants/canadianAccountTypes";
-import { api } from "../../services/api";
+import { api, ApiError } from "../../services/api";
 import { clearSession, setSession } from "../../utils/session";
 import type { HouseholdMember, Me } from "../../types";
 
@@ -161,12 +161,12 @@ describe("HouseholdModal on a phone", () => {
     vi.unstubAllGlobals();
   });
 
-  it("puts Invite, Edit and Delete in the member's sheet and shows notes in full", async () => {
+  it("puts Invite, Edit and Remove in the member's sheet and shows notes in full", async () => {
     const { mockViewport } = await import("../../test/viewport");
     mockViewport("phone");
     renderModal([{ ...kid, notes: "Gets an allowance every second Friday" }]);
 
-    expect(screen.queryByRole("button", { name: "Delete Emma" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Remove Emma" })).toBeNull();
     expect(screen.getByText("Gets an allowance every second Friday")).toBeDefined();
 
     fireEvent.click(screen.getByRole("button", { name: "Emma: actions" }));
@@ -175,7 +175,7 @@ describe("HouseholdModal on a phone", () => {
       .getAllByRole("button")
       .map((b) => b.textContent)
       .filter((t) => t && t !== "");
-    expect(labels).toEqual(["Invite to sign in", "Edit member", "Delete member"]);
+    expect(labels).toEqual(["Invite to sign in", "Edit member", "Remove member"]);
 
     fireEvent.click(within(sheet).getByRole("button", { name: "Edit member" }));
     expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("Emma");
@@ -197,7 +197,84 @@ describe("HouseholdModal: a member who is not an owner", () => {
     renderModal([sam, kid]);
     expect(screen.getByRole("button", { name: "Edit Sam" })).toBeDefined();
     expect(screen.queryByRole("button", { name: "Edit Emma" })).toBeNull();
-    expect(screen.queryByRole("button", { name: /^Delete / })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Remove / })).toBeNull();
     expect(screen.queryByLabelText("Name")).toBeNull();
+  });
+});
+
+describe("HouseholdModal: dialog behaviour", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    setSession(owner, []);
+    vi.spyOn(api.people, "list").mockResolvedValue({ people: [], can_manage_people: true });
+  });
+  afterEach(() => clearSession());
+
+  it("is a dialog named Household that Escape closes", () => {
+    const onClose = vi.fn();
+    render(<HouseholdModal isOpen onClose={onClose} members={[]} onMembersModified={vi.fn()} />);
+    const dialog = screen.getByRole("dialog", { name: "Household" });
+    fireEvent(dialog, new Event("cancel", { cancelable: true }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks inline, naming the member, before removing and never calls confirm", async () => {
+    const confirmSpy = vi.fn();
+    vi.stubGlobal("confirm", confirmSpy);
+    const del = vi.spyOn(api.household, "deleteMember").mockResolvedValue(undefined as never);
+    const onModified = vi.fn();
+    renderModal([kid], onModified);
+    fireEvent.click(screen.getByRole("button", { name: "Remove Emma" }));
+    expect(del).not.toHaveBeenCalled();
+    const group = screen.getByRole("group", { name: "Remove Emma?" });
+    fireEvent.click(within(group).getByRole("button", { name: "Yes, remove" }));
+    await waitFor(() => expect(del).toHaveBeenCalledWith("m-kid"));
+    expect(confirmSpy).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+
+  it("shows a failed save inline, shows Saving… while it runs, and never calls alert", async () => {
+    const alertSpy = vi.fn();
+    vi.stubGlobal("alert", alertSpy);
+    let reject!: (e: unknown) => void;
+    vi.spyOn(api.people, "add").mockReturnValue(new Promise((_, r) => (reject = r)));
+    renderModal([]);
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Dana" } });
+    fireEvent.click(screen.getByLabelText(/No sign-in/));
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    const saving = await screen.findByRole("button", { name: "Saving…" });
+    expect((saving as HTMLButtonElement).disabled).toBe(true);
+    reject(new ApiError("That name is taken.", 409));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe("Couldn’t save the member. That name is taken.");
+    expect(alertSpy).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+});
+
+describe("WelcomeDialog: dialog behaviour", () => {
+  const me = { ...owner, display_name: "Michael" } as Me;
+  it("is a dialog named by its title, Escape is Not now, and a stray backdrop click does nothing", () => {
+    const onSkip = vi.fn();
+    render(<WelcomeDialog me={me} onSaved={vi.fn()} onSkip={onSkip} />);
+    const dialog = screen.getByRole("dialog", { name: /Welcome to Folio/ });
+    fireEvent.click(dialog);
+    expect(onSkip).not.toHaveBeenCalled();
+    fireEvent(dialog, new Event("cancel", { cancelable: true }));
+    expect(onSkip).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a failed save inline and Saving… while it runs", async () => {
+    const alertSpy = vi.fn();
+    vi.stubGlobal("alert", alertSpy);
+    let reject!: (e: unknown) => void;
+    vi.spyOn(api.people, "welcome").mockReturnValue(new Promise((_, r) => (reject = r)));
+    render(<WelcomeDialog me={me} onSaved={vi.fn()} onSkip={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect((await screen.findByRole("button", { name: "Saving…" }) as HTMLButtonElement).disabled).toBe(true);
+    reject(new ApiError("Name is too long.", 422));
+    expect((await screen.findByRole("alert")).textContent).toBe("Couldn’t save your name. Name is too long.");
+    expect(alertSpy).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
   });
 });

@@ -33,7 +33,7 @@ interface SegmentedProps<T extends string> {
 
 function Segmented<T extends string>({ label, value, options, onChange }: SegmentedProps<T>) {
   return (
-    <div role="radiogroup" aria-label={label}>
+    <div role="group" aria-label={label}>
       <div className="text-sm text-sub mb-1.5">{label}</div>
       <div className="flex gap-1 rounded-lg bg-surface-subtle p-1">
         {options.map((o) => {
@@ -42,8 +42,7 @@ function Segmented<T extends string>({ label, value, options, onChange }: Segmen
             <button
               key={o.value}
               type="button"
-              role="radio"
-              aria-checked={selected}
+              aria-pressed={selected}
               onClick={() => onChange(o.value)}
               className={`flex-1 min-w-0 min-h-11 md:min-h-9 px-2 py-1 rounded-md text-base md:text-sm tabular-nums break-words transition-colors cursor-pointer ${
                 selected ? "bg-accent-subtle text-accent-subtle font-semibold" : "text-sub hover:text-main"

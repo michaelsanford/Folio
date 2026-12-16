@@ -91,8 +91,12 @@ describe("Budget on a phone", () => {
     expect(labels[labels.length - 1]).toBe("Remove from budget");
 
     fireEvent.click(within(sheet).getByRole("button", { name: "Remove from budget" }));
+    // Nothing is removed until the person confirms, by name, in the page itself.
+    const confirmDialog = await screen.findByRole("dialog", { name: `Remove the ${groceries.name} budget?` });
+    expect(remove).not.toHaveBeenCalled();
+    fireEvent.click(within(confirmDialog).getByRole("button", { name: "Remove budget" }));
     await waitFor(() => expect(remove).toHaveBeenCalledWith("budget-1", "cat-groceries"));
-    expect(confirmSpy).toHaveBeenCalled();
+    expect(confirmSpy).not.toHaveBeenCalled();
   });
 
   it("edits the target inside the sheet", async () => {
@@ -160,7 +164,7 @@ describe("Budget on a desktop", () => {
     vi.spyOn(api, "getBudget").mockResolvedValue(budget);
     renderView();
     await waitFor(() => expect(document.querySelector("table")).not.toBeNull());
-    expect(screen.getByTitle("Remove category target from budget")).toBeDefined();
+    expect(screen.getByRole("button", { name: `Remove the ${groceries.name} budget` })).toBeDefined();
     expect(screen.queryByTestId("budget-phone-list")).toBeNull();
   });
 });

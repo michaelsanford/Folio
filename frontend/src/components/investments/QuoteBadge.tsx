@@ -1,4 +1,5 @@
 import React from "react";
+import { formatDate } from "../../utils/format";
 import type { QuoteSession, QuoteSource } from "../../types";
 
 const SOURCE_NAMES: Record<string, string> = { YAHOO: "Yahoo Finance", TMX: "TMX Money" };
@@ -17,7 +18,7 @@ export function formatQuoteTime(
   const prefix =
     dayOf(when) === dayOf(new Date())
       ? ""
-      : `${when.toLocaleDateString("en-CA", { timeZone, month: "short", day: "numeric" })}, `;
+      : `${formatDate(dayOf(when), "month")}, `;
   return `${prefix}${time}${suffix}`;
 }
 

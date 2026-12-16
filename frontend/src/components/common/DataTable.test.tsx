@@ -136,3 +136,29 @@ describe("DataTable", () => {
     expect(resolveShown(opts, ["b"])).toEqual({ a: false, b: true });
   });
 });
+
+describe("DataTable headers", () => {
+  it("uses th scope=col and exposes sort state as aria-sort on sortable headers", () => {
+    const onSort = vi.fn();
+    render(
+      <DataTable
+        caption="Tx"
+        columns={[
+          { key: "payee", label: "Payee", sortable: true, render: (r: Tx) => r.payee },
+          { key: "person", label: "Person", render: (r: Tx) => r.person },
+        ]}
+        rows={ROWS}
+        rowLabel={(r) => r.payee}
+        sortKey="payee"
+        sortDirection="desc"
+        onSortChange={onSort}
+      />,
+    );
+    const payee = screen.getByRole("columnheader", { name: "Payee" });
+    expect(payee.getAttribute("scope")).toBe("col");
+    expect(payee.getAttribute("aria-sort")).toBe("descending");
+    expect(screen.getByRole("columnheader", { name: "Person" }).getAttribute("aria-sort")).toBeNull();
+    fireEvent.click(within(payee).getByRole("button", { name: "Payee" }));
+    expect(onSort).toHaveBeenCalledWith("payee");
+  });
+});

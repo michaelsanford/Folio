@@ -14,7 +14,7 @@ import type {
   PreferencesResponse,
   ServerLimits,
 } from "./types";
-import { api, ApiError, setOnUnauthorized } from "./services/api";
+import { api, ApiError, errorMessage, setOnUnauthorized } from "./services/api";
 import { onWriteConflict } from "./services/notifications";
 import { ArrowRight } from "lucide-react";
 import { usePwaUpdate } from "./hooks/usePwaUpdate";
@@ -315,9 +315,12 @@ function AppContent() {
     return () => window.clearTimeout(timer);
   }, [hiddenKey, analyticsKey]);
 
+  const [analyticsError, setAnalyticsError] = useState<string | null>(null);
+  const [analyticsAttempt, setAnalyticsAttempt] = useState(0);
   useEffect(() => {
     if (activeTab !== "dashboard" || !isAnalyticsStale) return;
     let cancelled = false;
+    setAnalyticsError(null);
     api
       .getDashboardAnalytics(hiddenRef.current)
       .then((anl) => {
@@ -325,12 +328,16 @@ function AppContent() {
         setAnalytics(anl);
         setIsAnalyticsStale(false);
       })
-      .catch((err) => console.error("Analytics refresh error:", err));
+      .catch((err) => {
+        if (cancelled) return;
+        setAnalyticsError(errorMessage(err));
+      });
     return () => {
       cancelled = true;
     };
-    // analyticsKey: a newer selection restarts the fetch and drops the older reply.
-  }, [activeTab, isAnalyticsStale, analyticsKey]);
+    // analyticsKey: a newer selection restarts the fetch and drops the older reply;
+    // analyticsAttempt: Retry runs it again.
+  }, [activeTab, isAnalyticsStale, analyticsKey, analyticsAttempt]);
 
   useEffect(() => {
     setOnUnauthorized(() => {
@@ -485,6 +492,11 @@ function AppContent() {
               {!isLoading && activeTab === "dashboard" && (
                 <DashboardView
                   analytics={analytics}
+                  error={analyticsError}
+                  onRetry={() => {
+                    setIsAnalyticsStale(true);
+                    setAnalyticsAttempt((n) => n + 1);
+                  }}
                   accounts={allAccounts}
                   onNavigate={(tab) => setActiveTab(tab as NavTab)}
                   hiddenAccountIds={hiddenAccounts}

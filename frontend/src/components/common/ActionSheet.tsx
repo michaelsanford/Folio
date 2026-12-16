@@ -1,6 +1,5 @@
-import React, { useEffect, useId, useRef } from "react";
-import { createPortal } from "react-dom";
-import { X } from "lucide-react";
+import React from "react";
+import { Dialog } from "./Dialog";
 
 export interface SheetAction {
   label: string;
@@ -26,37 +25,15 @@ interface ActionSheetProps {
 }
 
 const actionRow =
-  "w-full min-h-[3.25rem] px-4 flex items-center gap-3 text-left text-base transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed bg-surface-hover active:bg-[var(--bg-surface-hover)]";
+  "w-full min-h-[3.25rem] px-5 md:px-8 flex items-center gap-3 text-left text-base transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed bg-surface-hover active:bg-[var(--bg-surface-hover)]";
+const actionList = "border-t border-subtle divide-y divide-subtle -mx-5 md:-mx-8";
 
 /**
  * A bottom sheet for a row's details and its less common actions, used on
- * phones where rows stay read-only. Closes on Escape or a tap outside, and
- * gives focus back to whatever opened it.
+ * phones where rows stay read-only. Built on `Dialog`: Escape or a tap outside
+ * closes it and focus goes back to whatever opened it.
  */
 export const ActionSheet: React.FC<ActionSheetProps> = ({ open, onClose, title, subtitle, children, actions = [] }) => {
-  const titleId = useId();
-  const panelRef = useRef<HTMLDivElement>(null);
-  const returnFocus = useRef<HTMLElement | null>(null);
-
-  // Held in a ref so a caller's inline arrow doesn't re-run the effect (which
-  // would bounce focus out of a field inside the sheet on every render).
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-
-  useEffect(() => {
-    if (!open) return;
-    returnFocus.current = document.activeElement as HTMLElement | null;
-    panelRef.current?.focus();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onCloseRef.current();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("keydown", onKey);
-      returnFocus.current?.focus?.();
-    };
-  }, [open]);
-
   if (!open) return null;
 
   const regular = actions.filter((a) => !a.destructive);
@@ -77,57 +54,18 @@ export const ActionSheet: React.FC<ActionSheetProps> = ({ open, onClose, title, 
         >
           {Icon && <Icon className="w-5 h-5 shrink-0" strokeWidth={1.75} aria-hidden="true" />}
           <span className="flex-1 min-w-0 break-words">{a.label}</span>
-          {a.detail && <span className="text-sub text-sm shrink-0">{a.detail}</span>}
+          {a.detail && <span className="text-sub text-sm break-words">{a.detail}</span>}
         </button>
       </li>
     );
   };
 
-  return createPortal(
-    <div
-      className="fixed inset-0 z-50 flex items-end md:items-center justify-center md:p-4 bg-scrim animate-in fade-in"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-      data-testid="action-sheet-backdrop"
-    >
-      <div
-        ref={panelRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        tabIndex={-1}
-        className="w-full md:max-w-md max-h-[92dvh] overflow-y-auto rounded-t-2xl md:rounded-2xl bg-surface elevation-3 pb-[env(safe-area-inset-bottom)] focus:outline-none animate-in sheet-enter"
-      >
-        <div className="md:hidden flex justify-center pt-2" aria-hidden="true">
-          <span className="h-1 w-10 rounded-full bg-[var(--border-strong)]" />
-        </div>
-        <div className="flex items-start gap-3 px-4 pt-3 pb-3">
-          <div className="flex-1 min-w-0">
-            <h2 id={titleId} className="font-display text-xl font-semibold text-main break-words">
-              {title}
-            </h2>
-            {subtitle && <div className="mt-0.5 text-sm text-sub break-words">{subtitle}</div>}
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close"
-            className="size-11 shrink-0 -mr-2 -mt-1 inline-flex items-center justify-center rounded-full text-sub hover:text-main bg-surface-hover cursor-pointer"
-          >
-            <X className="w-5 h-5" strokeWidth={1.75} />
-          </button>
-        </div>
-        {children && <div className="px-4 pb-4">{children}</div>}
-        {regular.length > 0 && (
-          <ul className="border-t border-subtle divide-y divide-subtle">{regular.map(renderAction)}</ul>
-        )}
-        {destructive.length > 0 && (
-          <ul className="mt-2 border-t border-subtle divide-y divide-subtle">{destructive.map(renderAction)}</ul>
-        )}
-      </div>
-    </div>,
-    document.body
+  return (
+    <Dialog title={title} description={subtitle} onClose={onClose} size="sm">
+      {children && <div className="pb-4">{children}</div>}
+      {regular.length > 0 && <ul className={actionList}>{regular.map(renderAction)}</ul>}
+      {destructive.length > 0 && <ul className={`mt-2 ${actionList}`}>{destructive.map(renderAction)}</ul>}
+    </Dialog>
   );
 };
 

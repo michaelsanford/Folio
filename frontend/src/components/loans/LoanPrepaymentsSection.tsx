@@ -1,10 +1,12 @@
-import React, { useEffect, useState } from "react";
-import { Edit2, Plus, Trash2, X } from "lucide-react";
-import { api } from "../../services/api";
+import React, { useId, useRef, useState } from "react";
+import { Edit2, Plus, Trash2 } from "lucide-react";
+import { api, errorMessage } from "../../services/api";
+import { Dialog } from "../common/Dialog";
 import { Money } from "../common/Money";
 import { NumberField } from "../common/NumberField";
-import { formatMoney } from "../../utils/format";
+import { formatDate, formatMoney } from "../../utils/format";
 import { formatYearsMonths, todayIsoDate } from "../../utils/loanMath";
+import { LoanField } from "./LoanField";
 import type { LoanPrepayment, LoanPrepaymentInput, PrepaymentType } from "../../types";
 import {
   dangerIconButton,
@@ -12,8 +14,6 @@ import {
   iconButton,
   infoChip,
   inputClass,
-  modalOverlay,
-  modalPanel,
   primaryButton,
   secondaryButton,
   section,
@@ -52,6 +52,20 @@ function typeMeta(type: PrepaymentType) {
   return PREPAYMENT_OPTIONS.find((o) => o.value === type) ?? PREPAYMENT_OPTIONS[0];
 }
 
+/** "the $5,000 prepayment on Mar 1, 2027": names a prepayment in a sentence. */
+function describePrepayment(prep: LoanPrepayment): string {
+  const amount = formatMoney(prep.amount, { cents: !Number.isInteger(prep.amount) });
+  const date = formatDate(prep.effective_date);
+  switch (prep.type) {
+    case "LUMP_SUM":
+      return `the ${amount} prepayment on ${date}`;
+    case "ANNUAL_LUMP_SUM":
+      return `the ${amount} annual prepayment from ${date}`;
+    default:
+      return `the ${amount} extra per payment from ${date}`;
+  }
+}
+
 interface LoanPrepaymentsSectionProps {
   accountId: string;
   prepayments: LoanPrepayment[];
@@ -73,6 +87,8 @@ export const LoanPrepaymentsSection: React.FC<LoanPrepaymentsSectionProps> = ({
   canEdit,
   onChanged,
 }) => {
+  const formId = useId();
+  const typeLabelId = useId();
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<LoanPrepayment | null>(null);
 
@@ -82,57 +98,65 @@ export const LoanPrepaymentsSection: React.FC<LoanPrepaymentsSectionProps> = ({
   const [endDate, setEndDate] = useState("");
   const [note, setNote] = useState("");
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const submitting = useRef(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [amountError, setAmountError] = useState<string | null>(null);
+  const [endDateError, setEndDateError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!modalOpen) return;
-    if (editing) {
-      setType(editing.type);
-      setAmount(editing.amount);
-      setEffectiveDate(editing.effective_date);
-      setEndDate(editing.end_date ?? "");
-      setNote(editing.note ?? "");
-    } else {
-      setType("LUMP_SUM");
-      setAmount(null);
-      setEffectiveDate(todayIsoDate());
-      setEndDate("");
-      setNote("");
-    }
-    setError(null);
-  }, [modalOpen, editing]);
+  const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
-  const openAdd = () => {
-    setEditing(null);
+  const openForm = (prep: LoanPrepayment | null) => {
+    setEditing(prep);
+    setType(prep?.type ?? "LUMP_SUM");
+    setAmount(prep?.amount ?? null);
+    setEffectiveDate(prep?.effective_date ?? todayIsoDate());
+    setEndDate(prep?.end_date ?? "");
+    setNote(prep?.note ?? "");
+    setSaveError(null);
+    setAmountError(null);
+    setEndDateError(null);
     setModalOpen(true);
   };
 
-  const openEdit = (prep: LoanPrepayment) => {
-    setEditing(prep);
-    setModalOpen(true);
+  const askDelete = (prep: LoanPrepayment) => {
+    setDeleteError(null);
+    setConfirmingId(prep.id);
+  };
+
+  const cancelDelete = (prep: LoanPrepayment) => {
+    setConfirmingId(null);
+    setDeleteError(null);
+    requestAnimationFrame(() => document.getElementById(`prep-delete-${prep.id}`)?.focus());
   };
 
   const handleDelete = async (prep: LoanPrepayment) => {
+    if (deleting) return;
+    setDeleting(true);
+    setDeleteError(null);
     try {
       await api.deleteLoanPrepayment(accountId, prep.id);
+      setConfirmingId(null);
       onChanged();
     } catch (err) {
-      console.error("Failed to delete prepayment:", err);
+      setDeleteError(`Couldn't delete the prepayment. ${errorMessage(err)}`);
+    } finally {
+      setDeleting(false);
     }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (amount === null || amount <= 0) {
-      setError("Enter a positive prepayment amount.");
-      return;
-    }
-    if (type !== "LUMP_SUM" && endDate && endDate < effectiveDate) {
-      setError("End date cannot be before start date.");
-      return;
-    }
+    if (submitting.current) return;
+    setSaveError(null);
+    const badAmount = amount === null || amount <= 0;
+    const badEnd = type !== "LUMP_SUM" && !!endDate && endDate < effectiveDate;
+    setAmountError(badAmount ? "Enter the prepayment amount." : null);
+    setEndDateError(badEnd ? "The end date can't be before the start date." : null);
+    if (badAmount || badEnd || amount === null) return;
+    submitting.current = true;
     setSaving(true);
-    setError(null);
     try {
       const payload: LoanPrepaymentInput = {
         type,
@@ -149,8 +173,9 @@ export const LoanPrepaymentsSection: React.FC<LoanPrepaymentsSectionProps> = ({
       setModalOpen(false);
       onChanged();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not save prepayment.");
+      setSaveError(`Couldn't save the prepayment. ${errorMessage(err)}`);
     } finally {
+      submitting.current = false;
       setSaving(false);
     }
   };
@@ -167,8 +192,8 @@ export const LoanPrepaymentsSection: React.FC<LoanPrepaymentsSectionProps> = ({
           </p>
         </div>
         {canEdit && (
-          <button type="button" onClick={openAdd} className={secondaryButton}>
-            <Plus className="w-4 h-4" strokeWidth={1.75} />
+          <button type="button" onClick={() => openForm(null)} className={secondaryButton}>
+            <Plus className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
             Add prepayment
           </button>
         )}
@@ -194,7 +219,7 @@ export const LoanPrepaymentsSection: React.FC<LoanPrepaymentsSectionProps> = ({
               <strong className="tabular-nums font-semibold">
                 {formatYearsMonths(monthsSaved)}
               </strong>
-              {baselinePayoffDate ? ` (vs. ${baselinePayoffDate})` : ""}
+              {baselinePayoffDate ? ` (vs. ${formatDate(baselinePayoffDate)})` : ""}
             </span>
           )}
         </div>
@@ -208,6 +233,39 @@ export const LoanPrepaymentsSection: React.FC<LoanPrepaymentsSectionProps> = ({
         <div className="border-y border-subtle divide-y divide-subtle">
           {prepayments.map((prep) => {
             const meta = typeMeta(prep.type);
+            if (confirmingId === prep.id) {
+              return (
+                <div key={prep.id} role="alert" className="my-2 rounded-lg bg-negative-subtle p-4">
+                  <p className="text-base md:text-sm text-main break-words">
+                    <span className="font-semibold">Delete {describePrepayment(prep)}?</span> It will stop
+                    counting toward your payoff.
+                  </p>
+                  {deleteError && (
+                    <p className="mt-2 text-base md:text-sm text-negative break-words">{deleteError}</p>
+                  )}
+                  <div className="mt-4 flex flex-wrap justify-end gap-2">
+                    <button
+                      type="button"
+                      autoFocus
+                      onClick={() => cancelDelete(prep)}
+                      className={secondaryButton}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDelete(prep)}
+                      disabled={deleting}
+                      aria-busy={deleting}
+                      className="h-11 md:h-10 px-5 inline-flex items-center justify-center gap-2 rounded-lg bg-[var(--fin-negative)] text-white text-base md:text-sm font-semibold transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+                      {deleting ? "Deleting…" : "Delete for good"}
+                    </button>
+                  </div>
+                </div>
+              );
+            }
             return (
               <div
                 key={prep.id}
@@ -220,10 +278,10 @@ export const LoanPrepaymentsSection: React.FC<LoanPrepaymentsSectionProps> = ({
                   <Money value={prep.amount} className="text-main font-medium" />
                   <span className="text-sm text-sub tabular-nums">
                     {prep.type === "LUMP_SUM"
-                      ? `on ${prep.effective_date}`
+                      ? `on ${formatDate(prep.effective_date)}`
                       : prep.end_date
-                        ? `${prep.effective_date} to ${prep.end_date}`
-                        : `from ${prep.effective_date}`}
+                        ? `${formatDate(prep.effective_date)} to ${formatDate(prep.end_date)}`
+                        : `from ${formatDate(prep.effective_date)}`}
                   </span>
                   {prep.note && (
                     <span className="text-sm text-sub break-words">· {prep.note}</span>
@@ -234,19 +292,20 @@ export const LoanPrepaymentsSection: React.FC<LoanPrepaymentsSectionProps> = ({
                   <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
-                      onClick={() => openEdit(prep)}
-                      aria-label={`Edit ${meta.shortLabel}`}
+                      onClick={() => openForm(prep)}
+                      aria-label={`Edit ${describePrepayment(prep)}`}
                       className={iconButton}
                     >
-                      <Edit2 className="w-4 h-4" strokeWidth={1.75} />
+                      <Edit2 className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleDelete(prep)}
-                      aria-label={`Delete ${meta.shortLabel}`}
+                      id={`prep-delete-${prep.id}`}
+                      onClick={() => askDelete(prep)}
+                      aria-label={`Delete ${describePrepayment(prep)}`}
                       className={dangerIconButton}
                     >
-                      <Trash2 className="w-4 h-4" strokeWidth={1.75} />
+                      <Trash2 className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
                     </button>
                   </div>
                 )}
@@ -257,111 +316,114 @@ export const LoanPrepaymentsSection: React.FC<LoanPrepaymentsSectionProps> = ({
       )}
 
       {modalOpen && (
-        <div
-          className={modalOverlay}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="prepayment-modal-title"
-        >
-          <div className={`${modalPanel} md:max-w-md`}>
-            <div className="flex items-start justify-between gap-4 mb-6">
-              <div>
-                <h3 id="prepayment-modal-title" className="font-display text-xl font-semibold text-main">
-                  {editing ? "Edit prepayment" : "Add prepayment"}
-                </h3>
-                <p className="text-sm text-sub mt-1">{activeMeta.hint}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setModalOpen(false)}
-                aria-label="Close"
-                className={iconButton}
-              >
-                <X className="w-5 h-5" strokeWidth={1.75} />
+        <Dialog
+          title={editing ? "Edit prepayment" : "Add prepayment"}
+          description={activeMeta.hint}
+          onClose={() => setModalOpen(false)}
+          dismissOnBackdrop={false}
+          footer={
+            <>
+              {saveError && (
+                <p role="alert" className="w-full text-base md:text-sm text-negative break-words">
+                  {saveError}
+                </p>
+              )}
+              <button type="button" onClick={() => setModalOpen(false)} className={secondaryButton}>
+                Cancel
               </button>
+              <button
+                type="submit"
+                form={formId}
+                disabled={saving}
+                aria-busy={saving}
+                className={primaryButton}
+              >
+                {saving ? "Saving…" : editing ? "Save changes" : "Add prepayment"}
+              </button>
+            </>
+          }
+        >
+          <form id={formId} onSubmit={handleSubmit} noValidate className="space-y-4">
+            <div>
+              <span id={typeLabelId} className={fieldLabel}>
+                Prepayment type
+              </span>
+              <div
+                role="group"
+                aria-labelledby={typeLabelId}
+                className="grid grid-cols-1 sm:grid-cols-3 gap-1 p-1 rounded-lg bg-surface-subtle"
+              >
+                {PREPAYMENT_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    aria-pressed={type === opt.value}
+                    onClick={() => setType(opt.value)}
+                    className={`min-h-11 md:min-h-10 px-2.5 py-1.5 rounded-md text-sm font-medium transition-colors cursor-pointer break-words ${
+                      type === opt.value
+                        ? "bg-accent-subtle text-accent-subtle font-semibold"
+                        : "text-sub hover:text-main"
+                    }`}
+                  >
+                    {opt.shortLabel}
+                  </button>
+                ))}
+              </div>
             </div>
 
-            <form onSubmit={handleSubmit} className="space-y-4">
-              <div>
-                <span id="prep-type-label" className={fieldLabel}>
-                  Prepayment type
-                </span>
-                <div
-                  role="radiogroup"
-                  aria-labelledby="prep-type-label"
-                  className="grid grid-cols-1 sm:grid-cols-3 gap-1 p-1 rounded-lg bg-surface-subtle"
-                >
-                  {PREPAYMENT_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      role="radio"
-                      aria-checked={type === opt.value}
-                      onClick={() => setType(opt.value)}
-                      className={`min-h-10 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                        type === opt.value
-                          ? "bg-accent-subtle text-accent-subtle font-semibold"
-                          : "text-sub hover:text-main"
-                      }`}
-                    >
-                      {opt.shortLabel}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <label htmlFor="prep-amount" className={fieldLabel}>
-                  Amount
-                </label>
+            <LoanField label="Amount" error={amountError}>
+              {(a11y) => (
                 <NumberField
-                  id="prep-amount"
+                  {...a11y}
                   step="0.01"
                   min="0.01"
-                  required
+                  inputMode="decimal"
                   placeholder={type === "RECURRING_EXTRA" ? "150.00" : "5000.00"}
                   value={amount}
-                  onValueChange={setAmount}
+                  onValueChange={(v) => {
+                    setAmount(v);
+                    setAmountError(null);
+                  }}
                   className={`${inputClass} tabular-nums`}
                 />
-              </div>
+              )}
+            </LoanField>
 
-              <div className={type === "LUMP_SUM" ? "" : "grid grid-cols-1 sm:grid-cols-2 gap-4"}>
-                <div>
-                  <label htmlFor="prep-effective-date" className={fieldLabel}>
-                    {type === "LUMP_SUM" ? "Date" : "Start date"}
-                  </label>
+            <div className={type === "LUMP_SUM" ? "" : "grid grid-cols-1 sm:grid-cols-2 gap-4"}>
+              <LoanField label={type === "LUMP_SUM" ? "Date" : "Start date"}>
+                {(a11y) => (
                   <input
-                    id="prep-effective-date"
+                    {...a11y}
                     type="date"
                     required
                     value={effectiveDate}
                     onChange={(e) => setEffectiveDate(e.target.value)}
                     className={`${inputClass} tabular-nums`}
                   />
-                </div>
-                {type !== "LUMP_SUM" && (
-                  <div>
-                    <label htmlFor="prep-end-date" className={fieldLabel}>
-                      End date (optional)
-                    </label>
+                )}
+              </LoanField>
+              {type !== "LUMP_SUM" && (
+                <LoanField label="End date (optional)" error={endDateError}>
+                  {(a11y) => (
                     <input
-                      id="prep-end-date"
+                      {...a11y}
                       type="date"
                       value={endDate}
-                      onChange={(e) => setEndDate(e.target.value)}
+                      onChange={(e) => {
+                        setEndDate(e.target.value);
+                        setEndDateError(null);
+                      }}
                       className={`${inputClass} tabular-nums`}
                     />
-                  </div>
-                )}
-              </div>
+                  )}
+                </LoanField>
+              )}
+            </div>
 
-              <div>
-                <label htmlFor="prep-note" className={fieldLabel}>
-                  Note (optional)
-                </label>
+            <LoanField label="Note (optional)">
+              {(a11y) => (
                 <input
-                  id="prep-note"
+                  {...a11y}
                   type="text"
                   maxLength={200}
                   placeholder="e.g. Annual bonus, payment top-up"
@@ -369,29 +431,10 @@ export const LoanPrepaymentsSection: React.FC<LoanPrepaymentsSectionProps> = ({
                   onChange={(e) => setNote(e.target.value)}
                   className={inputClass}
                 />
-              </div>
-
-              {error && (
-                <p role="alert" className="text-sm text-negative">
-                  {error}
-                </p>
               )}
-
-              <div className="flex flex-wrap justify-end gap-2 pt-4">
-                <button
-                  type="button"
-                  onClick={() => setModalOpen(false)}
-                  className={secondaryButton}
-                >
-                  Cancel
-                </button>
-                <button type="submit" disabled={saving} className={primaryButton}>
-                  {saving ? "Saving…" : editing ? "Save changes" : "Add prepayment"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+            </LoanField>
+          </form>
+        </Dialog>
       )}
     </section>
   );

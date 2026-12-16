@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useId, useRef } from "react";
 import {
   Plus,
   Trash2,
@@ -8,7 +8,6 @@ import {
   Check,
   CheckCircle2,
   ArrowRight,
-  X,
   MoreHorizontal,
 } from "lucide-react";
 import type {
@@ -20,19 +19,20 @@ import type {
   CraSummaryResponse,
   EmergencyFundCalcResponse,
 } from "../../types";
-import { api } from "../../services/api";
+import { api, errorMessage } from "../../services/api";
 import { CRA_URLS } from "../../constants/canadianAccountTypes";
 import { InfoTip } from "../common/InfoTip";
 import { Money } from "../common/Money";
 import { Figures } from "../common/Figures";
 import { NumberField } from "../common/NumberField";
-import { formatMoney, getDateLocale, parseIsoDate } from "../../utils/format";
+import { formatDate, formatMoney, formatPercent } from "../../utils/format";
 import { useCanEdit } from "../../hooks/useSession";
 import { getSession } from "../../utils/session";
 import { useIsPhone } from "../../hooks/useMediaQuery";
 import { ActionSheet } from "../common/ActionSheet";
 import { CategoryChip, type CategoryStyleLike } from "../common/CategoryChip";
 import { MemberName } from "../common/MemberName";
+import { Dialog } from "../common/Dialog";
 import { Picker, type PickerOption } from "../common/Picker";
 import {
   chipTab,
@@ -42,7 +42,6 @@ import {
   inputClass,
   labelText,
   loneText,
-  modalOverlay,
   pageStack,
   primaryButton,
   secondaryButton,
@@ -75,12 +74,12 @@ const GOAL_TYPE_META: Record<GoalType, { label: string; color: string; descripti
   TFSA_ANNUAL: {
     label: "TFSA contribution",
     color: "#8B5CF6",
-    description: "Tax-Free Savings Account annual contribution room ($7,000 for 2024–2026)",
+    description: "Tax-Free Savings Account annual contribution room",
   },
   FHSA_ANNUAL: {
     label: "FHSA contribution",
     color: "#EC4899",
-    description: "First Home Savings Account annual room ($8,000/yr, $40k lifetime max)",
+    description: "First Home Savings Account annual room and lifetime ceiling",
   },
   HBP_REPAYMENT: {
     label: "Home Buyers' Plan",
@@ -110,7 +109,6 @@ interface CraRoomCardProps {
   contributed: number;
   limit: number;
   remainingRaw: number | undefined;
-  defaultLimit: number;
   warning: string;
   warningLabel: string;
   warningUrl: string;
@@ -130,7 +128,6 @@ const CraRoomCard: React.FC<CraRoomCardProps> = ({
   contributed,
   limit,
   remainingRaw,
-  defaultLimit,
   warning,
   warningLabel,
   warningUrl,
@@ -138,8 +135,8 @@ const CraRoomCard: React.FC<CraRoomCardProps> = ({
   footnote,
   onTrack,
 }) => {
-  const isOver = (remainingRaw ?? defaultLimit) < 0;
-  const remainingAbs = Math.abs(remainingRaw ?? (limit ?? defaultLimit));
+  const isOver = (remainingRaw ?? limit) < 0;
+  const remainingAbs = Math.abs(remainingRaw ?? limit);
   const exceeded = contributed > limit;
 
   return (
@@ -163,7 +160,7 @@ const CraRoomCard: React.FC<CraRoomCardProps> = ({
           <div className="font-display text-2xl md:text-3xl font-medium leading-tight text-main break-words min-w-0">
             <Money value={contributed ?? 0} />
             <span className="ml-2 font-sans text-sm text-sub">
-              of <Money value={limit ?? defaultLimit} cents={false} /> limit
+              of <Money value={limit} cents={false} /> limit
             </span>
           </div>
           <span className={`inline-flex items-center gap-1 text-sm ${isOver ? "text-negative" : "text-sub"}`}>
@@ -190,7 +187,7 @@ const CraRoomCard: React.FC<CraRoomCardProps> = ({
               exceeded ? "bg-negative" : ""
             }`}
             style={{
-              width: `${Math.min(100, (contributed / limit) * 100)}%`,
+              width: `${limit > 0 ? Math.min(100, (contributed / limit) * 100) : 0}%`,
               backgroundColor: exceeded ? undefined : "var(--text-secondary)",
             }}
           />
@@ -200,6 +197,7 @@ const CraRoomCard: React.FC<CraRoomCardProps> = ({
       <div className={`mt-5 pt-3 ${hairline} flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-sm text-sub`}>
         <span>{footnote}</span>
         <button
+          type="button"
           onClick={onTrack}
           className="min-h-11 md:min-h-0 inline-flex items-center gap-1 text-base md:text-sm font-semibold text-accent-subtle hover:underline underline-offset-4 cursor-pointer"
         >
@@ -235,6 +233,15 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
   const isPhone = useIsPhone();
   const [sheetGoal, setSheetGoal] = useState<Goal | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const uid = useId();
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [calcError, setCalcError] = useState<string | null>(null);
+  const [calcSaving, setCalcSaving] = useState(false);
+  const [calcSaveError, setCalcSaveError] = useState<string | null>(null);
 
   // CRA Statutory Room
   const [craSummary, setCraSummary] = useState<CraSummaryResponse | null>(null);
@@ -279,23 +286,19 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
       const data = await api.goals.getGoals(typeParam, memberParam);
       setGoals(data);
       setError(null);
-    } catch (err: any) {
-      setError(err?.message || "Failed to load goals.");
+    } catch (err) {
+      setError(errorMessage(err));
     } finally {
       setIsLoading(false);
     }
   };
 
   const loadCraLimits = async () => {
-
     try {
       const memberParam = selectedMemberId === "ALL" ? undefined : selectedMemberId || undefined;
-      const data = await api.goals.getCraLimits(memberParam);
-      setCraSummary(data);
-    } catch (err: any) {
+      setCraSummary(await api.goals.getCraLimits(memberParam));
+    } catch (err) {
       console.error("CRA limits error:", err);
-    } finally {
-
     }
   };
 
@@ -303,26 +306,43 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
     void Promise.allSettled([loadGoals(), loadCraLimits()]).then(() => setReady(true));
   }, [selectedMemberId, typeFilter]);
 
-  // Fetch Emergency Fund Calculation
-  const fetchEmergencyCalc = async (months: number, lookback: number, excluded: string[]) => {
+  useEffect(() => {
+    const previous = document.title;
+    document.title = "Goals · Folio";
+    return () => {
+      document.title = previous;
+    };
+  }, []);
 
+  const retry = () => {
+    void Promise.allSettled([loadGoals(), loadCraLimits()]);
+  };
+
+  // Emergency fund calculation. Each change (months, lookback, one category
+  // toggled) makes exactly one request, called from its handler only; a reply
+  // that arrives after a newer request was sent is dropped.
+  const calcRequest = useRef(0);
+  const fetchEmergencyCalc = async (months: number, lookback: number, excluded: string[]) => {
+    const id = ++calcRequest.current;
+    setCalcError(null);
     try {
       const res = await api.goals.getEmergencyFundCalc(months, lookback, excluded);
+      if (id !== calcRequest.current) return;
       setCalcData(res);
       // If excluded wasn't initialized yet, use the response's excluded IDs
-      if (excluded.length === 0 && res.excluded_category_ids.length > 0) {
+      if (excluded.length === 0 && res.excluded_category_ids?.length > 0) {
         setExcludedCatIds(res.excluded_category_ids);
       }
-    } catch (err: any) {
-      console.error("Emergency calc error:", err);
-    } finally {
-
+    } catch (err) {
+      if (id !== calcRequest.current) return;
+      setCalcError(errorMessage(err));
     }
   };
 
   const handleOpenCalculator = () => {
+    setCalcSaveError(null);
     setShowCalcModal(true);
-    fetchEmergencyCalc(calcMonths, calcLookback, excludedCatIds);
+    void fetchEmergencyCalc(calcMonths, calcLookback, excludedCatIds);
   };
 
   const handleToggleCategoryExclusion = (catId: string) => {
@@ -330,21 +350,23 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
       ? excludedCatIds.filter((id) => id !== catId)
       : [...excludedCatIds, catId];
     setExcludedCatIds(next);
-    fetchEmergencyCalc(calcMonths, calcLookback, next);
+    void fetchEmergencyCalc(calcMonths, calcLookback, next);
   };
 
   const handleMonthsChange = (m: number) => {
     setCalcMonths(m);
-    fetchEmergencyCalc(m, calcLookback, excludedCatIds);
+    void fetchEmergencyCalc(m, calcLookback, excludedCatIds);
   };
 
   const handleLookbackChange = (lb: number) => {
     setCalcLookback(lb);
-    fetchEmergencyCalc(calcMonths, lb, excludedCatIds);
+    void fetchEmergencyCalc(calcMonths, lb, excludedCatIds);
   };
 
   const handleSaveCalcAsGoal = async () => {
-    if (!calcData) return;
+    if (!calcData || calcSaving) return;
+    setCalcSaving(true);
+    setCalcSaveError(null);
     try {
       // Find liquid savings account to link if possible
       const liquidAcc = accounts.find((a) => a.type === "HISA" || a.type === "SAVINGS");
@@ -360,18 +382,22 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
         notes: `Auto-calculated from ${calcLookback} months of average monthly expenses (${formatMoney(calcData.monthly_average_included_expense)} a month).`,
       });
       setShowCalcModal(false);
-      loadGoals();
+      void loadGoals();
       if (onDataModified) onDataModified();
-    } catch (err: any) {
-      alert("Failed to save emergency fund goal: " + err?.message);
+    } catch (err) {
+      setCalcSaveError(`Couldn't save the emergency fund goal. ${errorMessage(err)}`);
+    } finally {
+      setCalcSaving(false);
     }
   };
 
   const handleOpenCreateGoal = (presetType: GoalType = "SAVINGS") => {
     setEditingGoal(null);
+    setSaveError(null);
+    // The statutory limits come from the server (the CRA room cards' figures).
     let defaultTarget = 5000;
-    if (presetType === "TFSA_ANNUAL") defaultTarget = 7000;
-    if (presetType === "FHSA_ANNUAL") defaultTarget = 8000;
+    if (presetType === "TFSA_ANNUAL" && craSummary) defaultTarget = craSummary.tfsa_annual_limit;
+    if (presetType === "FHSA_ANNUAL" && craSummary) defaultTarget = craSummary.fhsa_annual_limit;
 
     setGoalForm({
       name: "",
@@ -388,6 +414,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
 
   const handleOpenEditGoal = (g: Goal) => {
     setEditingGoal(g);
+    setSaveError(null);
     setGoalForm({
       name: g.name,
       type: g.type,
@@ -403,48 +430,52 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
 
   const handleSaveGoal = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!goalForm.name.trim()) return;
+    if (!goalForm.name.trim() || saving) return;
+    setSaving(true);
+    setSaveError(null);
 
+    const body = {
+      name: goalForm.name.trim(),
+      type: goalForm.type,
+      target_amount: goalForm.target_amount ?? 0,
+      current_amount: goalForm.current_amount ?? 0,
+      target_date: goalForm.target_date || undefined,
+      linked_account_id: goalForm.linked_account_id || undefined,
+      owner_member_id: goalForm.owner_member_id || undefined,
+      notes: goalForm.notes.trim() || undefined,
+    };
     try {
-      if (editingGoal) {
-        await api.goals.updateGoal(editingGoal.id, {
-          name: goalForm.name.trim(),
-          type: goalForm.type,
-          target_amount: goalForm.target_amount ?? 0,
-          current_amount: goalForm.current_amount ?? 0,
-          target_date: goalForm.target_date || undefined,
-          linked_account_id: goalForm.linked_account_id || undefined,
-          owner_member_id: goalForm.owner_member_id || undefined,
-          notes: goalForm.notes.trim() || undefined,
-        });
-      } else {
-        await api.goals.createGoal({
-          name: goalForm.name.trim(),
-          type: goalForm.type,
-          target_amount: goalForm.target_amount ?? 0,
-          current_amount: goalForm.current_amount ?? 0,
-          target_date: goalForm.target_date || undefined,
-          linked_account_id: goalForm.linked_account_id || undefined,
-          owner_member_id: goalForm.owner_member_id || undefined,
-          notes: goalForm.notes.trim() || undefined,
-        });
-      }
+      if (editingGoal) await api.goals.updateGoal(editingGoal.id, body);
+      else await api.goals.createGoal(body);
       setIsGoalModalOpen(false);
-      loadGoals();
+      void loadGoals();
       if (onDataModified) onDataModified();
-    } catch (err: any) {
-      alert("Failed to save goal: " + err?.message);
+    } catch (err) {
+      setSaveError(`Couldn't save the goal. ${errorMessage(err)}`);
+    } finally {
+      setSaving(false);
     }
   };
 
-  const handleDeleteGoal = async (id: string, name: string) => {
-    if (!confirm(`Are you sure you want to delete goal "${name}"?`)) return;
+  const askDeleteGoal = (id: string, name: string) => {
+    setSheetGoal(null);
+    setDeleteError(null);
+    setDeleteTarget({ id, name });
+  };
+
+  const handleDeleteGoal = async () => {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
+    setDeleteError(null);
     try {
-      await api.goals.deleteGoal(id);
-      loadGoals();
+      await api.goals.deleteGoal(deleteTarget.id);
+      setDeleteTarget(null);
+      void loadGoals();
       if (onDataModified) onDataModified();
-    } catch (err: any) {
-      alert("Failed to delete goal: " + err?.message);
+    } catch (err) {
+      setDeleteError(`Couldn't delete the ${deleteTarget.name} goal. ${errorMessage(err)}`);
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -454,11 +485,11 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
       <header className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
           <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-            <h1 className="text-3xl md:text-4xl leading-tight font-semibold text-main">Goals & savings envelopes</h1>
+            <h1 className="text-3xl md:text-4xl leading-tight font-semibold text-main">Goals</h1>
             <span className="text-sm text-sub">Canadian edition</span>
           </div>
           <p className="mt-1 text-sm text-sub">
-            Targets, CRA TFSA and FHSA annual room, and emergency buffers
+            Savings envelopes, CRA TFSA and FHSA annual room, and emergency buffers
           </p>
         </div>
 
@@ -475,13 +506,13 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
             />
           </div>
 
-          <button onClick={handleOpenCalculator} className={btnSecondary}>
+          <button type="button" onClick={handleOpenCalculator} className={btnSecondary}>
             <Calculator className="w-4 h-4 text-sub" strokeWidth={1.5} />
             <span>Emergency fund calculator</span>
           </button>
 
           {canEdit && (
-          <button onClick={() => handleOpenCreateGoal("SAVINGS")} className={btnPrimary}>
+          <button type="button" onClick={() => handleOpenCreateGoal("SAVINGS")} className={btnPrimary}>
             <Plus className="w-4 h-4" strokeWidth={1.5} />
             <span>New goal</span>
           </button>
@@ -489,14 +520,8 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
         </div>
       </header>
 
-      {error && (
-        <div className="p-4 rounded-lg bg-negative-subtle text-base md:text-sm text-negative">
-          {error}
-        </div>
-      )}
-
       {!ready ? (
-        <div role="status" className={`min-h-[60vh] flex items-center justify-center gap-3 ${loneText}`}>
+        <div role="status" aria-busy="true" className={`min-h-[60vh] flex items-center justify-center gap-3 ${loneText}`}>
           <div className="animate-spin rounded-full h-5 w-5 border-2 border-subtle border-t-[var(--accent-primary)]"></div>
           Loading goals…
         </div>
@@ -515,7 +540,6 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
             contributed={craSummary.tfsa_contributed}
             limit={craSummary.tfsa_annual_limit}
             remainingRaw={craSummary.tfsa_remaining_room}
-            defaultLimit={7000}
             warning="You have exceeded the annual TFSA dollar limit. The CRA levies a 1% per month penalty tax on the excess amount until withdrawn."
             warningLabel="TFSA CRA excess contribution warning"
             warningUrl={CRA_URLS.tfsaOvercontribute}
@@ -527,26 +551,30 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
             title={`FHSA contribution room (${craSummary.tax_year})`}
             tag="Tax-deductible and tax-free"
             infoLabel="FHSA CRA contribution room rules"
-            infoDescription="Tax-deductible contributions and tax-free qualifying withdrawals, up to $8,000 per year ($40,000 lifetime ceiling). Up to $8,000 of unused room carries forward."
+            infoDescription={`Tax-deductible contributions and tax-free qualifying withdrawals, up to ${formatMoney(craSummary.fhsa_annual_limit, { cents: false })} per year (${formatMoney(craSummary.fhsa_lifetime_limit, { cents: false })} lifetime ceiling). Unused room carries forward, up to one year's limit.`}
             infoUrl={CRA_URLS.fhsaContributing}
             infoLinkLabel="CRA FHSA contribution rules (Canada.ca)"
             contributed={craSummary.fhsa_contributed}
             limit={craSummary.fhsa_annual_limit}
             remainingRaw={craSummary.fhsa_remaining_room}
-            defaultLimit={8000}
-            warning="FHSA contributions exceed the $8,000 annual statutory allowance. A 1% per month tax penalty applies on the excess."
+            warning={`FHSA contributions exceed the ${formatMoney(craSummary.fhsa_annual_limit, { cents: false })} annual statutory allowance. A 1% per month tax penalty applies on the excess.`}
             warningLabel="FHSA CRA excess contribution warning"
             warningUrl={CRA_URLS.fhsaOvercontribute}
             warningLinkLabel="CRA FHSA excess rules (Canada.ca)"
-            footnote="$40,000 lifetime statutory ceiling"
+            footnote={`${formatMoney(craSummary.fhsa_lifetime_limit, { cents: false })} lifetime statutory ceiling`}
             onTrack={() => handleOpenCreateGoal("FHSA_ANNUAL")}
           />
         </div>
       )}
 
       {/* Goal type filter */}
-      <div className={segmentTrack}>
-        <button onClick={() => setTypeFilter("ALL")} className={chipTab(typeFilter === "ALL")}>
+      <div role="group" aria-label="Goal type" className={segmentTrack}>
+        <button
+          type="button"
+          aria-pressed={typeFilter === "ALL"}
+          onClick={() => setTypeFilter("ALL")}
+          className={chipTab(typeFilter === "ALL")}
+        >
           All goals <span className="tabular-nums text-sub">{goals.length}</span>
         </button>
         {(["EMERGENCY_FUND", "SAVINGS", "TFSA_ANNUAL", "FHSA_ANNUAL", "HBP_REPAYMENT", "DEBT_PAYOFF"] as GoalType[]).map(
@@ -554,7 +582,13 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
             const count = goals.filter((g) => g.type === t).length;
             if (count === 0 && typeFilter !== t) return null;
             return (
-              <button key={t} onClick={() => setTypeFilter(t)} className={chipTab(typeFilter === t)}>
+              <button
+                key={t}
+                type="button"
+                aria-pressed={typeFilter === t}
+                onClick={() => setTypeFilter(t)}
+                className={chipTab(typeFilter === t)}
+              >
                 {GOAL_TYPE_META[t].label} <span className="tabular-nums text-sub">{count}</span>
               </button>
             );
@@ -564,9 +598,39 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
 
       {/* Goals grid */}
       {isLoading ? (
-        <div role="status" className={`flex items-center justify-center h-48 ${loneText}`}>
+        <div role="status" aria-busy="true" className={`flex items-center justify-center h-48 ${loneText}`}>
           <div className="animate-spin rounded-full h-5 w-5 border-2 border-subtle border-t-[var(--accent-primary)] mr-3"></div>
           Loading goals…
+        </div>
+      ) : error ? (
+        <div role="alert" className="px-4 py-12 text-center">
+          <div className={sectionTitle}>Couldn't load your goals</div>
+          <p className="mt-2 text-base text-sub max-w-md mx-auto break-words">{error}</p>
+          <div className="mt-6">
+            <button type="button" onClick={retry} className={btnSecondary}>
+              Retry
+            </button>
+          </div>
+        </div>
+      ) : goals.length === 0 && (typeFilter !== "ALL" || selectedMemberId !== "ALL") ? (
+        <div className="px-4 py-16 text-center">
+          <div className={sectionTitle}>No goals match this filter</div>
+          <p className="mt-2 text-base text-sub max-w-md mx-auto">
+            {typeFilter !== "ALL" ? `There are no ${GOAL_TYPE_META[typeFilter as GoalType]?.label.toLowerCase() ?? "such"} goals` : "There are no goals"}
+            {selectedMemberId !== "ALL" ? " for this household member" : ""}.
+          </p>
+          <div className="mt-6">
+            <button
+              type="button"
+              onClick={() => {
+                setTypeFilter("ALL");
+                setSelectedMemberId("ALL");
+              }}
+              className={btnSecondary}
+            >
+              Clear filters
+            </button>
+          </div>
         </div>
       ) : goals.length === 0 ? (
         <div className="px-4 py-16 text-center">
@@ -575,12 +639,14 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
             Size an emergency fund with the 3, 6, 9 or 12-month calculator, or set up a TFSA or FHSA goal
           </p>
           <div className="flex flex-wrap items-center justify-center gap-2 mt-6">
-            <button onClick={handleOpenCalculator} className={btnSecondary}>
+            <button type="button" onClick={handleOpenCalculator} className={btnSecondary}>
               Calculate emergency fund
             </button>
-            <button onClick={() => handleOpenCreateGoal("SAVINGS")} className={btnPrimary}>
-              Create goal
-            </button>
+            {canEdit && (
+              <button type="button" onClick={() => handleOpenCreateGoal("SAVINGS")} className={btnPrimary}>
+                Create goal
+              </button>
+            )}
           </div>
         </div>
       ) : (
@@ -600,6 +666,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
                         <span
+                          aria-hidden="true"
                           className="w-2 h-2 rounded-full shrink-0"
                           style={{ backgroundColor: meta.color }}
                         />
@@ -625,18 +692,20 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                     ) : (
                     <div className="flex items-center gap-1 shrink-0">
                       <button
+                        type="button"
                         onClick={() => handleOpenEditGoal(g)}
                         className={iconButton}
-                        title="Edit goal"
-                        aria-label="Edit goal"
+                        title={`Edit the ${g.name} goal`}
+                        aria-label={`Edit the ${g.name} goal`}
                       >
                         <Edit2 className="w-4 h-4" strokeWidth={1.5} />
                       </button>
                       <button
-                        onClick={() => handleDeleteGoal(g.id, g.name)}
+                        type="button"
+                        onClick={() => askDeleteGoal(g.id, g.name)}
                         className={dangerIconButton}
-                        title="Delete goal"
-                        aria-label="Delete goal"
+                        title={`Delete the ${g.name} goal`}
+                        aria-label={`Delete the ${g.name} goal`}
                       >
                         <Trash2 className="w-4 h-4" strokeWidth={1.5} />
                       </button>
@@ -648,7 +717,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                   <div className="mt-4 flex items-end justify-between gap-3">
                     <div>
                       <div className="text-lg font-medium tabular-nums text-main">
-                        {progress.toFixed(0)}%
+                        {formatPercent(progress, { digits: 0 })}
                       </div>
                       {isCompleted && (
                         <div className="mt-1 text-sm text-positive inline-flex items-center gap-1">
@@ -663,7 +732,14 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                   </div>
 
                   {/* Progress bar */}
-                  <div className="w-full h-1.5 rounded-full bg-surface-subtle overflow-hidden mt-4">
+                  <div
+                    role="progressbar"
+                    aria-label={`${g.name} progress`}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={Math.round(progress)}
+                    className="w-full h-1.5 rounded-full bg-surface-subtle overflow-hidden mt-4"
+                  >
                     <div
                       className={`h-full rounded-full transition-[width] duration-500 ${
                         isCompleted ? "bg-positive" : "bg-accent-main"
@@ -694,7 +770,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                     {g.target_date && (
                       <div className="flex items-center gap-2">
                         <Calendar className="w-4 h-4 text-sub" strokeWidth={1.5} />
-                        <span>Target {parseIsoDate(g.target_date).toLocaleDateString(getDateLocale())}</span>
+                        <span>Target {formatDate(g.target_date)}</span>
                       </div>
                     )}
 
@@ -709,342 +785,383 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
       </>
       )}
 
-      {/* Emergency fund calculator modal */}
+      {/* Emergency fund calculator */}
       {showCalcModal && (
-        <div className={modalOverlay}>
-          <div className="relative w-full md:max-w-3xl bg-surface elevation-3 rounded-t-2xl md:rounded-2xl overflow-hidden flex flex-col max-h-[92dvh] pb-[env(safe-area-inset-bottom)] animate-in sheet-enter">
-            <div className="flex items-start justify-between gap-4 p-5 border-b border-subtle">
-              <div>
-                <h2 className={sectionTitle}>Emergency fund calculator</h2>
-                <p className="mt-1 text-sm text-sub">
-                  Model a 3, 6, 9 or 12-month cushion and leave out non-essential spending
-                </p>
+        <Dialog
+          title="Emergency fund calculator"
+          description="Model a 3, 6, 9 or 12-month cushion and leave out non-essential spending"
+          onClose={() => setShowCalcModal(false)}
+          size="xl"
+          footer={
+            <button type="button" onClick={() => setShowCalcModal(false)} className={btnSecondary}>
+              Close
+            </button>
+          }
+        >
+          <div className="flex flex-col gap-6">
+            {/* Parameters */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div role="group" aria-labelledby={`${uid}-cushion`}>
+                <div id={`${uid}-cushion`} className={labelCls}>Target cushion</div>
+                <div className={segmentTrack}>
+                  {[3, 6, 9, 12].map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      aria-pressed={calcMonths === m}
+                      onClick={() => handleMonthsChange(m)}
+                      className={segment(calcMonths === m)}
+                    >
+                      {m} mo
+                    </button>
+                  ))}
+                </div>
               </div>
-              <button
-                onClick={() => setShowCalcModal(false)}
-                aria-label="Close"
-                className={iconButton}
-              >
-                <X className="w-4 h-4" strokeWidth={1.5} />
-              </button>
+
+              <div role="group" aria-labelledby={`${uid}-lookback`}>
+                <div id={`${uid}-lookback`} className={labelCls}>Spending lookback</div>
+                <div className={segmentTrack}>
+                  {[3, 6, 12].map((lb) => (
+                    <button
+                      key={lb}
+                      type="button"
+                      aria-pressed={calcLookback === lb}
+                      onClick={() => handleLookbackChange(lb)}
+                      className={segment(calcLookback === lb)}
+                    >
+                      Past {lb} mo
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
 
-            <div className="p-5 overflow-y-auto flex flex-col gap-6 flex-1">
-              {/* Parameters */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {calcError && (
+              <div role="alert" className="p-4 rounded-lg bg-negative-subtle text-base md:text-sm text-negative break-words">
+                <p>Couldn't calculate the emergency fund. {calcError}</p>
+                <button
+                  type="button"
+                  onClick={() => void fetchEmergencyCalc(calcMonths, calcLookback, excludedCatIds)}
+                  className="mt-2 font-semibold underline underline-offset-4 cursor-pointer"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+
+            {/* Result */}
+            {calcData && (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
-                  <div className={labelCls}>Target cushion</div>
-                  <div className={segmentTrack}>
-                    {[3, 6, 9, 12].map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        onClick={() => handleMonthsChange(m)}
-                        className={segment(calcMonths === m)}
-                      >
-                        {m} mo
-                      </button>
-                    ))}
-                  </div>
+                  <div className={labelText}>{calcMonths}-month emergency target</div>
+                  <Money
+                    value={calcData.suggested_target_amount ?? calcData.suggested_target ?? 0}
+                    className="block mt-2 font-display text-3xl font-medium leading-none text-main"
+                  />
+                  <p className="mt-2 text-sm text-sub">Average spending over the past {calcLookback} months</p>
+                  <Figures
+                    className="mt-1"
+                    items={[
+                      {
+                        label: "Bare-bones living expenses",
+                        value: calcData.monthly_average_included_expense ?? calcData.monthly_fixed_expense ?? 0,
+                        suffix: "per-month",
+                      },
+                      {
+                        label: "All spending",
+                        value:
+                          calcData.monthly_average_total_expense ??
+                          (calcData.total_spent_in_period
+                            ? calcData.total_spent_in_period / Math.max(1, calcLookback)
+                            : 0),
+                        suffix: "per-month",
+                      },
+                    ]}
+                  />
                 </div>
 
-                <div>
-                  <div className={labelCls}>Spending lookback</div>
-                  <div className={segmentTrack}>
-                    {[3, 6, 12].map((lb) => (
-                      <button
-                        key={lb}
-                        type="button"
-                        onClick={() => handleLookbackChange(lb)}
-                        className={segment(calcLookback === lb)}
-                      >
-                        Past {lb} mo
-                      </button>
-                    ))}
-                  </div>
+                <div className="shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleSaveCalcAsGoal}
+                    disabled={calcSaving}
+                    className={`${btnPrimary} disabled:opacity-60`}
+                  >
+                    <Check className="w-4 h-4" strokeWidth={1.5} />
+                    <span>{calcSaving ? "Saving…" : "Save as emergency goal"}</span>
+                  </button>
+                  {calcSaveError && (
+                    <p role="alert" className="mt-2 text-sm text-negative break-words">
+                      {calcSaveError}
+                    </p>
+                  )}
                 </div>
               </div>
+            )}
 
-              {/* Result */}
-              {calcData && (
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <div>
-                    <div className={labelText}>{calcMonths}-month emergency target</div>
-                    <Money
-                      value={calcData.suggested_target_amount ?? calcData.suggested_target ?? 0}
-                      className="block mt-2 font-display text-3xl font-medium leading-none text-main"
-                    />
-                    <p className="mt-2 text-sm text-sub">Average spending over the past {calcLookback} months</p>
-                    <Figures
-                      className="mt-1"
-                      items={[
-                        {
-                          label: "Bare-bones living expenses",
-                          value: calcData.monthly_average_included_expense ?? calcData.monthly_fixed_expense ?? 0,
-                          suffix: "per-month",
-                        },
-                        {
-                          label: "All spending",
-                          value:
-                            calcData.monthly_average_total_expense ??
-                            (calcData.total_spent_in_period
-                              ? calcData.total_spent_in_period / Math.max(1, calcLookback)
-                              : 0),
-                          suffix: "per-month",
-                        },
-                      ]}
-                    />
-                  </div>
+            {/* Category inclusion table */}
+            <div>
+              <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-1 mb-2">
+                <h3 className="text-base md:text-lg font-semibold text-main">Categories in the target</h3>
+                <span className="text-sm text-sub">
+                  Uncheck discretionary categories to model a survival budget
+                </span>
+              </div>
 
-                  <button onClick={handleSaveCalcAsGoal} className={`${btnPrimary} shrink-0`}>
-                    <Check className="w-4 h-4" strokeWidth={1.5} />
-                    <span>Save as emergency goal</span>
-                  </button>
-                </div>
-              )}
-
-              {/* Category inclusion table */}
-              <div>
-                <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-1 mb-2">
-                  <h3 className="text-base md:text-lg font-semibold text-main">Categories in the target</h3>
-                  <span className="text-sm text-sub">
-                    Uncheck discretionary categories to model a survival budget
-                  </span>
-                </div>
-
-                {isPhone ? (
-                  <ul className="money-stack border-y border-subtle divide-y divide-subtle">
+              {isPhone ? (
+                <ul className="money-stack border-y border-subtle divide-y divide-subtle">
+                  {(calcData?.category_breakdown || calcData?.categories || []).map((row) => {
+                    const isIncluded = !excludedCatIds.includes(row.category_id);
+                    return (
+                      <li key={row.category_id} className={!isIncluded ? "opacity-60" : undefined}>
+                        <label className="min-h-14 py-3 flex items-center gap-3 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={isIncluded}
+                            onChange={() => handleToggleCategoryExclusion(row.category_id)}
+                            aria-label={`Include ${row.category_name} in the target`}
+                            className="size-5 shrink-0 rounded-md border-default text-accent-main focus:ring-accent-main"
+                          />
+                          <span className="flex-1 min-w-0">
+                            <CategoryChip category={breakdownCategory(row)} />
+                            <span className="block text-sm text-sub">
+                              {isIncluded ? "Included" : "Excluded (discretionary)"}
+                            </span>
+                          </span>
+                          <Money value={row.monthly_average} className="text-main text-right shrink-0" />
+                        </label>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+              <div className="border-b border-subtle">
+                <table className="money-stack w-full table-fixed text-left text-sm border-collapse">
+                  <thead>
+                    <tr className="border-y border-subtle text-sm text-sub font-normal">
+                      <th className="h-10 px-2 sm:px-3 w-14 text-center font-normal">Include</th>
+                      <th className="h-10 px-2 sm:px-3 font-normal">Expense category</th>
+                      <th className="h-10 px-2 sm:px-3 w-24 sm:w-32 text-right font-normal">Avg monthly spend</th>
+                      <th className="h-10 px-2 sm:px-3 w-24 sm:w-36 font-normal">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-subtle">
                     {(calcData?.category_breakdown || calcData?.categories || []).map((row) => {
                       const isIncluded = !excludedCatIds.includes(row.category_id);
                       return (
-                        <li key={row.category_id} className={!isIncluded ? "opacity-60" : undefined}>
-                          <label className="min-h-14 py-3 flex items-center gap-3 cursor-pointer">
+                        <tr
+                          key={row.category_id}
+                          className={`min-h-10 bg-surface-hover transition-colors ${
+                            !isIncluded ? "opacity-60" : ""
+                          }`}
+                        >
+                          <td className="px-2 sm:px-3 text-center">
                             <input
                               type="checkbox"
                               checked={isIncluded}
                               onChange={() => handleToggleCategoryExclusion(row.category_id)}
-                              className="size-5 shrink-0 rounded-md border-default text-accent-main focus:ring-accent-main"
+                              aria-label={`Include ${row.category_name} in the target`}
+                              className="rounded-md border-default text-accent-main focus:ring-accent-main cursor-pointer"
                             />
-                            <span className="flex-1 min-w-0">
-                              <CategoryChip category={breakdownCategory(row)} />
-                              <span className="block text-sm text-sub">
-                                {isIncluded ? "Included" : "Excluded (discretionary)"}
+                          </td>
+                          <td className="py-2 px-2 sm:px-3 min-w-0">
+                            <CategoryChip category={breakdownCategory(row)} />
+                          </td>
+                          <td className="px-2 sm:px-3 text-right">
+                            <Money value={row.monthly_average} className="text-main" />
+                          </td>
+                          <td className="px-2 sm:px-3">
+                            {isIncluded ? (
+                              <span className="inline-flex max-w-full rounded-md px-2 py-0.5 text-sm bg-positive-subtle text-positive">
+                                Included
                               </span>
-                            </span>
-                            <Money value={row.monthly_average} className="text-main text-right shrink-0" />
-                          </label>
-                        </li>
+                            ) : (
+                              <span className="inline-flex max-w-full break-words rounded-md px-2 py-0.5 text-sm bg-surface-subtle text-sub">
+                                Excluded (discretionary)
+                              </span>
+                            )}
+                          </td>
+                        </tr>
                       );
                     })}
-                  </ul>
-                ) : (
-                <div className="border-b border-subtle">
-                  <table className="money-stack w-full table-fixed text-left text-sm border-collapse">
-                    <thead>
-                      <tr className="border-y border-subtle text-sm text-sub font-normal">
-                        <th className="h-10 px-2 sm:px-3 w-14 text-center font-normal">Include</th>
-                        <th className="h-10 px-2 sm:px-3 font-normal">Expense category</th>
-                        <th className="h-10 px-2 sm:px-3 w-24 sm:w-32 text-right font-normal">Avg monthly spend</th>
-                        <th className="h-10 px-2 sm:px-3 w-24 sm:w-36 font-normal">Status</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-subtle">
-                      {(calcData?.category_breakdown || calcData?.categories || []).map((row) => {
-                        const isIncluded = !excludedCatIds.includes(row.category_id);
-                        return (
-                          <tr
-                            key={row.category_id}
-                            className={`min-h-10 bg-surface-hover transition-colors cursor-pointer ${
-                              !isIncluded ? "opacity-60" : ""
-                            }`}
-                            onClick={() => handleToggleCategoryExclusion(row.category_id)}
-                          >
-                            <td className="px-2 sm:px-3 text-center">
-                              <input
-                                type="checkbox"
-                                checked={isIncluded}
-                                onChange={() => handleToggleCategoryExclusion(row.category_id)}
-                                className="rounded-md border-default text-accent-main focus:ring-accent-main cursor-pointer"
-                              />
-                            </td>
-                            <td className="py-2 px-2 sm:px-3 min-w-0">
-                              <CategoryChip category={breakdownCategory(row)} />
-                            </td>
-                            <td className="px-2 sm:px-3 text-right whitespace-nowrap">
-                              <Money value={row.monthly_average} className="text-main" />
-                            </td>
-                            <td className="px-2 sm:px-3">
-                              {isIncluded ? (
-                                <span className="inline-flex max-w-full rounded-md px-2 py-0.5 text-sm bg-positive-subtle text-positive">
-                                  Included
-                                </span>
-                              ) : (
-                                <span
-                                  title="Excluded (discretionary)"
-                                  className="inline-flex max-w-full rounded-md px-2 py-0.5 text-sm bg-surface-subtle text-sub"
-                                >
-                                  Excluded (discretionary)
-                                </span>
-                              )}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-                )}
+                  </tbody>
+                </table>
               </div>
-            </div>
-
-            <div className="p-4 border-t border-subtle flex justify-end">
-              <button onClick={() => setShowCalcModal(false)} className={btnSecondary}>
-                Close
-              </button>
+              )}
             </div>
           </div>
-        </div>
+        </Dialog>
       )}
 
-      {/* Goal create / edit modal */}
+      {/* Goal create / edit */}
       {isGoalModalOpen && (
-        <div className={modalOverlay}>
-          <div className="relative w-full md:max-w-lg bg-surface elevation-3 rounded-t-2xl md:rounded-2xl overflow-y-auto flex flex-col max-h-[92dvh] pb-[env(safe-area-inset-bottom)] animate-in sheet-enter">
-            <div className="flex items-center justify-between p-5 border-b border-subtle">
-              <h2 className={sectionTitle}>
-                {editingGoal ? "Edit goal" : "New goal"}
-              </h2>
-              <button
-                onClick={() => setIsGoalModalOpen(false)}
-                aria-label="Close"
-                className={iconButton}
-              >
-                <X className="w-4 h-4" strokeWidth={1.5} />
+        <Dialog
+          title={editingGoal ? "Edit goal" : "New goal"}
+          onClose={() => setIsGoalModalOpen(false)}
+          dismissOnBackdrop={false}
+          footer={
+            <>
+              <button type="button" onClick={() => setIsGoalModalOpen(false)} className={btnSecondary}>
+                Cancel
               </button>
+              <button type="submit" form={`${uid}-goal-form`} disabled={saving} className={`${btnPrimary} disabled:opacity-60`}>
+                {saving ? "Saving…" : editingGoal ? "Save changes" : "Create goal"}
+              </button>
+            </>
+          }
+        >
+          <form id={`${uid}-goal-form`} onSubmit={handleSaveGoal} className="flex flex-col gap-4">
+            {saveError && (
+              <p role="alert" className="p-3 rounded-lg bg-negative-subtle text-base md:text-sm text-negative break-words">
+                {saveError}
+              </p>
+            )}
+            <div>
+              <label htmlFor={`${uid}-name`} className={labelCls}>Goal name *</label>
+              <input
+                id={`${uid}-name`}
+                type="text"
+                value={goalForm.name}
+                onChange={(e) => setGoalForm({ ...goalForm, name: e.target.value })}
+                placeholder="Down payment"
+                className={inputCls}
+                required
+              />
             </div>
 
-            <form onSubmit={handleSaveGoal} className="p-5 flex flex-col gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className={labelCls}>Goal name *</label>
-                <input
-                  type="text"
-                  value={goalForm.name}
-                  onChange={(e) => setGoalForm({ ...goalForm, name: e.target.value })}
-                  placeholder="Down payment"
+                <label htmlFor={`${uid}-type`} className={labelCls}>Goal type</label>
+                <select
+                  id={`${uid}-type`}
+                  value={goalForm.type}
+                  onChange={(e) =>
+                    setGoalForm({ ...goalForm, type: e.target.value as GoalType })
+                  }
                   className={inputCls}
+                >
+                  {Object.entries(GOAL_TYPE_META).map(([key, m]) => (
+                    <option key={key} value={key}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor={`${uid}-target`} className={labelCls}>Target amount (CAD) *</label>
+                <NumberField
+                  id={`${uid}-target`}
+                  step="0.01"
+                  min="1"
+                  value={goalForm.target_amount}
+                  onValueChange={(v) => setGoalForm({ ...goalForm, target_amount: v })}
+                  className={`${inputCls} tabular-nums`}
                   required
                 />
               </div>
+            </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className={labelCls}>Goal type</label>
-                  <select
-                    value={goalForm.type}
-                    onChange={(e) =>
-                      setGoalForm({ ...goalForm, type: e.target.value as GoalType })
-                    }
-                    className={inputCls}
-                  >
-                    {Object.entries(GOAL_TYPE_META).map(([key, m]) => (
-                      <option key={key} value={key}>
-                        {m.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className={labelCls}>Target amount (CAD) *</label>
-                  <NumberField
-                    step="0.01"
-                    min="1"
-                    value={goalForm.target_amount}
-                    onValueChange={(v) => setGoalForm({ ...goalForm, target_amount: v })}
-                    className={`${inputCls} tabular-nums`}
-                    required
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className={labelCls}>Current amount (CAD)</label>
-                  <NumberField
-                    step="0.01"
-                    min="0"
-                    value={goalForm.current_amount}
-                    onValueChange={(v) => setGoalForm({ ...goalForm, current_amount: v })}
-                    className={`${inputCls} tabular-nums`}
-                  />
-                  <span className="mt-1 block text-sm text-sub">
-                    A linked account overrides this
-                  </span>
-                </div>
-
-                <div>
-                  <label className={labelCls}>Linked account (optional)</label>
-                  <select
-                    value={goalForm.linked_account_id}
-                    onChange={(e) =>
-                      setGoalForm({ ...goalForm, linked_account_id: e.target.value })
-                    }
-                    className={inputCls}
-                  >
-                    <option value="">None (manual balance)</option>
-                    {accounts.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.name} ({formatMoney(a.current_balance)})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <Picker
-                    label="Owner"
-                    value={goalForm.owner_member_id}
-                    onChange={(v) => setGoalForm({ ...goalForm, owner_member_id: v })}
-                    options={[{ value: "", label: "Joint / entire household" }, ...memberOptions]}
-                  />
-                </div>
-
-                <div>
-                  <label className={labelCls}>Target date (optional)</label>
-                  <input
-                    type="date"
-                    value={goalForm.target_date}
-                    onChange={(e) => setGoalForm({ ...goalForm, target_date: e.target.value })}
-                    className={inputCls}
-                  />
-                </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label htmlFor={`${uid}-current`} className={labelCls}>Current amount (CAD)</label>
+                <NumberField
+                  id={`${uid}-current`}
+                  aria-describedby={`${uid}-current-hint`}
+                  step="0.01"
+                  min="0"
+                  value={goalForm.current_amount}
+                  onValueChange={(v) => setGoalForm({ ...goalForm, current_amount: v })}
+                  className={`${inputCls} tabular-nums`}
+                />
+                <span id={`${uid}-current-hint`} className="mt-1 block text-sm text-sub">
+                  A linked account overrides this
+                </span>
               </div>
 
               <div>
-                <label className={labelCls}>Notes (optional)</label>
-                <textarea
-                  value={goalForm.notes}
-                  onChange={(e) => setGoalForm({ ...goalForm, notes: e.target.value })}
-                  rows={2}
-                  placeholder="Notes"
-                  className="w-full px-3 py-2 rounded-t-lg rounded-b-none border-0 border-b-2 border-default bg-surface-subtle text-base md:text-sm text-main placeholder:text-sub focus:outline-none focus:border-[var(--accent-primary)]"
+                <label htmlFor={`${uid}-account`} className={labelCls}>Linked account (optional)</label>
+                <select
+                  id={`${uid}-account`}
+                  value={goalForm.linked_account_id}
+                  onChange={(e) =>
+                    setGoalForm({ ...goalForm, linked_account_id: e.target.value })
+                  }
+                  className={inputCls}
+                >
+                  <option value="">None (manual balance)</option>
+                  {accounts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name} ({formatMoney(a.current_balance)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <Picker
+                  label="Owner"
+                  value={goalForm.owner_member_id}
+                  onChange={(v) => setGoalForm({ ...goalForm, owner_member_id: v })}
+                  options={[{ value: "", label: "Joint / entire household" }, ...memberOptions]}
                 />
               </div>
 
-              <div className="flex justify-end gap-2 pt-4 border-t border-subtle">
-                <button type="button" onClick={() => setIsGoalModalOpen(false)} className={btnSecondary}>
-                  Cancel
-                </button>
-                <button type="submit" className={btnPrimary}>
-                  {editingGoal ? "Save changes" : "Create goal"}
-                </button>
+              <div>
+                <label htmlFor={`${uid}-date`} className={labelCls}>Target date (optional)</label>
+                <input
+                  id={`${uid}-date`}
+                  type="date"
+                  value={goalForm.target_date}
+                  onChange={(e) => setGoalForm({ ...goalForm, target_date: e.target.value })}
+                  className={inputCls}
+                />
               </div>
-            </form>
-          </div>
-        </div>
+            </div>
+
+            <div>
+              <label htmlFor={`${uid}-notes`} className={labelCls}>Notes (optional)</label>
+              <textarea
+                id={`${uid}-notes`}
+                value={goalForm.notes}
+                onChange={(e) => setGoalForm({ ...goalForm, notes: e.target.value })}
+                rows={2}
+                placeholder="Notes"
+                className="w-full px-3 py-2 rounded-t-lg rounded-b-none border-0 border-b-2 border-default bg-surface-subtle text-base md:text-sm text-main placeholder:text-sub focus:outline-none focus:border-[var(--accent-primary)]"
+              />
+            </div>
+          </form>
+        </Dialog>
       )}
+
+      {/* Delete confirmation */}
+      {deleteTarget && (
+        <Dialog
+          title={`Delete the ${deleteTarget.name} goal?`}
+          description="This can't be undone."
+          size="sm"
+          onClose={() => setDeleteTarget(null)}
+          footer={
+            <>
+              <button type="button" onClick={() => setDeleteTarget(null)} className={btnSecondary}>
+                Cancel
+              </button>
+              <button type="button" onClick={handleDeleteGoal} disabled={deleting} className={`${btnPrimary} disabled:opacity-60`}>
+                {deleting ? "Deleting…" : "Delete goal"}
+              </button>
+            </>
+          }
+        >
+          {deleteError && (
+            <p role="alert" className="text-base md:text-sm text-negative break-words">
+              {deleteError}
+            </p>
+          )}
+        </Dialog>
+      )}
+
       {/* Phone: a goal's actions */}
       {sheetGoal && (
         <ActionSheet
@@ -1058,7 +1175,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
               label: "Delete goal",
               icon: Trash2,
               destructive: true,
-              onSelect: () => handleDeleteGoal(sheetGoal.id, sheetGoal.name),
+              onSelect: () => askDeleteGoal(sheetGoal.id, sheetGoal.name),
             },
           ]}
         />
