@@ -81,6 +81,10 @@ jobs:
         working-directory: frontend
         run: npm test
 
+      - name: Lint (accessibility and React hooks)
+        working-directory: frontend
+        run: npm run lint
+
       - name: Build & Typecheck
         working-directory: frontend
         run: npm run build
