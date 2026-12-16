@@ -195,6 +195,7 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
     if (!propAccounts || propAccounts.length === 0) {
       api.getAccounts().then(setAccounts).catch(console.error);
     }
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- load once on mount; later reloads are explicit
   }, []);
 
   const closeModal = () => {
@@ -999,10 +1000,10 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
             <DetailList
               items={[
                 ["Match type", PATTERN_TYPE_LABELS[rule.pattern_type] ?? rule.pattern_type],
-                ["Pattern", <span className="font-mono break-all">{rule.pattern}</span>],
-                ["Category", <CategoryChip category={cat ?? null} emptyLabel="Unknown" />],
+                ["Pattern", <span key="pattern" className="font-mono break-all">{rule.pattern}</span>],
+                ["Category", <CategoryChip key="category" category={cat ?? null} emptyLabel="Unknown" />],
                 !!rule.normalized_payee_override && ["Payee becomes", rule.normalized_payee_override],
-                ["Priority", <span className="tabular-nums">{rule.priority}</span>],
+                ["Priority", <span key="priority" className="tabular-nums">{rule.priority}</span>],
               ]}
             />
           </ActionSheet>

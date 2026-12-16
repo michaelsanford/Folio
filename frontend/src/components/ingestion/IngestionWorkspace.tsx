@@ -707,11 +707,9 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
 
       {/* Upload dropzone */}
       {!preview && (
+        <div role="presentation" onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop}>
         <label
           htmlFor={inputId}
-          onDragOver={handleDragOver}
-          onDragLeave={handleDragLeave}
-          onDrop={handleDrop}
           className={`relative block cursor-pointer border border-dashed rounded-xl p-6 sm:p-12 text-center transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-[var(--accent-primary)] ${
             isDragging ? "border-accent-main bg-accent-subtle" : "border-default bg-surface-hover"
           }`}
@@ -755,6 +753,7 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
             </p>
           </div>
         </label>
+        </div>
       )}
 
       {/* Holdings export: positions, cash and destination */}
@@ -943,7 +942,7 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
                             className={`${chip} ${
                               draft.mode === "existing"
                                 ? "bg-positive-subtle text-positive"
-                                : "bg-accent-subtle text-accent-main"
+                                : "bg-accent-subtle text-accent-subtle"
                             }`}
                           >
                             {draft.mode === "existing" ? "Existing" : "New account"}

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useId, useRef } from "react";
+import React, { useState, useEffect, useId, useRef, useCallback } from "react";
 import {
   Plus,
   Trash2,
@@ -278,7 +278,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
     notes: "",
   });
 
-  const loadGoals = async () => {
+  const loadGoals = useCallback(async () => {
     setIsLoading(true);
     try {
       const memberParam = selectedMemberId === "ALL" ? undefined : selectedMemberId || undefined;
@@ -291,20 +291,20 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [selectedMemberId, typeFilter]);
 
-  const loadCraLimits = async () => {
+  const loadCraLimits = useCallback(async () => {
     try {
       const memberParam = selectedMemberId === "ALL" ? undefined : selectedMemberId || undefined;
       setCraSummary(await api.goals.getCraLimits(memberParam));
     } catch (err) {
       console.error("CRA limits error:", err);
     }
-  };
+  }, [selectedMemberId]);
 
   useEffect(() => {
     void Promise.allSettled([loadGoals(), loadCraLimits()]).then(() => setReady(true));
-  }, [selectedMemberId, typeFilter]);
+  }, [loadGoals, loadCraLimits]);
 
   useEffect(() => {
     const previous = document.title;

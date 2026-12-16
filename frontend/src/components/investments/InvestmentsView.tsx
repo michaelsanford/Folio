@@ -491,14 +491,14 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
     }
   };
 
-  const tooltipBase = {
+  const tooltipBase = useMemo(() => ({
     backgroundColor: chartTheme.tooltipBg,
     borderColor: chartTheme.tooltipBorder,
     borderWidth: 1,
     padding: [8, 12],
     extraCssText: "border-radius: 8px; box-shadow: none;",
     textStyle: { color: chartTheme.tooltipText, fontSize: chartTheme.labelFontSize, fontFamily: chartTheme.fontFamily },
-  };
+  }), [chartTheme]);
 
   const allocationOptions = useMemo(() => {
     const positive = sortedHoldings.filter((h) => h.market_value > 0);
@@ -533,7 +533,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
         },
       ],
     };
-  }, [sortedHoldings, currency, chartTheme]);
+  }, [sortedHoldings, currency, chartTheme, tooltipBase]);
 
   const assetClassOptions = useMemo(() => {
     const byClass = new Map<string, number>();
@@ -565,7 +565,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
         },
       ],
     };
-  }, [performance, currency, chartTheme]);
+  }, [performance, currency, chartTheme, tooltipBase]);
 
   const gainLossOptions = useMemo(() => {
     // Largest gain at the top: category axes draw bottom-up, so sort ascending.
@@ -614,7 +614,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
         },
       ],
     };
-  }, [performance, currency, chartTheme]);
+  }, [performance, currency, chartTheme, tooltipBase]);
 
   const returnsChartOptions = useMemo(() => {
     if (!performance) return null;
@@ -672,7 +672,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
       },
       series,
     };
-  }, [performance, chartTheme]);
+  }, [performance, chartTheme, tooltipBase]);
 
   const growthOptions = useMemo(() => {
     if (!performance) return null;
@@ -730,7 +730,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
         },
       ],
     };
-  }, [performance, currency, chartTheme]);
+  }, [performance, currency, chartTheme, tooltipBase]);
 
   const allocationLabel = shareSummary("Allocation by position", allocationOptions.series[0].data);
   const assetClassLabel = shareSummary("Allocation by asset class", assetClassOptions.series[0].data);
@@ -991,6 +991,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
                 <div
                   key={h.holding_id}
                   className="py-4 space-y-2"
+                  role="presentation"
                   onClick={(e) => {
                     if (!(e.target as HTMLElement).closest("button, a")) setSheetHolding(h);
                   }}
@@ -1508,23 +1509,23 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
         >
           <DetailList
             items={[
-              ["Market value", <Money value={sheetHolding.market_value} currency={currency} />],
+              ["Market value", <Money key="market-value" value={sheetHolding.market_value} currency={currency} />],
               [
                 "Unrealized",
-                <>
+                <React.Fragment key="unrealized">
                   <Money
                     value={sheetHolding.unrealized_gain}
                     currency={currency}
                     signed
                   />{" "}
                   <span className="text-sub">({percent(sheetHolding.unrealized_gain_pct)})</span>
-                </>,
+                </React.Fragment>,
               ],
-              ["Quantity", <span className="tabular-nums">{formatNumber(Number(sheetHolding.quantity), 8)}</span>],
+              ["Quantity", <span key="quantity" className="tabular-nums">{formatNumber(Number(sheetHolding.quantity), 8)}</span>],
               [
                 "Price",
                 sheetHolding.is_priced ? (
-                  <>
+                  <React.Fragment key="price">
                     <Money value={sheetHolding.price ?? 0} currency={currency} />
                     <QuoteBadge
                       source={sheetHolding.price_source}
@@ -1532,13 +1533,13 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
                       quotedAt={sheetHolding.price_quoted_at}
                     />
                     <div className="text-sm text-sub tabular-nums">{priceDetail(sheetHolding, currency)}</div>
-                  </>
+                  </React.Fragment>
                 ) : (
-                  <span className="text-warning">No price</span>
+                  <span key="no-price" className="text-warning">No price</span>
                 ),
               ],
-              ["Cost basis", <Money value={sheetHolding.cost_basis} currency={currency} />],
-              ["Weight", <span className="tabular-nums">{weight(sheetHolding)}</span>],
+              ["Cost basis", <Money key="cost-basis" value={sheetHolding.cost_basis} currency={currency} />],
+              ["Weight", <span key="weight" className="tabular-nums">{weight(sheetHolding)}</span>],
             ]}
           />
         </ActionSheet>

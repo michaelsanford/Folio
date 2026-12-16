@@ -379,7 +379,7 @@ describe("LoanAmortizationView", () => {
     });
     renderView();
     fireEvent.click(await screen.findByRole("button", { name: "Renew term" }));
-    const save = await screen.findByRole("button", { name: "Save new term" });
+    await screen.findByRole("button", { name: "Save new term" });
     fireEvent.submit(document.querySelector("dialog form")!);
 
     const rate = screen.getByLabelText("Interest rate (APR %)");

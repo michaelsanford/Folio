@@ -22,7 +22,7 @@ import { NumberField } from "../common/NumberField";
 import { useChartTheme } from "../../hooks/useChartTheme";
 import { formatMoney, formatMoneyCompact, formatDate, formatPercent, getDateLocale, escapeHtml } from "../../utils/format";
 import { CashFlowForecastView } from "./CashFlowForecastView";
-import type { Budget, BudgetItem, Category, Transaction } from "../../types";
+import type { Budget, Category, Transaction } from "../../types";
 import { api, errorMessage, reportError } from "../../services/api";
 import { Dialog } from "../common/Dialog";
 import { useCanEdit } from "../../hooks/useSession";
@@ -48,7 +48,6 @@ import {
   pageStack,
   section,
   sectionHeader,
-  sectionSub,
   sectionTitle,
   primaryButton,
   secondaryButton,
@@ -180,7 +179,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
   );
   const monthElapsedPercent = Math.round((currentDay / daysInMonth) * 100);
 
-  const loadBudget = async () => {
+  const loadBudget = useCallback(async () => {
     setIsLoading(true);
     try {
       const data = await api.getBudget(year, month);
@@ -193,11 +192,11 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [year, month]);
 
   useEffect(() => {
     loadBudget();
-  }, [year, month]);
+  }, [loadBudget]);
 
   const handlePrevMonth = () => {
     setCurrentDate(new Date(year, month - 2, 1));
@@ -433,14 +432,14 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
     return () => cancelAnimationFrame(id);
   }, [chartTheme]);
 
-  const tooltipBase = {
+  const tooltipBase = useMemo(() => ({
     backgroundColor: chartTheme.tooltipBg,
     borderColor: chartTheme.tooltipBorder,
     borderWidth: 1,
     padding: [8, 12],
     extraCssText: "border-radius: 8px; box-shadow: none;",
     textStyle: { color: chartTheme.tooltipText, fontSize: chartTheme.labelFontSize, fontFamily: chartTheme.fontFamily },
-  };
+  }), [chartTheme]);
 
   // Overall donut gauge chart options
   const overallGaugeOptions = useMemo(() => {
@@ -488,7 +487,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
         },
       ],
     };
-  }, [totalActualExpenses, totalPlannedExpenses, overallPercentSpent, chartTheme, warningColor]);
+  }, [totalActualExpenses, totalPlannedExpenses, overallPercentSpent, chartTheme, tooltipBase, warningColor]);
 
   // Categories with a target or spending, biggest spenders first.
   const chartRows = useMemo(() => {
@@ -617,7 +616,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
         },
       ],
     };
-  }, [chartRows, chartMode, chartTheme, isPhone]);
+  }, [chartRows, chartMode, chartTheme, tooltipBase, isPhone]);
 
   // Unbudgeted expense categories available to add
   const unbudgetedCategories = useMemo(() => {
@@ -1217,6 +1216,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
 
                       {/* Progress meter */}
                       <td className="hidden xl:table-cell py-3 px-2 sm:px-3">
+                        <span className="sr-only">{Math.round(item.percentUsed)}% of target used</span>
                         <div className="w-full h-1.5 rounded-full bg-surface-subtle overflow-hidden">
                           <div
                             className={`h-full rounded-full transition-[width] duration-300 ${meterClass[tone]}`}
@@ -1506,27 +1506,27 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
           ) : (
             <DetailList
               items={[
-                ["Target", <Money value={sheetItem.planned_amount} />],
+                ["Target", <Money key="target" value={sheetItem.planned_amount} />],
                 [
                   "Spent",
-                  <>
+                  <React.Fragment key="spent">
                     <Money value={sheetItem.actual_amount} />
                     <div className="text-sm text-sub tabular-nums">{sheetItem.usedLabel}</div>
-                  </>,
+                  </React.Fragment>,
                 ],
                 [
                   "Remaining",
-                  <Money value={sheetItem.remaining_amount} />,
+                  <Money key="remaining" value={sheetItem.remaining_amount} />,
                 ],
                 sheetItem.rollover_amount !== undefined &&
                   sheetItem.rollover_amount !== 0 && [
                     "Rolled over",
-                    <Money value={sheetItem.rollover_amount} signed />,
+                    <Money key="rollover" value={sheetItem.rollover_amount} signed />,
                   ],
                 sheetItem.available_amount !== undefined &&
                   sheetItem.available_amount !== sheetItem.planned_amount && [
                     "Available",
-                    <Money value={sheetItem.available_amount} />,
+                    <Money key="available" value={sheetItem.available_amount} />,
                   ],
               ]}
             />

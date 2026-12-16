@@ -3,7 +3,7 @@ import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { THEMES } from "../context/ThemeContext";
-import { contrastRatio as contrast, inkFor } from "./contrast";
+import { compositeOver, contrastRatio as contrast, inkFor } from "./contrast";
 
 // The stylesheet as written (a CSS import would be processed, not raw text).
 // Vitest runs from frontend/.
@@ -111,6 +111,23 @@ function themeTokens(theme: string, mode: string): Record<string, string> {
   return out;
 }
 
+/**
+ * Tinted backgrounds the UI puts text on (banners, alerts, badges, chips, selected
+ * rows). Each tint is translucent, so it is flattened over every opaque ground it
+ * can sit on before measuring. Text roles per tint mirror the classes in use:
+ * text-main/text-sub (text-primary/text-secondary) everywhere, plus the matching
+ * coloured text (text-negative on bg-negative-subtle, text-accent-subtle on
+ * bg-accent-subtle, ...). All are body-size text, so AA is 4.5:1 (7:1 in High
+ * contrast, like the rest of this file); no large-text 3:1 allowance is used.
+ */
+const TINTS: Record<string, readonly string[]> = {
+  "accent-subtle": ["text-primary", "text-secondary", "accent-subtle-text", "accent-primary"],
+  "fin-positive-subtle": ["text-primary", "text-secondary", "fin-positive"],
+  "fin-negative-subtle": ["text-primary", "text-secondary", "fin-negative"],
+  "fin-warning-subtle": ["text-primary", "text-secondary", "fin-warning"],
+};
+const TINT_GROUNDS = ["bg-canvas", "bg-surface", "bg-surface-subtle"] as const;
+
 const cases = THEMES.flatMap((t) => (["dark", "light"] as const).map((mode) => [t.id, mode] as const));
 
 describe("theme contrast", () => {
@@ -142,6 +159,24 @@ describe("theme contrast", () => {
     const failures = HOVER_TOKENS.map((fg) => [fg, contrast(tokens[fg], tokens["bg-surface-hover"])] as const)
       .filter(([, ratio]) => ratio < target)
       .map(([fg, ratio]) => `--${fg} ${tokens[fg]} on --bg-surface-hover ${tokens["bg-surface-hover"]}: ${ratio.toFixed(2)}`);
+    expect(failures).toEqual([]);
+  });
+
+  it.each(cases)("%s (%s): text is readable on tinted banners, badges and chips", (theme, mode) => {
+    const tokens = themeTokens(theme, mode);
+    const raw = themeBlock(theme, mode);
+    const target = theme === "high-contrast" ? 7 : 4.5;
+    const failures: string[] = [];
+    for (const [tint, texts] of Object.entries(TINTS)) {
+      for (const ground of TINT_GROUNDS) {
+        const bg = compositeOver(raw[tint], tokens[ground]);
+        for (const fg of texts) {
+          const ratio = contrast(tokens[fg], bg);
+          const key = `${theme}/${mode}: --${fg} on --${tint} over --${ground}`;
+          if (ratio < target) failures.push(`${key}: ${ratio.toFixed(2)}`);
+        }
+      }
+    }
     expect(failures).toEqual([]);
   });
 

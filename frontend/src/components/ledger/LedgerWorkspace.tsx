@@ -8,7 +8,6 @@ import {
   checkboxClass,
   fieldLabel,
   dangerIconButton,
-  iconButton,
   hairline,
   inputClass,
   loneText,
@@ -386,8 +385,11 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
     }
   };
 
+  // The ref keeps timers and conflict handlers on the latest filters.
+  const loadTransactionsRef = useRef(loadTransactions);
+  loadTransactionsRef.current = loadTransactions;
   useEffect(() => {
-    const handle = window.setTimeout(loadTransactions, searchQuery ? 300 : 0);
+    const handle = window.setTimeout(() => void loadTransactionsRef.current(), searchQuery ? 300 : 0);
     return () => {
       window.clearTimeout(handle);
       // The filters changed: the in-flight response is already stale.
@@ -397,8 +399,6 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
 
   // Reload after a write conflict (the server has the newer data) and abort any
   // in-flight request on unmount. The ref keeps the handler on the latest filters.
-  const loadTransactionsRef = useRef(loadTransactions);
-  loadTransactionsRef.current = loadTransactions;
   useEffect(() => {
     const unsubscribe = onWriteConflict(() => void loadTransactionsRef.current());
     return () => {
@@ -1307,14 +1307,14 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
         >
           <DetailList
             items={[
-              ["Amount", <Money value={sheetTxn.amount} signed />],
-              ["Date", <span className="tabular-nums">{shownDate(sheetTxn)}</span>],
+              ["Amount", <Money key="amount" value={sheetTxn.amount} signed />],
+              ["Date", <span key="date" className="tabular-nums">{shownDate(sheetTxn)}</span>],
               ["Account", accountName(sheetTxn)],
               ["Person", sheetMember ? <MemberName member={sheetMember} /> : JOINT],
               !!sheetTxn.notes && ["Notes", sheetTxn.notes],
               isSplitTxn(sheetTxn) && [
                 "Splits",
-                <span className="block space-y-1">
+                <span key="splits" className="block space-y-1">
                   {sheetTxn.splits.map((sp, i) => (
                     <span key={i} className="flex flex-wrap items-center gap-2">
                       <CategoryChip category={(sp.category_id && categoryById.get(sp.category_id)) || null} />

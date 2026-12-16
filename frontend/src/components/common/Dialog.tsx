@@ -62,6 +62,10 @@ export const Dialog: React.FC<DialogProps> = ({
     if (confirmClose && !confirmClose()) return;
     onClose();
   };
+  const backdrop = useRef(dismissOnBackdrop);
+  backdrop.current = dismissOnBackdrop;
+  const focusRef = useRef(initialFocusRef);
+  focusRef.current = initialFocusRef;
 
   useEffect(() => {
     const dialog = ref.current;
@@ -72,7 +76,7 @@ export const Dialog: React.FC<DialogProps> = ({
       else dialog.setAttribute("open", "");
     }
     const target =
-      initialFocusRef?.current ??
+      focusRef.current?.current ??
       dialog.querySelector<HTMLElement>("[data-autofocus]") ??
       dialog.querySelector<HTMLElement>(FIELDS) ??
       dialog;
@@ -87,21 +91,24 @@ export const Dialog: React.FC<DialogProps> = ({
       e.preventDefault();
       close.current();
     };
+    // A click on the dialog element itself, not its content, is the backdrop:
+    // the pointer equivalent of Escape, so it is attached here rather than as a
+    // React handler on a non-interactive element.
+    const onBackdrop = (e: MouseEvent) => {
+      if (backdrop.current && e.target === dialog) close.current();
+    };
     dialog.addEventListener("cancel", onCancel);
+    dialog.addEventListener("click", onBackdrop);
     return () => {
       dialog.removeEventListener("cancel", onCancel);
+      dialog.removeEventListener("click", onBackdrop);
       document.body.style.overflow = previousOverflow;
       if (dialog.open && typeof dialog.close === "function") dialog.close();
       // Back to whatever opened it, if it's still on the page.
       if (opener && opener.isConnected) opener.focus();
     };
-    // Opening happens once per mount; initialFocusRef is read at that moment.
+    // Opening happens once per mount; the latest props are read through refs.
   }, []);
-
-  const onBackdrop = (e: React.MouseEvent<HTMLDialogElement>) => {
-    // A click on the dialog element itself, not its content, is the backdrop.
-    if (dismissOnBackdrop && e.target === e.currentTarget) close.current();
-  };
 
   return (
     <dialog
@@ -109,7 +116,6 @@ export const Dialog: React.FC<DialogProps> = ({
       aria-labelledby={titleId}
       aria-describedby={description ? descriptionId : undefined}
       tabIndex={-1}
-      onClick={onBackdrop}
       className={`folio-dialog m-0 mt-auto md:m-auto w-full max-w-full ${WIDTHS[size]} border-0 max-h-[92dvh] md:max-h-[90vh] p-0 rounded-t-2xl md:rounded-2xl bg-surface text-main elevation-3 outline-none animate-in sheet-enter ${className}`}
     >
       <div className="flex flex-col max-h-[92dvh] md:max-h-[90vh]">

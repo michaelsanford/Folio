@@ -52,13 +52,17 @@ export const AccountFilterBar: React.FC<AccountFilterBarProps> = ({
   const toggleFamily = (members: Account[], state: string) => {
     const next = new Set(hidden);
     // A fully shown family hides; a partial or hidden one is shown in full.
-    for (const a of members) state === "on" ? next.add(a.id) : next.delete(a.id);
+    for (const a of members) {
+      if (state === "on") next.add(a.id);
+      else next.delete(a.id);
+    }
     commit(next);
   };
 
   const toggleAccount = (id: string) => {
     const next = new Set(hidden);
-    next.has(id) ? next.delete(id) : next.add(id);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
     commit(next);
   };
 
@@ -176,7 +180,7 @@ export const AccountFilterBar: React.FC<AccountFilterBarProps> = ({
         menuPos &&
         createPortal(
           <>
-            <div className="fixed inset-0 z-[100]" onClick={() => setIsOpen(false)} />
+            <div aria-hidden="true" className="fixed inset-0 z-[100]" onClick={() => setIsOpen(false)} />
             <div
               role="menu"
               aria-label="Choose accounts"

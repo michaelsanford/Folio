@@ -103,6 +103,7 @@ export const QuoteTicker: React.FC<QuoteTickerProps> = ({ holdings, currency }) 
       aria-label={isStatic ? undefined : "Latest prices, paused while you hover or focus"}
     >
       <div className="ticker-track">
+        {/* oxlint-disable-next-line jsx-a11y/no-redundant-roles -- Safari drops list semantics with list-style none */}
         <ul role="list" aria-label="Holdings ticker" className="flex items-center">
           {items(0)}
         </ul>

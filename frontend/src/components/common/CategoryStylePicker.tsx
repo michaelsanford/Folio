@@ -78,7 +78,7 @@ function RadioGrid<T extends string>({
     refs.current[next]?.focus();
   };
   return (
-    <div role="radiogroup" aria-label={label} className="flex flex-wrap gap-1.5" onKeyDown={onKeyDown}>
+    <div role="radiogroup" aria-label={label} className="flex flex-wrap gap-1.5">
       {values.map((v, i) => {
         const selected = v === value;
         const name = optionLabel(v);
@@ -95,6 +95,7 @@ function RadioGrid<T extends string>({
             title={name}
             tabIndex={i === current ? 0 : -1}
             onClick={() => onSelect(v)}
+            onKeyDown={onKeyDown}
             className={optionClass(selected)}
           >
             {renderOption(v, selected)}

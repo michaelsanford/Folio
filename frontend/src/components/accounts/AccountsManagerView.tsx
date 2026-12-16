@@ -713,6 +713,7 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
             }
 
             return (
+              // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- phone-only tap target; the "details and actions" button inside is the keyboard equivalent
               <div
                 key={acc.id}
                 className="min-w-0 py-6 border-b border-subtle flex flex-col justify-between"

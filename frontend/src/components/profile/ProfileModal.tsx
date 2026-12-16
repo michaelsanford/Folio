@@ -100,7 +100,6 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) =
         <div
           role="tablist"
           aria-label="Profile sections"
-          onKeyDown={onTabKey}
           className="flex flex-wrap items-end gap-x-1 border-b border-subtle mb-4"
         >
           {tabs.map(([t, label]) => (
@@ -116,6 +115,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) =
               aria-controls={panelId(t)}
               tabIndex={tab === t ? 0 : -1}
               onClick={() => setTab(t)}
+              onKeyDown={onTabKey}
               className={`-mb-px ${chipTab(tab === t)}`}
             >
               {label}
