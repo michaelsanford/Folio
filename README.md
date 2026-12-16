@@ -20,6 +20,7 @@ Folio combines high-density desktop statement parsing and data entry with respon
   - [7. Exact Minor-Unit Money Architecture](#7-exact-minor-unit-money-architecture)
   - [8. Interactive Ledger & Transfer Pairing](#8-interactive-ledger--transfer-pairing)
   - [9. Built-in Canadian Demo Dataset](#9-built-in-canadian-demo-dataset)
+- [Accessibility](#accessibility)
 - [Architecture](#architecture)
   - [Performance Notes](#performance-notes)
   - [Installing the App & Updates](#installing-the-app--updates)
@@ -126,13 +127,15 @@ Folio is architected for Canadian legal, tax, and banking realities:
 
 - **Canadian Mortgage Mathematics**:
   - Implements **semi-annual compounding, not in advance**, as mandated by the Canadian *Interest Act* (s. 6), alongside `MONTHLY` compounding for variable-rate and US mortgages/loans.
+  - **Exact schedules**: amortization runs in whole cents. Each period's interest is rounded half-up to the cent, so the schedule adds up to the penny. The payment estimate shown while you fill in a loan term comes from the server (`GET /api/accounts/loans/payment-estimate`), so the screen and the schedule agree. A loan term needs an interest rate and a payment (through the API, an amortization length can stand in for the payment).
   - Supports all customary Canadian payment cadences across term loans: **Monthly (12/yr)**, **Semi-monthly (24/yr)**, **Bi-weekly (26/yr)**, **Accelerated bi-weekly (26/yr, monthly ÷ 2)**, **Weekly (52/yr)**, and **Accelerated weekly (52/yr, monthly ÷ 4)**.
   - **Mid-life Terms & Arbitrary Balance Checkpoints**: anchor any term loan to the amount owing on any statement or renewal date (plus an optional next payment date to match your debit day), track renewals in term history, and keep the Loans view centered on today's balance and upcoming schedule.
   - **Prepayments & Lump Sums**: model one-time lump sums, annual recurring lump sums, and recurring extra principal per payment, with exact-date schedule entries, cash-flow forecast integration, and live interest and time saved calculations. Note: checkpoints dated between scheduled payments step from the preceding payment date on the payment grid.
 
 - **Starting Balances That Survive Imports**:
   - Enter an account's balance with the day it is for (Accounts > edit > balance and "As of date"), such as the closing balance on a statement or today's balance on your bank's site. The balance is that amount plus every transaction dated after that day, so importing only part of an account's history no longer leaves it at the sum of those rows. Transactions on or before that day, imported earlier or later, are taken as already in it.
-  - Without a date the balance is the sum of all the account's transactions. A term loan's balance follows its current term's checkpoint. The anchor is not a transaction, so it never counts as income or spending.
+    - Example: you enter $2,000.00 as of March 31. A $50 purchase dated April 2 takes it to $1,950.00, whether you import it now or next month. A purchase dated March 20 changes nothing: it is taken as already in the $2,000.00.
+- Without a date the balance is the sum of all the account's transactions. A term loan's balance follows its current term's checkpoint (the amount owing on its "as of" date, adjusted for later payments and interest). An investment account that has holdings is valued from them (quantity times the latest price), not from its transactions: imports and edits leave its balance alone, and only a price refresh or a change to the holdings moves it. The anchor is not a transaction, so it never counts as income or spending.
   - Migration `0007` anchors term loans to their latest checkpoint, and accounts that have a balance but no transactions to that balance as of the day it runs.
 
 - **Liability Balances Are the Amount Owed**:
@@ -151,6 +154,7 @@ Folio is architected for Canadian legal, tax, and banking realities:
   - Quotes refresh by themselves once per browser session when Investments opens, then only when you press Refresh prices, with the time of the last refresh shown. A listing is not fetched outside its trading hours once its close is recorded (TSX and US regular hours 9:30-16:00 ET, US pre-market from 4:00 and after hours to 20:00), nor twice within 10 minutes. A price you type in for a day is never overwritten by a fetched one.
   - Delayed prices carry a small "D" marker, US pre-market and after-hours prices a "Pre" or "Post" marker (with the regular close beside them); the marker's tooltip names the source and quote time. Hand-entered prices carry none.
   - Integration with the official **Bank of Canada Valet API** for daily USD/CAD exchange rates (`FXUSDCAD`) and automated portfolio revaluation.
+  - **Mixed currencies**: an account in another currency (a USD account in a CAD household, say) is converted to the household currency in net worth, dashboard totals, analytics and the cash flow forecast. Rates are kept in the `fx_rates` table, saved whenever quotes refresh or USD/CAD is fetched. A currency with no stored rate is left out of the totals instead of being added at face value, and the dashboard and forecast say so: "Not included: balances in USD (no exchange rate yet)."
   - Privacy-preserving: no financial aggregators or API keys; requests carry only ticker symbols.
 
 ---
@@ -284,6 +288,20 @@ Folio includes a comprehensive Canadian household demo dataset that can be loade
 
 ---
 
+## Accessibility
+
+Folio is meant to work without a mouse, with a screen reader, and for people who need more contrast or less motion.
+
+- **Keyboard**: everything can be done from the keyboard, including importing a statement. Dialogs open with focus inside, close with Escape, and return focus to the button that opened them. A skip link comes first on every page, and focus moves to the new page when you change views.
+- **Screen readers**: buttons and fields have labels, errors appear next to the field, and charts carry a plain-language description of what they show.
+- **Motion**: animation, including the ticker strip, stops when your device asks for reduced motion.
+- **No sideways scrolling**: text wraps and tables fold columns instead of clipping or scrolling. A test guards this.
+- **Contrast**: text meets WCAG AA or better in every theme, light and dark, including text on tinted banners. A test checks it. The High contrast theme goes further (see [Interactive Ledger](#8-interactive-ledger--transfer-pairing)).
+- **Expense or income**: amounts are entered as a positive number with an **Expense / Income** switch, so nobody has to type a minus sign.
+- **Checked on every change**: the lint step of `test.ps1` flags missing labels, bad ARIA and click handlers with no keyboard equivalent (see [Running Automated Tests](#running-automated-tests)).
+
+---
+
 ## Architecture
 
 Folio uses a unified deployment model. The React 19 PWA is compiled in a multi-stage Docker build and served directly by FastAPI on port 8000, so the app and its API share one origin and need no CORS. On AWS, a CloudFront distribution sits in front of the Lambda Function URL and is the only supported entry point.
@@ -304,6 +322,10 @@ flowchart LR
 ### Performance Notes
 
 - Statement imports, auto-classification and transfer linking work in batches: rules, categories and categorisation history are loaded once per request rather than once per row. A 300-row statement previews in about a second on a vault with 50,000 transactions.
+- The import preview matches transfers for the whole statement in one query rather than one per row, and applies rules compiled once per batch. Payee history lookups use an index, so classification stays quick on a large ledger.
+- Editing a transaction moves the account balance by the change instead of re-adding its whole history. Account privacy is worked out once per request.
+- Cold starts are shorter: the image ships precompiled Python bytecode, the AWS client library and Alembic load only when needed (Alembic only when the database revision differs from `HEAD_REVISION`), and the app asks for its data directly when a session exists.
+- Read requests skip the write-retry buffering, which only holds the body of requests it may need to replay. The rules list loads 200 at a time.
 - The frontend loads each view (dashboard, ledger, ingestion, loans, investments and so on) and its charts on demand, so the first page load only fetches what it shows.
 
 ### Installing the App & Updates
@@ -368,6 +390,7 @@ The schema is managed by Alembic.
 - **Local and Docker** installs migrate on startup. Each revision runs in its own transaction, so a failed upgrade rolls back.
 - **AWS** never migrates from the running app. `deploy.ps1` runs `python -m app.cli migrate` from your machine after `sam deploy`, signed in to the database as its admin role. The app's own database role (`folio_app`) can read and write rows but cannot change the schema; a Lambda instance that finds the database behind its code refuses to start until the migration has run. On the serverless database every schema statement commits on its own and indexes are built asynchronously, so write revisions that add rather than rewrite (new columns and tables, then backfill), and keep each step safe to run against code one version older.
 - If the database is at a revision this build does not know (a newer build already migrated it), the app logs a warning and skips migrating rather than attempting a downgrade.
+- Revisions since the baseline include `0007` (balance anchor, see Starting Balances), `0008` (`fx_rates`, stored exchange rates) and `0009` (ledger indexes, including the member filter).
 - Startup compares the database's revision with `HEAD_REVISION` in `backend/app/core/migrations.py` and loads Alembic only when they differ, which keeps cold starts fast. **A new revision must bump `HEAD_REVISION`**; a test fails until it matches Alembic's head.
 
 ```powershell
@@ -390,11 +413,15 @@ POST /api/maintenance/detect-transfers               # Pair historical transfers
 
 ## Running Automated Tests
 
-Run the complete 3-phase automated test suite (Backend Pytest + Frontend Vitest with `happy-dom` + TypeScript typecheck & production build) in 1 command:
+Run the complete 4-step automated test suite (Backend Pytest, Frontend Vitest with `happy-dom`, Frontend Lint, then TypeScript typecheck & production build) in 1 command:
 
 ```powershell
 .\test.ps1
 ```
+
+**Lint** (`npm run lint` in `frontend/`) runs oxlint with the `jsx-a11y` accessibility rules and the React hooks rules, configured in `frontend/.oxlintrc.json`. Warnings fail the run. oxlint is used instead of ESLint because ESLint's accessibility plugin and TypeScript parser do not support ESLint 10 and TypeScript 7 yet.
+
+Two guard tests keep regressions out: `frontend/src/test/noHorizontalScroll.test.ts` fails if a style could make a page scroll sideways or clip text, and `frontend/src/theme/contrast.test.ts` checks WCAG contrast in every theme, light and dark, including the tinted banners.
 
 The backend tests run against the `folio_test` database in the local Postgres container (`test.ps1` starts it; the container's first start creates that database). Each test runs inside a transaction that is rolled back, so tests never see each other's data or your development data. Point `FOLIO_TEST_DATABASE_URL` at another server to use it instead; CI uses a Postgres service container.
 
@@ -550,6 +577,8 @@ sam validate -t template.yaml --lint
 | `-RollbackToVersion` | | Point the `live` alias at an earlier version and exit. See [Rolling Back a Deploy](#rolling-back-a-deploy). |
 | `-Preview` | | Build and create a CloudFormation change set with the saved settings, print every resource it would add, modify or remove, flag any replacement or removal of the database, backup vault, user pool, archive bucket, CloudFront distribution, secrets or log group, then delete the change set without deploying. `samconfig.toml` and the stack stay unchanged, but the image is pushed to ECR. Run it before deploying a template change. |
 | `-WhatIf` / `-Confirm` | | Standard PowerShell confirmation. `-WhatIf` only prints the parameters and stops before building; it does not contact CloudFormation. |
+
+`HouseholdTimeZone` is a template parameter with no `deploy.ps1` switch (default `America/Toronto`). Set it with `sam deploy --config-env <Environment> --parameter-overrides HouseholdTimeZone=America/Vancouver`, or add it to the saved parameters in `samconfig.toml`. It becomes `FOLIO_TIMEZONE`. The server runs on UTC, so this setting decides what "today" is, where a month starts and ends, and which year a transaction belongs to when closing a year.
 
 What a deploy does:
 
@@ -719,7 +748,7 @@ The script lists the function's published versions (marking the one `live` serve
 | :--- | :--- | :--- | :--- |
 | `FOLIO_ENV` | `EnvironmentName` | `development` (`prod` in SAM) | Runtime mode and resource naming (`[a-z0-9-]`). `prod` or `production` enables production mode, which is always on in AWS Lambda regardless of this value: API docs hidden, CORS closed by default, setup and destructive maintenance endpoints disabled, generated session key refused |
 | `FOLIO_DEFAULT_CURRENCY` | — | `CAD` | Default currency for new accounts and transactions |
-| `FOLIO_TIMEZONE` | — | `America/Toronto` | The household's time zone (IANA name). Today's date, the current month, budgets, forecasts and closed years follow it, not the server's clock. Set it with the `HouseholdTimeZone` parameter on the serverless deployment |
+| `FOLIO_TIMEZONE` | `HouseholdTimeZone` | `America/Toronto` | The household's time zone (IANA name). Today's date, month boundaries, budgets, forecasts and closed years follow it, not the server's clock |
 | — | `EnableCognito` (`-DisableCognito`) | `true` | Provision invite-only AWS Cognito User Pool (Plus tier, threat protection) + TOTP MFA (`false` for Master Passphrase mode) |
 | `FOLIO_SECRET_KEY` | — | Random, generated once into `data/.folio_secret_key` | HS256 session signing key for Docker / local installs. Required in production mode when local sign-in is used. Ignored when `FOLIO_SESSION_SECRET_ARN` is set |
 | `FOLIO_SESSION_SECRET_ARN` | Set by the template (`FolioSessionSecret`) | `""` | Secrets Manager ARN of the session signing key, read at startup |
