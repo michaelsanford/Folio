@@ -519,7 +519,7 @@ Folio includes a native AWS SAM template (`template.yaml` + `Dockerfile`) that r
 
 ### Prerequisites
 
-- **AWS SAM CLI** (`>= 1.159` with `--use-buildkit` support) and **AWS CLI v2** authenticated with permissions to create IAM roles/policies (`iam:CreateRole`, `iam:PutRolePolicy`, `iam:DeleteRole*`; note AWS's built-in `AWSPowerUserAccess` excludes IAM management), plus CloudFront, Secrets Manager, CloudWatch, SNS, AWS Budgets, AWS Backup and `ecr:PutLifecyclePolicy` permissions, `dsql:CreateCluster` / `dsql:DbConnectAdmin` (the deploy step migrates the database as its admin role), `cognito-idp:SetUserPoolMfaConfig`, `cognito-idp:DescribeUserPool`, and `cognito-idp:UpdateUserPool` (to configure passkeys and the Relying Party ID on the user pool) and `cognito-idp:AdminGetUser` / `cognito-idp:AdminCreateUser` when using `-OwnerEmail`, and CloudFormation/DSQL/Backup/S3/ECR/Logs/Cognito/Secrets Manager delete permissions when using `teardown.ps1`. **uv** is also needed on the deploying machine: `deploy.ps1` runs the database migration with it.
+- **AWS SAM CLI** (`>= 1.159` with `--use-buildkit` support) and **AWS CLI v2** authenticated with permissions to create IAM roles/policies (`iam:CreateRole`, `iam:PutRolePolicy`, `iam:DeleteRole*`; note AWS's built-in `AWSPowerUserAccess` excludes IAM management), plus CloudFront, Secrets Manager, CloudWatch, SNS, AWS Budgets, AWS Backup and `ecr:PutLifecyclePolicy` permissions, `dsql:CreateCluster` / `dsql:DbConnectAdmin` (the deploy step migrates the database as its admin role), `cognito-idp:SetUserPoolMfaConfig`, `cognito-idp:GetUserPoolMfaConfig`, `cognito-idp:DescribeUserPool`, and `cognito-idp:UpdateUserPool` (to configure passkeys and the Relying Party ID on the user pool, and to pause them with `-PausePasskey`), `cloudformation:GetTemplate` (to check whether a deploy changes the user pool) and `cognito-idp:AdminGetUser` / `cognito-idp:AdminCreateUser` when using `-OwnerEmail`, and CloudFormation/DSQL/Backup/S3/ECR/Logs/Cognito/Secrets Manager delete permissions when using `teardown.ps1`. **uv** is also needed on the deploying machine: `deploy.ps1` runs the database migration with it.
 - **Docker with Buildx** (builds the static frontend on native `$BUILDPLATFORM` and compiles the runtime image for `linux/arm64` with `BUILDX_NO_DEFAULT_ATTESTATIONS=1` so BuildKit emits a single-platform manifest compatible with AWS Lambda).
 
 ### Deploying
@@ -545,6 +545,9 @@ Folio includes a native AWS SAM template (`template.yaml` + `Dockerfile`) that r
 
 # Raise the monthly budget alert from the default $5
 .\deploy.ps1 -Environment prod -MonthlyBudgetUsd 10
+
+# Deploy a change to the Cognito user pool (the deploy stops and asks for this when needed)
+.\deploy.ps1 -Environment prod -PausePasskey
 
 # Show the parameters a deploy would use, without building or deploying
 .\deploy.ps1 -Environment prod -WhatIf
@@ -740,6 +743,16 @@ The script lists the function's published versions (marking the one `live` serve
 - A Lambda version captures its environment variables and settings as well as its image, so rolling back restores that version's configuration too.
 - ECR keeps the 5 most recent images, so rollback reaches back about 5 deploys. A version whose image has expired cannot be served.
 - **Database migrations are forward-only.** Rolling code back past a migration leaves an older build facing a newer schema. The app logs a warning and serves the database anyway when it sees a revision it does not know, which works when the migration only added columns or tables. If it does not, restore from AWS Backup (see [Backups & Restore](#backups--restore)); edits made since that backup are lost.
+
+### A stack stuck in `UPDATE_ROLLBACK_FAILED`
+
+If a deploy that changed the user pool ran while passkeys were on (an older `deploy.ps1`, or the check bypassed), Cognito refuses both the update and its rollback. The app keeps serving the previous version. Finish the rollback without touching the pool, then deploy again with `-PausePasskey`:
+
+```powershell
+aws cloudformation continue-update-rollback --stack-name <stack> --region <region> --resources-to-skip FolioUserPool
+aws cloudformation wait stack-rollback-complete --stack-name <stack> --region <region>
+.\deploy.ps1 -Environment <env> -PausePasskey
+```
 
 ---
 

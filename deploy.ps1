@@ -31,6 +31,14 @@
     repository and applies a lifecycle policy: untagged images expire after 1 day and only the
     5 most recent images are kept (this is also the rollback window).
 
+    With Cognito, the script turns on passkeys after every deploy (configure-passkeys), because
+    CloudFormation cannot hold the passkey-as-MFA setting. For the same reason, an update to the
+    user pool itself is refused by Cognito while passkeys are on, and its rollback is refused
+    too (UPDATE_ROLLBACK_FAILED). Before updating an existing stack the script therefore compares
+    the user pool in template.yaml with the deployed one and stops, before changing anything,
+    if it differs. Rerun with -PausePasskey: passkey sign-in is paused for the update and turned
+    back on afterwards, also after a failed deploy. Other deploys leave passkeys alone.
+
     -RollbackToVersion lists the published Lambda versions, points the "live" alias (which the
     Function URL and therefore CloudFront serve) at the chosen version, and exits without
     building or deploying. The next deploy publishes a new version and moves the alias forward
@@ -127,6 +135,11 @@
 
 .EXAMPLE
     .\deploy.ps1 -Environment prod -EnableBedrock -BedrockModelId us.amazon.nova-micro-v1:0
+
+.EXAMPLE
+    .\deploy.ps1 -Environment prod -PausePasskey
+
+    Deploy a template change to the Cognito user pool (the deploy asks for this switch when needed).
 
 .EXAMPLE
     .\deploy.ps1 -Environment prod -RollbackToVersion 7
