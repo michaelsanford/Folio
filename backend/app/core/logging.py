@@ -150,6 +150,13 @@ class RequestContextMiddleware:
 
     Pure ASGI (not BaseHTTPMiddleware) so the context variable is set in the
     request's own task and remains visible to the outer exception handler.
+
+    The access record is written just before the final response body is sent,
+    not after the app returns: on AWS Lambda the execution environment can be
+    frozen as soon as the response is delivered, so a record written afterwards
+    would surface only on the next thaw (with a wrong timestamp and duration) or
+    never. ``duration_ms`` therefore measures up to the final body chunk. A
+    ``finally`` fallback covers requests that never send a final body.
     """
 
     def __init__(self, app):
@@ -169,6 +176,13 @@ class RequestContextMiddleware:
         # An exception that escapes the app is answered with a 500 by Starlette's
         # outermost middleware, which this wrapper never sees.
         status = {"code": 500}
+        logged = {"done": False}
+
+        def log_once() -> None:
+            if logged["done"]:
+                return
+            logged["done"] = True
+            self._log_access(scope, status["code"], started, request_id)
 
         async def send_wrapper(message):
             if message["type"] == "http.response.start":
@@ -186,12 +200,17 @@ class RequestContextMiddleware:
                     )
                 message.setdefault("headers", [])
                 message["headers"] = list(message["headers"]) + [(b"x-request-id", request_id.encode("latin-1"))]
+            elif message["type"] == "http.response.body" and not message.get("more_body", False):
+                # Log before the last chunk goes out: on Lambda the invocation ends
+                # (and the environment may freeze) once the response is sent.
+                log_once()
             await send(message)
 
         try:
             await self.app(scope, receive, send_wrapper)
         finally:
-            self._log_access(scope, status["code"], started, request_id)
+            # Fallback when no final body was sent (exception, client disconnect).
+            log_once()
 
     def _log_access(self, scope, status_code: int, started: float, request_id: str) -> None:
         method = scope.get("method")

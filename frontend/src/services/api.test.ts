@@ -290,3 +290,85 @@ describe("error messages people can act on", () => {
     await expect(api.deleteTransaction("t-1")).resolves.toBeUndefined();
   });
 });
+
+describe("session refresh on 401", () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+  const unauthorized = vi.fn();
+  const urls = () => fetchMock.mock.calls.map((c) => c[0] as string);
+
+  beforeEach(() => {
+    unauthorized.mockReset();
+    setOnUnauthorized(unauthorized);
+    fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    setOnUnauthorized(() => {});
+    vi.unstubAllGlobals();
+  });
+
+  it("refreshes, retries the request once and does not report the session as ended", async () => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(401, { detail: "Unauthorized" }))
+      .mockResolvedValueOnce(jsonResponse(200, { authenticated: true }))
+      .mockResolvedValueOnce(jsonResponse(200, [{ id: "acc-1" }]));
+
+    await expect(api.getAccounts()).resolves.toEqual([{ id: "acc-1" }]);
+    expect(urls()).toEqual(["/api/accounts", "/api/auth/refresh", "/api/accounts"]);
+    expect(fetchMock.mock.calls[1][1]).toMatchObject({ method: "POST", credentials: "same-origin" });
+    expect(unauthorized).not.toHaveBeenCalled();
+  });
+
+  it("reports the session as ended once when the refresh is refused", async () => {
+    fetchMock.mockImplementation(async () => jsonResponse(401, { detail: "Unauthorized" }));
+
+    await expect(api.getAccounts()).rejects.toMatchObject({ status: 401 });
+    expect(urls()).toEqual(["/api/accounts", "/api/auth/refresh"]);
+    expect(unauthorized).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports the session as ended when the retry is still unauthorized", async () => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(401, { detail: "Unauthorized" }))
+      .mockResolvedValueOnce(jsonResponse(200, { authenticated: true }))
+      .mockResolvedValueOnce(jsonResponse(401, { detail: "Unauthorized" }));
+
+    await expect(api.getAccounts()).rejects.toMatchObject({ status: 401 });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(unauthorized).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports the session as ended when the refresh cannot be reached", async () => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(401, { detail: "Unauthorized" }))
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"));
+
+    await expect(api.getAccounts()).rejects.toMatchObject({ status: 401 });
+    expect(unauthorized).toHaveBeenCalledTimes(1);
+  });
+
+  it("makes one refresh call for parallel 401s", async () => {
+    let refreshed = false;
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === "/api/auth/refresh") {
+        await new Promise((r) => setTimeout(r, 5));
+        refreshed = true;
+        return jsonResponse(200, { authenticated: true });
+      }
+      return refreshed ? jsonResponse(200, []) : jsonResponse(401, { detail: "Unauthorized" });
+    });
+
+    await Promise.all([api.getAccounts(), api.getCategories(), api.getAccounts()]);
+    expect(urls().filter((u) => u === "/api/auth/refresh")).toHaveLength(1);
+    expect(unauthorized).not.toHaveBeenCalled();
+  });
+
+  it("never refreshes for /auth/ paths", async () => {
+    fetchMock.mockResolvedValue(jsonResponse(401, { detail: "Unauthorized" }));
+
+    await expect(api.auth.getStatus()).rejects.toMatchObject({ status: 401 });
+    expect(urls()).toEqual(["/api/auth/status"]);
+    expect(unauthorized).not.toHaveBeenCalled();
+  });
+});

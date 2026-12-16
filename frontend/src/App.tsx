@@ -171,6 +171,7 @@ function AppContent() {
   const [authStatus, setAuthStatus] = useState<AuthState>(initialAuthState);
 
   const { updateReady, updating, applyUpdate } = usePwaUpdate();
+  const [lockBusy, setLockBusy] = useState(false);
   const canEdit = useCanEdit();
   // Appearance settings follow the signed-in user (stored in their profile).
   usePreferencesSync(authStatus.confirmed && authStatus.authenticated && profilePrefs !== undefined, profilePrefs);
@@ -188,9 +189,10 @@ function AppContent() {
 
   // On the lock screen there is nothing to lose, so take a waiting update at
   // once: nobody signs in to an outdated build.
+  // Not mid sign-in, though: a reload would drop it.
   useEffect(() => {
-    if (updateReady && isLocked) applyUpdate();
-  }, [updateReady, isLocked, applyUpdate]);
+    if (updateReady && isLocked && !lockBusy) applyUpdate();
+  }, [updateReady, isLocked, lockBusy, applyUpdate]);
 
   /**
    * Asks the server who is signed in. Only an answer decides that: an error
@@ -412,7 +414,7 @@ function AppContent() {
             </div>
           }
         >
-          <LockScreen onUnlocked={checkAuth} authMode={authStatus.auth_mode} />
+          <LockScreen onUnlocked={checkAuth} authMode={authStatus.auth_mode} onBusyChange={setLockBusy} />
         </Suspense>
       );
     } else {

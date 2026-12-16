@@ -256,7 +256,7 @@ describe("LockScreen Component", () => {
 
     await waitFor(() => {
       expect(beginSpy).toHaveBeenCalledWith("owner@example.com");
-      expect(assertSpy).toHaveBeenCalledWith({ challenge: "Y2hhbGxlbmdl" });
+      expect(assertSpy).toHaveBeenCalledWith({ challenge: "Y2hhbGxlbmdl" }, expect.any(AbortSignal));
       expect(completeSpy).toHaveBeenCalledWith({
         username: "cognito-u1",
         email: "owner@example.com",
@@ -289,5 +289,51 @@ describe("LockScreen Component", () => {
       expect((screen.getByRole("button", { name: /Use a passkey/i }) as HTMLButtonElement).disabled).toBe(false);
     });
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("aborts a pending passkey prompt when the screen goes away", async () => {
+    const onUnlocked = vi.fn();
+    vi.spyOn(webauthn, "isPasskeySupported").mockReturnValue(true);
+    vi.spyOn(api.auth, "cognitoPasskeyBegin").mockResolvedValueOnce({
+      session: "pk-sess",
+      username: "owner@example.com",
+      options: { challenge: "Y2hhbGxlbmdl" },
+    });
+    let seen: AbortSignal | undefined;
+    vi.spyOn(webauthn, "getPasskeyAssertion").mockImplementation(
+      (_options, signal) =>
+        new Promise((_resolve, reject) => {
+          seen = signal;
+          signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+        })
+    );
+    const completeSpy = vi.spyOn(api.auth, "cognitoPasskeyComplete");
+
+    const view = render(<LockScreen onUnlocked={onUnlocked} authMode="cognito" />);
+    fireEvent.change(screen.getByLabelText("Email address"), { target: { value: "owner@example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: /Use a passkey/i }));
+    await waitFor(() => expect(seen).toBeDefined());
+    expect(seen?.aborted).toBe(false);
+
+    view.unmount();
+    await Promise.resolve();
+
+    expect(seen?.aborted).toBe(true);
+    expect(completeSpy).not.toHaveBeenCalled();
+    expect(onUnlocked).not.toHaveBeenCalled();
+  });
+
+  it("reports when a sign-in is under way", async () => {
+    vi.spyOn(webauthn, "isPasskeySupported").mockReturnValue(true);
+    vi.spyOn(api.auth, "cognitoPasskeyBegin").mockReturnValue(new Promise(() => {}));
+    const onBusyChange = vi.fn();
+
+    const view = render(<LockScreen onUnlocked={vi.fn()} authMode="cognito" onBusyChange={onBusyChange} />);
+    fireEvent.change(screen.getByLabelText("Email address"), { target: { value: "owner@example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: /Use a passkey/i }));
+    await waitFor(() => expect(onBusyChange).toHaveBeenLastCalledWith(true));
+
+    view.unmount();
+    expect(onBusyChange).toHaveBeenLastCalledWith(false);
   });
 });

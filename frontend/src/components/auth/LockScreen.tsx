@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   KeyRound,
   Eye,
@@ -43,6 +43,8 @@ interface LockScreenProps {
   onUnlocked: () => void;
   isInitialSetup?: boolean;
   authMode?: "cognito" | "master_password" | "unconfigured";
+  /** Reports whether a sign-in request is in flight, so the app can hold off on reloads. */
+  onBusyChange?: (busy: boolean) => void;
 }
 
 type CognitoStep =
@@ -230,6 +232,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
   onUnlocked,
   isInitialSetup = false,
   authMode = "master_password",
+  onBusyChange,
 }) => {
   // Master passphrase state
   const [password, setPassword] = useState("");
@@ -257,6 +260,19 @@ export const LockScreen: React.FC<LockScreenProps> = ({
   const [passkeyLoading, setPasskeyLoading] = useState(false);
   const passkeySupported = isPasskeySupported();
   const anyLoading = isLoading || passkeyLoading;
+
+  // The browser's passkey prompt outlives this screen unless it is aborted.
+  const passkeyAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => passkeyAbortRef.current?.abort(), []);
+
+  const onBusyChangeRef = useRef(onBusyChange);
+  useEffect(() => {
+    onBusyChangeRef.current = onBusyChange;
+  });
+  useEffect(() => {
+    onBusyChangeRef.current?.(anyLoading);
+  }, [anyLoading]);
+  useEffect(() => () => onBusyChangeRef.current?.(false), []);
 
   const resetCognitoFlow = (errorMessage: string | null = null) => {
     setCognitoStep("login");
@@ -361,24 +377,33 @@ export const LockScreen: React.FC<LockScreenProps> = ({
       return;
     }
 
+    passkeyAbortRef.current?.abort();
+    const controller = new AbortController();
+    passkeyAbortRef.current = controller;
+    const { signal } = controller;
+
     setPasskeyLoading(true);
     setError(null);
 
     try {
       const begin = await api.auth.cognitoPasskeyBegin(cleanEmail);
-      const credential = await getPasskeyAssertion(begin.options);
+      if (signal.aborted) return;
+      const credential = await getPasskeyAssertion(begin.options, signal);
+      if (signal.aborted) return;
       const res = await api.auth.cognitoPasskeyComplete({
         username: begin.username,
         email: cleanEmail,
         session: begin.session,
         credential,
       });
+      if (signal.aborted) return;
       applyCognitoResponse(res, cleanEmail);
     } catch (err: any) {
-      if (isPasskeyCancelledError(err)) return;
+      if (signal.aborted || isPasskeyCancelledError(err)) return;
       setError(err?.message || "Unable to sign in with a passkey.");
     } finally {
-      setPasskeyLoading(false);
+      // Aborted means unmounted (or superseded): nothing left to update.
+      if (!signal.aborted) setPasskeyLoading(false);
     }
   };
 

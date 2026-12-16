@@ -266,32 +266,73 @@ async function toApiError(res: Response): Promise<ApiError> {
   return new ApiError(message, res.status, code, fieldErrors);
 }
 
+// One refresh serves every request that hits a 401 at the same moment.
+let refreshInFlight: Promise<boolean> | null = null;
+
+/** Renews the session from the refresh cookie. True when the server accepted it. */
+function refreshSession(signal?: AbortSignal | null): Promise<boolean> {
+  if (!refreshInFlight) {
+    refreshInFlight = fetch(`${API_BASE}/auth/refresh`, {
+      method: "POST",
+      credentials: "same-origin",
+      // Shared by callers, so one caller's abort must not cancel it for the rest.
+    })
+      .then((r) => r.ok)
+      .catch(() => false)
+      .finally(() => {
+        refreshInFlight = null;
+      });
+  }
+  if (!signal) return refreshInFlight;
+  // Honour the caller's own abort without cancelling the shared request.
+  const shared = refreshInFlight;
+  return new Promise<boolean>((resolve, reject) => {
+    if (signal.aborted) return reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+    const onAbort = () => reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    shared.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
+}
+
 /**
  * Sends a request with auth, the retry policy, and the app-wide handling of 401,
  * 409 write conflicts and 403 role errors. Resolves with the successful
  * Response; throws ApiError for any other non-2xx status.
  */
 async function send(path: string, init: RequestInit = {}): Promise<Response> {
-  const token = getStoredToken();
   const method = (init.method ?? "GET").toUpperCase();
-  const headers: Record<string, string> = {
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    ...(init.headers as Record<string, string> | undefined),
+
+  // Headers are built per call so a retry after a refresh reads the current token.
+  const attemptRequest = async (): Promise<Response> => {
+    const token = getStoredToken();
+    const headers: Record<string, string> = {
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(init.headers as Record<string, string> | undefined),
+    };
+    let r: Response;
+    for (let attempt = 1; ; attempt++) {
+      r = await fetch(`${API_BASE}${path}`, {
+        credentials: "same-origin",
+        ...init,
+        method,
+        headers,
+      });
+      if (attempt >= retryPolicy.maxAttempts || !isRetryable(r.status, method)) break;
+      await sleep(retryDelayMs(attempt, r.headers.get("Retry-After")), init.signal);
+    }
+    return r;
   };
 
-  let res: Response;
-  for (let attempt = 1; ; attempt++) {
-    res = await fetch(`${API_BASE}${path}`, {
-      credentials: "same-origin",
-      ...init,
-      method,
-      headers,
-    });
-    if (attempt >= retryPolicy.maxAttempts || !isRetryable(res.status, method)) break;
-    await sleep(retryDelayMs(attempt, res.headers.get("Retry-After")), init.signal);
+  let res = await attemptRequest();
+
+  const canRefresh = !path.startsWith("/auth/");
+  // The access token lives an hour; the refresh cookie far longer. Renew quietly
+  // and retry once before sending the person to the lock screen.
+  if (res.status === 401 && canRefresh && (await refreshSession(init.signal))) {
+    res = await attemptRequest();
   }
 
-  if (res.status === 401 && !path.startsWith("/auth/")) {
+  if (res.status === 401 && canRefresh) {
     setStoredToken(null);
     if (onUnauthorizedCallback) {
       onUnauthorizedCallback();
