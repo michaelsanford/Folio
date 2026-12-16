@@ -4,7 +4,7 @@ import logging
 
 import pytest
 
-from app.core.logging import RequestContextMiddleware
+import app.core.logging as app_logging
 
 SCOPE = {"type": "http", "method": "GET", "path": "/x", "headers": [], "client": ("1.2.3.4", 1)}
 
@@ -36,7 +36,7 @@ def _run(app, send):
     async def receive():
         return {"type": "http.request", "body": b"", "more_body": False}
 
-    asyncio.run(RequestContextMiddleware(app)(dict(SCOPE), receive, send))
+    asyncio.run(app_logging.RequestContextMiddleware(app)(dict(SCOPE), receive, send))
 
 
 def test_access_record_emitted_before_final_body(access_records):
