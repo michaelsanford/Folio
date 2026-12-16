@@ -9,7 +9,7 @@ import re
 from datetime import datetime, timedelta
 
 import pytest
-from sqlalchemy import event, func, literal_column, or_
+from sqlalchemy import event, func, or_
 
 from app.models.account import Account, AccountType
 from app.models.category import Category, CategoryType

@@ -17,7 +17,7 @@ from jwt.exceptions import PyJWKClientConnectionError
 
 from app.core import security
 from app.core.config import MASTER_HASH_FILENAME, Settings, settings
-from app.core.logging import JsonFormatter, log_event, request_id_from_headers
+import app.core.logging as app_logging
 from app.core.rate_limit import SlidingWindowLimiter, client_key
 from app.core.database import get_db
 from app.main import app
@@ -236,9 +236,9 @@ def test_health_reports_503_when_the_database_fails():
 
 def test_request_id_comes_from_the_lambda_request_context():
     headers = {"x-amzn-request-context": json.dumps({"requestId": "req-123"})}
-    assert request_id_from_headers(headers) == "req-123"
-    assert request_id_from_headers({"x-amzn-trace-id": "Root=1-abc"}) == "Root=1-abc"
-    assert len(request_id_from_headers({})) == 32
+    assert app_logging.request_id_from_headers(headers) == "req-123"
+    assert app_logging.request_id_from_headers({"x-amzn-trace-id": "Root=1-abc"}) == "Root=1-abc"
+    assert len(app_logging.request_id_from_headers({})) == 32
 
 
 def test_response_carries_the_request_id(client):
@@ -252,12 +252,12 @@ def test_json_formatter_includes_event_and_fields():
 
     class Capture(logging.Handler):
         def emit(self, record):
-            captured.append(JsonFormatter().format(record))
+            captured.append(app_logging.JsonFormatter().format(record))
 
     handler = Capture()
     record_logger.addHandler(handler)
     try:
-        log_event(record_logger, logging.ERROR, "write_conflict", "boom", path="/x")
+        app_logging.log_event(record_logger, logging.ERROR, "write_conflict", "boom", path="/x")
     finally:
         record_logger.removeHandler(handler)
     payload = json.loads(captured[0])

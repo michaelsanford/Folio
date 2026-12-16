@@ -1,5 +1,7 @@
 import re
 
+import re2
+
 from app.services.categorization.normalizer import normalize_payee
 
 GENERIC_BANK_PAYEES: frozenset[str] = frozenset(
@@ -84,7 +86,10 @@ GENERIC_BANK_NOTES: frozenset[str] = frozenset(
     }
 )
 
-_TRAILING_PAYEE_REF_RE = re.compile(r"(?:\s*#\s*\d+|\s*-\s*\d+|\s+\d{3,})+$")
+# RE2 runs in linear time: this repeated group is ambiguous and backtracks
+# polynomially on long runs of spaces. \p{Nd} keeps Python's Unicode \d; the
+# input is whitespace-collapsed first, so ASCII \s is equivalent here.
+_TRAILING_PAYEE_REF_RE = re2.compile(r"(?:\s*#\s*\p{Nd}+|\s*-\s*\p{Nd}+|\s+\p{Nd}{3,})+$")
 
 _NOTE_WRAPPER_PREFIXES: tuple[re.Pattern[str], ...] = (
     re.compile(r"^WWW\s+PAYMENT\s*-\s*\d*\s*", re.IGNORECASE),

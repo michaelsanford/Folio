@@ -45,7 +45,8 @@ def test_closing_a_year_locks_its_transactions(client, db_session, ledger, sampl
     edit = client.put(f"/api/transactions/{old.id}", json={"notes": "late fix"})
     assert edit.status_code == 409
     assert edit.json()["detail"]["code"] == "period_closed"
-    assert client.delete(f"/api/transactions/{old.id}").status_code == 409
+    delete_old = client.delete(f"/api/transactions/{old.id}")
+    assert delete_old.status_code == 409
     backdated = client.post("/api/transactions", json={
         "account_id": sample_checking_account.id,
         "transaction_date": f"{PAST}-12-31T12:00:00",

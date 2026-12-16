@@ -235,8 +235,10 @@ def test_virtual_budget_id_is_stable_and_writable(client, db_session):
 
     # Deleting from a never-saved month is a no-op, not a 404.
     other = client.get("/api/budgets/2026/7").json()
-    assert client.delete(f"/api/budgets/{other['id']}/items/{cat_id}").status_code == 200
-    assert client.put("/api/budgets/not-a-budget", json={}).status_code == 404
+    deleted_item = client.delete(f"/api/budgets/{other['id']}/items/{cat_id}")
+    assert deleted_item.status_code == 200
+    missing_budget = client.put("/api/budgets/not-a-budget", json={})
+    assert missing_budget.status_code == 404
 
 
 def test_rollover_chain_spans_several_months(client, db_session):

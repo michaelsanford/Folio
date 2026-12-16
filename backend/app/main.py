@@ -1,9 +1,9 @@
-import logging
+from logging import ERROR, getLogger
 from contextlib import asynccontextmanager
 from ipaddress import ip_address
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.datastructures import MutableHeaders
@@ -55,7 +55,7 @@ from app.api.people import router as people_router  # noqa: E402
 from app.api.periods import router as periods_router  # noqa: E402
 from app.core.period_lock import PeriodClosedError  # noqa: E402 - also registers the lock listener
 
-logger = logging.getLogger("folio.app")
+logger = getLogger("folio.app")
 
 
 
@@ -163,7 +163,7 @@ async def handle_unhandled_exception(request: Request, exc: Exception):
     """Log every unhandled error once, with its traceback; never leak details."""
     log_event(
         logger,
-        logging.ERROR,
+        ERROR,
         EVENT_HTTP_5XX,
         f"Unhandled error on {request.method} {request.url.path}",
         exc_info=(type(exc), exc, exc.__traceback__),

@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from app.core import security_headers as sh
 from app.core.config import settings
-from app.core.logging import JsonFormatter
+import app.core.logging as app_logging
 from app.main import app
 
 EVERY_MODE_HEADERS = {
@@ -144,9 +144,12 @@ def test_build_csp_stays_importable_from_main():
 
 def test_permissions_policy_denies_all_but_allowed_self_features():
     entries = dict(e.split("=", 1) for e in sh.PERMISSIONS_POLICY.split(", "))
-    assert entries.pop("clipboard-write") == "(self)"
-    assert entries.pop("publickey-credentials-create") == "(self)"
-    assert entries.pop("publickey-credentials-get") == "(self)"
+    clipboard_write = entries.pop("clipboard-write")
+    credentials_create = entries.pop("publickey-credentials-create")
+    credentials_get = entries.pop("publickey-credentials-get")
+    assert clipboard_write == "(self)"
+    assert credentials_create == "(self)"
+    assert credentials_get == "(self)"
     assert entries["camera"] == "()" and entries["fullscreen"] == "()"
     assert set(entries.values()) == {"()"}
 
@@ -192,7 +195,7 @@ def test_head_health_check(unauthenticated_client):
 class _Capture(logging.Handler):
     def __init__(self):
         super().__init__()
-        self.setFormatter(JsonFormatter())
+        self.setFormatter(app_logging.JsonFormatter())
         self.lines: list[dict] = []
 
     def emit(self, record):
@@ -254,12 +257,10 @@ def test_unhandled_error_is_logged_as_500(boom_client, access_log):
 
 
 def test_uvicorn_loggers_go_through_the_json_handler():
-    from app.core.logging import configure_logging
-
     for name in ("uvicorn", "uvicorn.error"):
         logging.getLogger(name).addHandler(logging.StreamHandler())
         logging.getLogger(name).propagate = False
-    configure_logging()
+    app_logging.configure_logging()
     for name in ("uvicorn", "uvicorn.error"):
         server_logger = logging.getLogger(name)
         assert server_logger.handlers == [] and server_logger.propagate is True
@@ -277,4 +278,4 @@ def test_head_on_the_spa_shell_is_allowed(unauthenticated_client):
 def test_uvicorn_color_message_is_not_logged():
     record = logging.LogRecord("uvicorn.error", logging.INFO, "", 0, "Started", None, None)
     record.color_message = "\x1b[1mStarted\x1b[0m"
-    assert "color_message" not in json.loads(JsonFormatter().format(record))
+    assert "color_message" not in json.loads(app_logging.JsonFormatter().format(record))

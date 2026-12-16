@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from app.core import clock
 from app.core.actor import Actor, attribution_labels, require_owner
 from app.core.database import get_db
+from app.core.log_safety import safe
 from app.core.period_lock import closed_through_year
 from app.core.visibility import can_see_all, unrestricted
 from app.models.period_closure import PeriodClosure
@@ -139,7 +140,7 @@ def close_year(
         row.row_counts = archive.row_counts
         db.commit()
     except Exception as exc:
-        logger.exception("Archiving %s failed", year)
+        logger.exception("Archiving %s failed", safe(year))
         db.rollback()
         failed = db.get(PeriodClosure, year)
         if failed is not None:
@@ -157,7 +158,7 @@ def close_year(
         ) from exc
 
     db.refresh(row)
-    logger.info("Closed %s (%s transactions archived)", year, archive.row_counts.get("transactions"))
+    logger.info("Closed %s (%s transactions archived)", safe(year), safe(archive.row_counts.get("transactions")))
     return _closure_response(row, attribution_labels(db, [row.closed_by]))
 
 
@@ -193,7 +194,7 @@ def download_year_archive(year: int, db: Session = Depends(get_db)):
     except FileNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "no_archive", f"The archive of {year} is missing.") from exc
     except Exception as exc:
-        logger.exception("Reading the archive of %s failed", year)
+        logger.exception("Reading the archive of %s failed", safe(year))
         raise _error(
             status.HTTP_503_SERVICE_UNAVAILABLE, "archive_unavailable", "The archive couldn't be read. Please try again."
         ) from exc

@@ -14,16 +14,19 @@ while a listing trades (see ``market_hours``), never more than once per
 """
 import logging
 import math
+import re
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
+from urllib.parse import quote as url_quote
 
 import httpx
 from sqlalchemy import and_, func
 from sqlalchemy.orm import Session
 
+from app.core.log_safety import safe
 from app.core.money import from_cents, to_cents
 from app.models.account import Account, AccountType
 from app.models.investment import AssetClass, PriceQuote, QuoteSource, Security
@@ -253,29 +256,41 @@ def parse_yahoo_chart(symbol: str, data: dict) -> tuple[Quote | None, str | None
     return quote, None
 
 
+_TICKER_RE = re.compile(r"[A-Za-z0-9^][A-Za-z0-9.\-=^]{0,19}")
+
+
+def is_valid_ticker(symbol: object) -> bool:
+    """Plain ticker characters only (``VFV.TO``, ``^GSPC``, ``CAD=X``, ``BRK-B``)."""
+    return isinstance(symbol, str) and _TICKER_RE.fullmatch(symbol) is not None
+
+
 def fetch_yahoo_quote(
     symbol: str,
     timeout: float = PER_REQUEST_TIMEOUT_SECONDS,
     client: httpx.Client | None = None,
 ) -> tuple[Quote | None, str | None]:
     """Yahoo Finance delayed quote, or (None, reason)."""
+    if not is_valid_ticker(symbol):
+        return None, "invalid symbol"
     try:
-        resp = (client or get_http_client()).get(YAHOO_CHART_URL.format(symbol=symbol), timeout=timeout)
+        resp = (client or get_http_client()).get(
+            YAHOO_CHART_URL.format(symbol=url_quote(symbol, safe="")), timeout=timeout
+        )
     except Exception as e:
-        logger.warning("Yahoo quote for %s failed: %s", symbol, e)
+        logger.warning("Yahoo quote for %s failed: %s", safe(symbol), safe(e))
         return None, f"Yahoo: {type(e).__name__}"
     if resp.status_code == 404:
         return None, "not found"
     if resp.status_code != 200:
-        logger.warning("Yahoo quote for %s returned HTTP %s", symbol, resp.status_code)
+        logger.warning("Yahoo quote for %s returned HTTP %s", safe(symbol), safe(resp.status_code))
         return None, f"Yahoo: HTTP {resp.status_code}"
     try:
         quote, reason = parse_yahoo_chart(symbol, resp.json())
     except Exception as e:
-        logger.warning("Yahoo quote for %s could not be read: %s", symbol, e)
+        logger.warning("Yahoo quote for %s could not be read: %s", safe(symbol), safe(e))
         return None, "Yahoo: unreadable response"
     if quote is None:
-        logger.info("Yahoo had no quote for %s: %s", symbol, reason)
+        logger.info("Yahoo had no quote for %s: %s", safe(symbol), safe(reason))
     return quote, reason
 
 
@@ -321,15 +336,15 @@ def fetch_tmx_quote(
     try:
         resp = (client or get_http_client()).post(TMX_GRAPHQL_URL, json=body, headers=TMX_HEADERS, timeout=timeout)
     except Exception as e:
-        logger.warning("TMX quote for %s failed: %s", symbol, e)
+        logger.warning("TMX quote for %s failed: %s", safe(symbol), safe(e))
         return None, f"TMX: {type(e).__name__}"
     if resp.status_code != 200:
-        logger.warning("TMX quote for %s returned HTTP %s", symbol, resp.status_code)
+        logger.warning("TMX quote for %s returned HTTP %s", safe(symbol), safe(resp.status_code))
         return None, f"TMX: HTTP {resp.status_code}"
     try:
         return parse_tmx_quote(symbol, resp.json())
     except Exception as e:
-        logger.warning("TMX quote for %s could not be read: %s", symbol, e)
+        logger.warning("TMX quote for %s could not be read: %s", safe(symbol), safe(e))
         return None, "TMX: unreadable response"
 
 
@@ -353,7 +368,7 @@ def fetch_security_quote(
         if quote is not None:
             return QuoteResult(quote=quote, resolved_symbol=symbol)
         result.reasons.append(f"{symbol} (TMX): {reason}")
-    logger.warning("No quote for %s: %s", candidates[0] if candidates else "?", result.reason)
+    logger.warning("No quote for %s: %s", safe(candidates[0] if candidates else "?"), safe(result.reason))
     return result
 
 

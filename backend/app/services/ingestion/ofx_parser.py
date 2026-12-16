@@ -1,4 +1,5 @@
 import io
+import logging
 import re
 from datetime import datetime
 from sqlalchemy.orm import Session
@@ -25,6 +26,8 @@ from app.services.categorization.transfer_matcher import (
     annotate_in_batch_transfers,
     apply_potential_transfers,
 )
+
+logger = logging.getLogger("folio.ofx")
 
 
 def _iso_currency(value: object) -> str | None:
@@ -105,8 +108,9 @@ def _extract_ofx_statements(raw_bytes: bytes) -> list[dict]:
             )
         if extracted:
             return extracted
-    except Exception:
-        pass
+    except Exception as exc:
+        # The structured parser failed on this file; the regex fallback below handles it.
+        logger.debug("OFX structured parse failed, using regex fallback: %s", exc)
 
     # Fallback regex parser for non-standard SGML OFX files
     text = raw_bytes.decode("latin-1", errors="ignore")

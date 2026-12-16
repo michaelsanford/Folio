@@ -1,7 +1,7 @@
 import csv
 import re
 from collections import Counter
-from datetime import date, datetime
+from datetime import datetime
 from sqlalchemy.orm import Session
 from app.core import clock
 from app.core.config import settings

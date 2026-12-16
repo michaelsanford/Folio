@@ -185,8 +185,9 @@ def test_viewer_can_manage_own_passkeys_and_disabled_is_blocked(cognito_passkey_
     mock_cognito.start_web_authn_registration.return_value = {
         "CredentialCreationOptions": {"challenge": "abc"}
     }
-    assert viewer.post("/api/me/passkeys/register/begin").status_code == 200
-    assert (
+    begin = viewer.post("/api/me/passkeys/register/begin")
+    assert begin.status_code == 200
+    complete = (
         viewer.post(
             "/api/me/passkeys/register/complete",
             json={
@@ -197,10 +198,11 @@ def test_viewer_can_manage_own_passkeys_and_disabled_is_blocked(cognito_passkey_
                     "response": {"clientDataJSON": "a", "attestationObject": "b"},
                 }
             },
-        ).status_code
-        == 201
+        )
     )
-    assert viewer.delete("/api/me/passkeys/c1").status_code == 204
+    assert complete.status_code == 201
+    removed = viewer.delete("/api/me/passkeys/c1")
+    assert removed.status_code == 204
 
     disabled = switch("disabled-sub", "disabled@example.com")
     blocked = disabled.get("/api/me/passkeys")
@@ -222,8 +224,10 @@ def test_passkeys_when_cognito_disabled(db_session, monkeypatch):
             res = client.get("/api/me/passkeys")
             assert res.status_code == 200
             assert res.json() == {"enabled": False, "passkeys": []}
-            assert client.post("/api/me/passkeys/register/begin").status_code == 400
-            assert client.delete("/api/me/passkeys/cred-1").status_code == 400
+            begin = client.post("/api/me/passkeys/register/begin")
+            assert begin.status_code == 400
+            removed = client.delete("/api/me/passkeys/cred-1")
+            assert removed.status_code == 400
     finally:
         app.dependency_overrides.clear()
 
@@ -234,7 +238,7 @@ def test_passkeys_when_cognito_disabled(db_session, monkeypatch):
         ("WebAuthnNotEnabledException", 400, "not enabled"),
         ("WebAuthnChallengeNotFoundException", 400, "expired"),
         ("WebAuthnRelyingPartyMismatchException", 400, "site address"),
-        ("WebAuthnCredentialNotSupportedException", 400, "not supported" if False else "isn't supported"),
+        ("WebAuthnCredentialNotSupportedException", 400, "isn't supported"),
         ("ResourceNotFoundException", 404, "already removed"),
         ("NotAuthorizedException", 401, "session expired"),
     ],

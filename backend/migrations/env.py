@@ -1,3 +1,4 @@
+import importlib
 import os
 from logging.config import fileConfig
 
@@ -7,8 +8,11 @@ from alembic import context
 
 from app.core.config import settings
 from app.core.database import Base, build_engine, dsql_engine
-import app.core.migrations  # noqa: F401 - registers Alembic's serverless-database dialect
-import app.models  # noqa: F401 - registers every model with Base metadata
+
+# Imported for their side effects: the first registers Alembic's serverless-database
+# dialect, the second registers every model with Base.metadata.
+importlib.import_module("app.core.migrations")
+importlib.import_module("app.models")
 
 config = context.config
 

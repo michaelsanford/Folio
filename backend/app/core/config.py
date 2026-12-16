@@ -25,8 +25,9 @@ def _load_or_create_key(key_file: Path) -> str:
         existing = key_file.read_text(encoding="utf-8").strip()
         if existing:
             return existing
-    except OSError:
-        pass
+    except OSError as exc:
+        # No readable key file yet (or unreadable): fall through and mint one.
+        logging.getLogger("folio.config").debug("Session key file not readable: %s", exc)
 
     key = secrets.token_hex(32)
     try:
@@ -39,8 +40,9 @@ def _load_or_create_key(key_file: Path) -> str:
             return key_file.read_text(encoding="utf-8").strip() or key
         except OSError:
             return key
-    except OSError:
-        pass
+    except OSError as exc:
+        # Unwritable directory: the in-memory key still works for this process.
+        logging.getLogger("folio.config").debug("Session key file not writable: %s", exc)
     return key
 
 
@@ -294,15 +296,14 @@ class Settings(BaseSettings):
 
 settings = Settings()
 
-_s3_ignored_warned = False
+_warn_state = {"s3_ignored": False}
 
 
 def warn_ignored_s3_bucket(current: Settings = settings) -> bool:
     """Log once that S3_BUCKET_NAME is ignored outside Lambda. Returns whether it warned."""
-    global _s3_ignored_warned
-    if _s3_ignored_warned or not current.S3_BUCKET_NAME or is_lambda_runtime():
+    if _warn_state["s3_ignored"] or not current.S3_BUCKET_NAME or is_lambda_runtime():
         return False
-    _s3_ignored_warned = True
+    _warn_state["s3_ignored"] = True
     logging.getLogger("folio.config").warning(
         "S3_BUCKET_NAME is set but ignored: archives go to S3 only on AWS Lambda. "
         "Docker and local runs keep them in the data directory."

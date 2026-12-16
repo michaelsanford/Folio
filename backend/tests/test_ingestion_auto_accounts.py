@@ -2,7 +2,6 @@
 import io
 
 import pytest
-from sqlalchemy import create_engine
 
 from app.models.account import Account, AccountType
 from app.models.transaction import Transaction

@@ -5,6 +5,7 @@ from functools import lru_cache
 import re2
 from sqlalchemy.orm import Session, selectinload
 
+from app.core.log_safety import safe
 from app.core.money import to_cents
 from app.models.category import Category
 from app.models.rule import CategorizationRule, RulePatternType
@@ -49,7 +50,7 @@ def _compile_pattern(pattern: str) -> re2._Regexp | None:
     try:
         return re2.compile(pattern, _re2_options())
     except re2.error:
-        logger.warning("Ignoring categorization regex that cannot be compiled: %r", pattern[:60])
+        logger.warning("Ignoring categorization regex that cannot be compiled: %r", safe(pattern[:60]))
         return None
 
 
