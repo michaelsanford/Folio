@@ -167,13 +167,17 @@ export async function createPasskeyCredential(optionsJson: WebAuthnJson): Promis
 }
 
 /** Sign a WebAuthn assertion challenge from Cognito CREDENTIAL_REQUEST_OPTIONS JSON. */
-export async function getPasskeyAssertion(optionsJson: WebAuthnJson): Promise<WebAuthnJson> {
+export async function getPasskeyAssertion(
+  optionsJson: WebAuthnJson,
+  signal?: AbortSignal
+): Promise<WebAuthnJson> {
   if (!isPasskeySupported()) {
     throw new Error("Passkeys aren't supported in this browser.");
   }
   const publicKey = toRequestOptions(optionsJson);
   const credential = (await navigator.credentials.get({
     publicKey,
+    signal,
   })) as CredentialWithOptionalJson | null;
   if (!credential) {
     throw new DOMException("Passkey sign-in was cancelled.", "AbortError");

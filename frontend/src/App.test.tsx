@@ -191,6 +191,43 @@ describe("App start-up", () => {
     expect(api.auth.getStatus).toHaveBeenCalledTimes(1);
   });
 
+
+  it("renews an expired session quietly and never shows the sign-in screen", async () => {
+    localStorage.setItem(HINT_KEY, JSON.stringify({ auth_mode: "cognito" }));
+    vi.mocked(api.getBootstrap).mockRestore();
+    const status = vi.spyOn(api.auth, "getStatus").mockResolvedValue(signedIn);
+    let bootstraps = 0;
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        calls.push(url);
+        const json = (code: number, body: unknown) =>
+          new Response(JSON.stringify(body), { status: code, headers: { "Content-Type": "application/json" } });
+        if (url.startsWith("/api/bootstrap")) return ++bootstraps === 1 ? json(401, { detail: "Unauthorized" }) : json(200, bootstrap);
+        if (url === "/api/auth/refresh") return json(200, { authenticated: true });
+        return json(404, {});
+      })
+    );
+    let sawLockScreen = false;
+    const observer = new MutationObserver(() => {
+      if (document.body.textContent?.includes("Sign in with your invited account")) sawLockScreen = true;
+    });
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+
+    try {
+      render(<App />);
+      await waitFor(() => expect(screen.getAllByText("RBC Chequing").length).toBeGreaterThan(0));
+    } finally {
+      observer.disconnect();
+      vi.unstubAllGlobals();
+    }
+    expect(sawLockScreen).toBe(false);
+    expect(calls.filter((u) => u.startsWith("/api/bootstrap"))).toHaveLength(2);
+    expect(calls).toContain("/api/auth/refresh");
+    expect(status).not.toHaveBeenCalled();
+  });
+
   it("skips the status call when a hinted session loads directly", async () => {
     localStorage.setItem(HINT_KEY, JSON.stringify({ auth_mode: "cognito" }));
     vi.spyOn(api.auth, "getStatus").mockResolvedValue(signedIn);
