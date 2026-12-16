@@ -357,7 +357,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                   strokeWidth={1.75}
                   aria-hidden="true"
                 />
-                <span className="max-w-full text-center leading-tight text-[0.875rem] [overflow-wrap:anywhere]">{item.label}</span>
+                <span className="max-w-full text-center leading-tight text-[clamp(0.6875rem,3.3vw,0.875rem)] [overflow-wrap:anywhere]">{item.label}</span>
               </button>
             );
           })}

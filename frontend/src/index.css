@@ -1144,6 +1144,14 @@ summary,
   border-radius: 4px;
 }
 
+/* A heading or <main> that receives focus on a page change (tabindex="-1")
+   is only a landing spot for screen readers and the keyboard: it can't be
+   activated, so it shows no ring. Controls keep theirs. */
+h1[tabindex="-1"]:focus-visible,
+main[tabindex="-1"]:focus-visible {
+  outline: none;
+}
+
 /* Selection */
 ::selection {
   background-color: var(--accent-primary);
