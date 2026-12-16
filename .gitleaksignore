@@ -5,3 +5,7 @@
 # and so did the first wording of this comment. No secret was committed.
 481ee4f4e3d7114d7955bf36db08da28aaec9b1a:backend/tests/test_household_clock.py:generic-api-key:73
 38320a215bf26e20bb9c9f1001c842b8b6b1c2c3:.gitleaksignore:generic-api-key:4
+# The same two findings under the commit ids they got when the audit PR was
+# rebased onto main.
+9eada82af15295d3eb82f4128a910ae35222bdef:backend/tests/test_household_clock.py:generic-api-key:73
+3c7c34afa7967da6af7e83cdc424618095f7d454:.gitleaksignore:generic-api-key:4
