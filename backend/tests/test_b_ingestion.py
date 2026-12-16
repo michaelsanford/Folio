@@ -1,5 +1,6 @@
 """Ingestion correctness: dedup ordinals, row errors, year inference, upload limits,
 statement de-duplication, side-effect-free previews and error handling."""
+from app.core.clock import today as household_today
 import inspect
 import io
 from datetime import date
@@ -208,7 +209,7 @@ def test_pdf_reference_date_comes_from_statement_header():
 
     header = "Statement period: December 1, 2025 to December 31, 2025\nAccount ending 1234"
     assert _statement_reference_date([header]) == date(2025, 12, 31)
-    assert _statement_reference_date(["no dates here"]) == date.today()
+    assert _statement_reference_date(["no dates here"]) == household_today()
 
 
 # ------------------------------------------------------------------ uploads

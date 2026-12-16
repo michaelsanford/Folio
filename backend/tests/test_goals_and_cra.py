@@ -1,3 +1,4 @@
+from app.core.clock import now_local_naive as household_now
 from datetime import datetime
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
@@ -57,7 +58,7 @@ def test_emergency_fund_calculator_with_exclusions(client: TestClient, db_sessio
     # Create transactions over past 6 months
     # Rent: $2,000/mo * 6 = $12,000
     # Dining: $500/mo * 6 = $3,000
-    now = datetime.now()
+    now = household_now()
     for month_offset in range(1, 4):
         txn_date = datetime(now.year, max(1, now.month - month_offset), 5)
         t1 = Transaction(account_id=acc.id, transaction_date=txn_date, raw_payee="Landlord", amount_cents=-200000)
@@ -94,7 +95,7 @@ def test_cra_contribution_room_summary(client: TestClient, db_session: Session):
     db_session.commit()
 
     # Deposit $3,000 in TFSA in current year
-    curr_year = datetime.now().year
+    curr_year = household_now().year
     txn = Transaction(account_id=tfsa.id, transaction_date=datetime(curr_year, 2, 1), raw_payee="Interac Deposit", amount_cents=300000)
     db_session.add(txn)
     db_session.commit()

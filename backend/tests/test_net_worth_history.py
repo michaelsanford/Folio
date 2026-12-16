@@ -3,7 +3,7 @@
 The previous implementation appended the *current* net worth once per month,
 producing a flat line the user could read as "nothing changed".
 """
-from datetime import datetime
+from app.core.clock import now_local_naive as household_now
 
 import pytest
 from dateutil.relativedelta import relativedelta
@@ -42,12 +42,12 @@ def savings_account(db_session):
 
 def test_history_reflects_actual_growth(client, db_session, savings_account):
     """Three months of deposits must produce three distinct net worth points."""
-    now = datetime.now()
+    now = household_now()
     for months_ago, amount in ((2, 1000.0), (1, 1000.0), (0, 1000.0)):
         _txn(db_session, savings_account, now - relativedelta(months=months_ago), amount)
 
     # Balance is derived from transactions, then history reconstructed from it.
-    from app.api.transactions import recalculate_account_balance
+    from app.services.ledger.transactions import recalculate_account_balance
     recalculate_account_balance(db_session, savings_account.id)
 
     resp = client.post("/api/maintenance/backfill-snapshots?months=6")
@@ -69,10 +69,10 @@ def test_history_is_empty_before_any_snapshot_rather_than_invented(client, db_se
 
 
 def test_snapshot_is_recorded_on_balance_recalculation(client, db_session, savings_account):
-    from app.api.transactions import recalculate_account_balance
+    from app.services.ledger.transactions import recalculate_account_balance
     from app.models.snapshot import AccountBalanceSnapshot
 
-    _txn(db_session, savings_account, datetime.now(), 250.0)
+    _txn(db_session, savings_account, household_now(), 250.0)
     recalculate_account_balance(db_session, savings_account.id)
 
     snaps = db_session.query(AccountBalanceSnapshot).filter(
@@ -82,7 +82,7 @@ def test_snapshot_is_recorded_on_balance_recalculation(client, db_session, savin
     assert snaps[0].balance == pytest.approx(250.0)
 
     # A second recalculation on the same day updates rather than duplicating.
-    _txn(db_session, savings_account, datetime.now(), 100.0)
+    _txn(db_session, savings_account, household_now(), 100.0)
     recalculate_account_balance(db_session, savings_account.id)
     snaps = db_session.query(AccountBalanceSnapshot).filter(
         AccountBalanceSnapshot.account_id == savings_account.id

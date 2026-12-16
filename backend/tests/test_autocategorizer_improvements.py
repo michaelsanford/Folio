@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 
-from app.api.rules import auto_learn_rule, seed_default_rules
+from app.api.rules import seed_default_rules
+from app.services.categorization.rule_learning import auto_learn_rule
 from app.models.category import Category
 from app.models.rule import CategorizationRule
 from app.models.transaction import Transaction, TransactionSplit

@@ -1,4 +1,5 @@
-from datetime import datetime, timedelta
+from app.core.clock import now_local_naive as household_now
+from datetime import timedelta
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 from app.models.account import Account, AccountType, LoanCompounding
@@ -23,7 +24,7 @@ def test_cash_flow_forecast_endpoint(client: TestClient, db_session: Session):
         monthly_payment_cents=180000,
         loan_term_months=300,
         compounding=LoanCompounding.SEMI_ANNUAL,
-        loan_origination_date=datetime.now() - timedelta(days=60),
+        loan_origination_date=household_now() - timedelta(days=60),
     )
     db_session.add_all([checking, mortgage])
     db_session.commit()

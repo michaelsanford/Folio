@@ -1,4 +1,5 @@
 """Tests for mid-life loan terms (balance checkpoints), renewals, and prepayments."""
+from app.core.clock import today as household_today
 from datetime import date, timedelta
 
 import pytest
@@ -306,7 +307,7 @@ def test_prepayment_crud_and_forecast_integration(client, db_session):
     db_session.add(checking)
     db_session.commit()
 
-    today = date.today()
+    today = household_today()
     lump_date = today + timedelta(days=5)
     next_friday = today + timedelta(days=(4 - today.weekday()) % 7 or 7)
 

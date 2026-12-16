@@ -1,5 +1,5 @@
 """A price chosen in the Add holding form is saved with the holding."""
-from datetime import date
+from app.core.clock import today as household_today
 
 from app.models.account import Account, AccountType
 from app.models.investment import PriceQuote, Security
@@ -55,7 +55,7 @@ def test_looked_up_price_never_replaces_a_typed_one(client, db_session):
     sec = Security(symbol="VFV.TO", name="VFV", currency="CAD")
     db_session.add(sec)
     db_session.flush()
-    db_session.add(PriceQuote(security_id=sec.id, as_of_date=date.today(), price_cents=15000, source="MANUAL"))
+    db_session.add(PriceQuote(security_id=sec.id, as_of_date=household_today(), price_cents=15000, source="MANUAL"))
     db_session.commit()
 
     body = _add(client, acc.id, price="160.25", price_source="YAHOO").json()

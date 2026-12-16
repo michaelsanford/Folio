@@ -20,7 +20,7 @@ from app.models.snapshot import AccountBalanceSnapshot
 from app.models.transaction import Transaction, TransactionSplit, TransactionStatus
 from app.api.categories import seed_default_categories
 from app.api.rules import seed_default_rules
-from app.api.transactions import recalculate_account_balance
+from app.services.ledger.transactions import recalculate_account_balance
 from app.services.ledger.transactions import anchor_account_balance
 from app.services.investments.quote_fetcher import revalue_accounts
 from app.services.snapshots.balance_history import backfill_all

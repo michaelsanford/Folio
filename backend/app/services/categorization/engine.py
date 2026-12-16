@@ -5,7 +5,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from app.api.rules import _learned_rules_for, auto_learn_rule, auto_learn_rules_bulk
+from app.services.categorization.rule_learning import _learned_rules_for, auto_learn_rule, auto_learn_rules_bulk
 from app.services.categorization.generic_payees import extract_learnable_pattern
 from app.core.config import settings
 from app.models.category import Category
