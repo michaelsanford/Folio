@@ -9,6 +9,7 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.log_safety import safe
 from app.core.security import require_auth, user_key_from_claims
 from app.models.user_preference import UserPreference
 from app.schemas.preferences import PreferencesResponse, UiPreferences
@@ -29,10 +30,10 @@ def _load_preferences(row: UserPreference, user_key: str) -> UiPreferences:
     try:
         raw = json.loads(row.data)
     except (TypeError, ValueError):
-        logger.warning("Discarding unreadable stored preferences for %s", user_key)
+        logger.warning("Discarding unreadable stored preferences for %s", safe(user_key))
         return UiPreferences()
     if not isinstance(raw, dict):
-        logger.warning("Discarding non-object stored preferences for %s", user_key)
+        logger.warning("Discarding non-object stored preferences for %s", safe(user_key))
         return UiPreferences()
 
     kept: dict = {}
@@ -40,7 +41,7 @@ def _load_preferences(row: UserPreference, user_key: str) -> UiPreferences:
         try:
             UiPreferences.model_validate({name: value})
         except ValidationError:
-            logger.warning("Dropping invalid stored preference %r for %s", name, user_key)
+            logger.warning("Dropping invalid stored preference %s for %s", safe(name), safe(user_key))
             continue
         kept[name] = value
     return UiPreferences.model_validate(kept)

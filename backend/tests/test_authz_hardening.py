@@ -7,7 +7,7 @@ from app.models.account import Account, AccountType
 from app.models.app_user import AppUser
 from app.models.household import HouseholdMember
 from app.models.transaction import Transaction, TransactionSplit
-from tests.test_people_and_roles import as_person, claims_for  # noqa: F401 - fixture
+from tests.test_people_and_roles import as_person  # noqa: F401 - fixture
 
 
 @pytest.fixture
@@ -116,16 +116,22 @@ def test_goal_hides_a_linked_account_the_viewer_cannot_see(as_person, home):
 
 def test_only_owners_manage_household_members(as_person, home):
     blair = as_person("blair-sub", "blair@example.com")
-    assert blair.post("/api/household/members", json={"name": "Eve"}).status_code == 403
-    assert blair.delete(f"/api/household/members/{home['alex']}").status_code == 403
-    assert blair.put(f"/api/household/members/{home['alex']}", json={"name": "Hacked"}).status_code == 403
-    assert blair.put(f"/api/household/members/{home['blair']}", json={"name": "Blair B"}).status_code == 200
+    add_member = blair.post("/api/household/members", json={"name": "Eve"})
+    assert add_member.status_code == 403
+    delete_other = blair.delete(f"/api/household/members/{home['alex']}")
+    assert delete_other.status_code == 403
+    rename_other = blair.put(f"/api/household/members/{home['alex']}", json={"name": "Hacked"})
+    assert rename_other.status_code == 403
+    rename_self = blair.put(f"/api/household/members/{home['blair']}", json={"name": "Blair B"})
+    assert rename_self.status_code == 200
 
     alex = as_person("alex-sub", "alex@example.com")
     created = alex.post("/api/household/members", json={"name": "Kid"})
     assert created.status_code == 201
-    assert alex.put(f"/api/household/members/{created.json()['id']}", json={"name": "Kid 2"}).status_code == 200
-    assert alex.delete(f"/api/household/members/{created.json()['id']}").status_code == 204
+    renamed = alex.put(f"/api/household/members/{created.json()['id']}", json={"name": "Kid 2"})
+    assert renamed.status_code == 200
+    removed = alex.delete(f"/api/household/members/{created.json()['id']}")
+    assert removed.status_code == 204
 
 
 def test_sole_owner_conflict_does_not_disclose_a_count(as_person, home):

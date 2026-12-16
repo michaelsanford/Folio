@@ -24,7 +24,14 @@ from sqlalchemy import Column, Integer, MetaData, String, Table, create_engine, 
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.core.archive_store import ARCHIVE_PREFIX, compress_file, decompress_file, download_archive, upload_archive
+from app.core.archive_store import (
+    ARCHIVE_PREFIX,
+    compress_file,
+    decompress_file,
+    download_archive,
+    safe_path,
+    upload_archive,
+)
 from app.models.account import Account
 from app.models.budget import Budget, BudgetItem
 from app.models.category import Category
@@ -114,14 +121,26 @@ def _local_archive_dir() -> Path:
     return settings.DATA_DIR / "archives"
 
 
+MIN_ARCHIVE_YEAR = 1900
+MAX_ARCHIVE_YEAR = 2200
+
+
+def validated_year(year: int) -> int:
+    """``year`` as a plain int within a sane range, else ValueError."""
+    if isinstance(year, bool) or not isinstance(year, int) or not MIN_ARCHIVE_YEAR <= year <= MAX_ARCHIVE_YEAR:
+        raise ValueError(f"Year must be between {MIN_ARCHIVE_YEAR} and {MAX_ARCHIVE_YEAR}")
+    return int(year)
+
+
 def create_year_archive(db: Session, year: int, closed_by: str | None) -> ArchiveResult:
     """Build, compress, checksum and store the archive of ``year``."""
+    year = validated_year(year)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     name = f"folio-{year}-{stamp}.db.zst"
     key = f"{ARCHIVE_PREFIX}{year}/{name}"
     with tempfile.TemporaryDirectory(prefix="folio-archive-") as tmp:
-        plain = Path(tmp) / f"folio-{year}.db"
-        packed = Path(tmp) / name
+        plain = safe_path(Path(tmp) / f"folio-{year}.db", tmp)
+        packed = safe_path(Path(tmp) / name, tmp)
         counts = build_archive_file(db, year, closed_by, plain)
         compress_file(plain, packed)
         data = packed.read_bytes()
@@ -129,7 +148,7 @@ def create_year_archive(db: Session, year: int, closed_by: str | None) -> Archiv
         if settings.archives_in_s3:
             upload_archive(packed, key, settings.S3_BUCKET_NAME, settings.AWS_REGION)
         else:
-            target = _local_archive_dir() / str(year) / name
+            target = safe_path(_local_archive_dir() / str(year) / name, _local_archive_dir())
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
     return ArchiveResult(key=key, sha256=digest, size=len(data), row_counts=counts)
@@ -141,7 +160,8 @@ def read_year_archive(key: str) -> bytes:
         raise ValueError("Not an archive key")
     if settings.archives_in_s3:
         return download_archive(key, settings.S3_BUCKET_NAME, settings.AWS_REGION)
-    return (_local_archive_dir() / key.removeprefix(ARCHIVE_PREFIX)).read_bytes()
+    target = safe_path(_local_archive_dir() / key.removeprefix(ARCHIVE_PREFIX), _local_archive_dir())
+    return target.read_bytes()
 
 
 def archive_account_ids(data: bytes) -> set[str]:
@@ -149,8 +169,8 @@ def archive_account_ids(data: bytes) -> set[str]:
     import sqlite3
 
     with tempfile.TemporaryDirectory(prefix="folio-archive-read-") as tmp:
-        packed = Path(tmp) / "archive.db.zst"
-        plain = Path(tmp) / "archive.db"
+        packed = safe_path(Path(tmp) / "archive.db.zst", tmp)
+        plain = safe_path(Path(tmp) / "archive.db", tmp)
         packed.write_bytes(data)
         decompress_file(packed, plain)
         conn = sqlite3.connect(plain)

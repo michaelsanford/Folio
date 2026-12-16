@@ -7,7 +7,7 @@ from app.models.account import Account, AccountType
 from app.models.app_user import AppUser
 from app.models.household import HouseholdMember
 from app.models.transaction import Transaction, TransactionSplit
-from tests.test_people_and_roles import as_person, claims_for  # noqa: F401 - fixture
+from tests.test_people_and_roles import as_person  # noqa: F401 - fixture
 
 
 @pytest.fixture
@@ -125,7 +125,8 @@ def test_deleting_a_member_keeps_their_accounts(as_person, household, db_session
         f"/api/accounts/{household['Joint']}", json={"owner_member_ids": [household["alex"], household["kid"]]}
     )
     assert joint_owned.status_code == 200
-    assert alex.delete(f"/api/household/members/{household['kid']}").status_code == 204
+    removed_kid = alex.delete(f"/api/household/members/{household['kid']}")
+    assert removed_kid.status_code == 204
     joint = alex.get(f"/api/accounts/{household['Joint']}").json()
     assert joint["owner_member_ids"] == [household["alex"]]
 

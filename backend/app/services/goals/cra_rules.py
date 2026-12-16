@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import datetime
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 from app.core import clock

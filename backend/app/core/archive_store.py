@@ -13,6 +13,8 @@ from pathlib import Path
 
 from compression import zstd
 
+from app.core.log_safety import safe
+
 logger = logging.getLogger("folio.archives")
 
 ZSTD_LEVEL = 3
@@ -22,6 +24,19 @@ ARCHIVE_STORAGE_CLASS = "GLACIER_IR"
 
 _client_lock = threading.Lock()
 _clients: dict[str, object] = {}
+
+
+def safe_path(path: str | os.PathLike, base: str | os.PathLike) -> Path:
+    """``path`` resolved, and guaranteed to lie inside ``base``.
+
+    Raises ValueError for anything that escapes ``base`` (``..``, symlinks,
+    absolute paths elsewhere) or contains a NUL byte.
+    """
+    resolved = os.path.realpath(path)
+    root = os.path.realpath(base)
+    if "\x00" in resolved or not resolved.startswith(root.rstrip(os.sep) + os.sep):
+        raise ValueError("Path is outside its expected folder")
+    return Path(resolved)
 
 
 def get_s3_client(region: str | None = None):
@@ -64,7 +79,7 @@ def upload_archive(file_path: Path, key: str, bucket_name: str, region: str = "c
             ContentType="application/zstd",
             StorageClass=ARCHIVE_STORAGE_CLASS,
         )
-    logger.info(f"Stored archive s3://{bucket_name}/{key}")
+    logger.info("Stored archive s3://%s/%s", safe(bucket_name), safe(key))
 
 
 def download_archive(key: str, bucket_name: str, region: str = "ca-central-1") -> bytes:

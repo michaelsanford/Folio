@@ -160,9 +160,11 @@ def test_disable_and_remove_go_to_the_identity_provider(as_person, db_session, m
     assert res.status_code == 200 and res.json()["status"] == "DISABLED"
     assert calls == [("enabled", "p@example.com", False)]
 
-    assert owner.delete("/api/people/cognito:p-sub").status_code == 204
+    deleted = owner.delete("/api/people/cognito:p-sub")
+    assert deleted.status_code == 204
     assert calls[-1] == ("delete", "p@example.com")
-    assert owner.delete("/api/people/cognito:owner-sub").status_code == 400  # not yourself
+    self_delete = owner.delete("/api/people/cognito:owner-sub")
+    assert self_delete.status_code == 400  # not yourself
 
 
 def test_link_yourself_to_a_member_once(as_person, db_session):

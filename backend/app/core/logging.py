@@ -18,7 +18,7 @@ here), and its startup/error loggers go through the same JSON handler.
 from __future__ import annotations
 
 import json
-import logging
+import importlib
 import sys
 import time
 import traceback
@@ -26,13 +26,16 @@ import uuid
 from contextvars import ContextVar
 from datetime import datetime, timezone
 
+# The standard library module, loaded by name: this module is itself called ``logging``.
+std_logging = importlib.import_module("logging")
+
 EVENT_WRITE_CONFLICT = "write_conflict"
 EVENT_HTTP_5XX = "http_5xx"
 
 request_id_var: ContextVar[str | None] = ContextVar("folio_request_id", default=None)
 
 # Attributes every LogRecord has; anything else was passed through `extra=`.
-_RESERVED = set(vars(logging.LogRecord("", 0, "", 0, "", None, None))) | {"message", "asctime", "taskName"}
+_RESERVED = set(vars(std_logging.LogRecord("", 0, "", 0, "", None, None))) | {"message", "asctime", "taskName"}
 # Uvicorn passes a copy of each startup message with ANSI colour codes; the
 # plain "message" already carries it.
 _RESERVED.add("color_message")
@@ -41,8 +44,8 @@ _RESERVED.add("color_message")
 _LAMBDA_LEVEL_NAMES = {"WARNING": "WARN", "CRITICAL": "FATAL"}
 
 
-class JsonFormatter(logging.Formatter):
-    def format(self, record: logging.LogRecord) -> str:
+class JsonFormatter(std_logging.Formatter):
+    def format(self, record: std_logging.LogRecord) -> str:
         payload: dict = {
             "timestamp": datetime.fromtimestamp(record.created, tz=timezone.utc).isoformat(),
             # Lambda's application log-level filter understands WARN/FATAL, not WARNING/CRITICAL.
@@ -64,13 +67,13 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(payload, default=str)
 
 
-class _FolioHandler(logging.StreamHandler):
+class _FolioHandler(std_logging.StreamHandler):
     """Marker subclass so configure_logging stays idempotent."""
 
 
-def configure_logging(level: int = logging.INFO) -> None:
+def configure_logging(level: int = std_logging.INFO) -> None:
     """Install the JSON handler on the root logger once, at INFO."""
-    root = logging.getLogger()
+    root = std_logging.getLogger()
     if not any(isinstance(h, _FolioHandler) for h in root.handlers):
         handler = _FolioHandler(sys.stdout)
         handler.setFormatter(JsonFormatter())
@@ -81,25 +84,25 @@ def configure_logging(level: int = logging.INFO) -> None:
     # lifespan) and takes them over: startup and error lines become JSON, and
     # uvicorn's access log is silenced because folio.access replaces it.
     for name in ("uvicorn", "uvicorn.error"):
-        server_logger = logging.getLogger(name)
+        server_logger = std_logging.getLogger(name)
         server_logger.handlers.clear()
         server_logger.propagate = True
         server_logger.disabled = False
-    access_logger = logging.getLogger("uvicorn.access")
+    access_logger = std_logging.getLogger("uvicorn.access")
     access_logger.handlers.clear()
     access_logger.propagate = False
     access_logger.disabled = True
     # Per-plugin setup chatter on every Alembic invocation.
-    logging.getLogger("alembic.runtime.plugins").setLevel(logging.WARNING)
+    std_logging.getLogger("alembic.runtime.plugins").setLevel(std_logging.WARNING)
     # Loggers created before this point (or disabled by an earlier fileConfig)
     # must still emit.
-    for name in list(logging.root.manager.loggerDict):
+    for name in list(std_logging.root.manager.loggerDict):
         if name.startswith(("folio", "app")):
-            existing = logging.getLogger(name)
+            existing = std_logging.getLogger(name)
             existing.disabled = False
 
 
-def log_event(logger: logging.Logger, level: int, event: str, message: str, *, exc_info=None, **fields) -> None:
+def log_event(logger: std_logging.Logger, level: int, event: str, message: str, *, exc_info=None, **fields) -> None:
     """Log a record that carries a machine-matchable ``event`` field."""
     logger.log(level, message, extra={"event": event, **fields}, exc_info=exc_info)
 
@@ -116,11 +119,12 @@ def request_id_from_headers(headers) -> str:
     if raw_context:
         try:
             context = json.loads(raw_context)
-            request_id = context.get("requestId") if isinstance(context, dict) else None
-            if request_id:
-                return str(request_id)
         except (ValueError, TypeError):
-            pass
+            # Malformed context header: fall back to the trace header or a fresh id.
+            context = None
+        request_id = context.get("requestId") if isinstance(context, dict) else None
+        if request_id:
+            return str(request_id)
     trace_id = headers.get("x-amzn-trace-id")
     if trace_id:
         return trace_id
@@ -150,8 +154,8 @@ class RequestContextMiddleware:
 
     def __init__(self, app):
         self.app = app
-        self.logger = logging.getLogger("folio.http")
-        self.access_logger = logging.getLogger("folio.access")
+        self.logger = std_logging.getLogger("folio.http")
+        self.access_logger = std_logging.getLogger("folio.access")
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -173,7 +177,7 @@ class RequestContextMiddleware:
                 if status_code >= 500:
                     log_event(
                         self.logger,
-                        logging.ERROR,
+                        std_logging.ERROR,
                         EVENT_HTTP_5XX,
                         f"{scope.get('method')} {scope.get('path')} returned {status_code}",
                         status_code=status_code,

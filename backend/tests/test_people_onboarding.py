@@ -3,10 +3,9 @@ import pytest
 
 import app.core.cognito as cognito
 from app.api import people as people_api
-from app.core.cognito import CognitoAuthError
 from app.models.app_user import AppUser
 from app.models.household import HouseholdMember
-from tests.test_people_and_roles import as_person, claims_for  # noqa: F401 - fixture
+from tests.test_people_and_roles import as_person  # noqa: F401 - fixture
 
 
 @pytest.fixture
@@ -61,7 +60,7 @@ def test_an_invited_dependent_can_only_view_unless_told_otherwise(as_person, inv
 
 def test_a_failed_invitation_adds_nobody(as_person, db_session, monkeypatch):
     def broken(email, name=None):
-        raise CognitoAuthError(502, "invite failed")
+        raise cognito.CognitoAuthError(502, "invite failed")
 
     monkeypatch.setattr(people_api, "admin_invite_user", broken)
     owner = as_person("owner-sub", "owner@example.com")
@@ -120,7 +119,7 @@ def test_welcome_links_an_existing_unlinked_member_with_your_name(as_person, db_
 
 def test_welcome_still_works_when_the_profile_cannot_be_updated(as_person, monkeypatch):
     def broken(username, name):
-        raise CognitoAuthError(502, "nope")
+        raise cognito.CognitoAuthError(502, "nope")
 
     monkeypatch.setattr(people_api, "admin_set_name", broken)
     owner = as_person("owner-sub", "owner@example.com")

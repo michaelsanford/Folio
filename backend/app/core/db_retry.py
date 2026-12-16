@@ -22,16 +22,16 @@ uploading a year archive) set ``state["no_replay"]`` and are never repeated.
 from __future__ import annotations
 
 import asyncio
-import logging
 import random
 import time
+from logging import WARNING, getLogger
 
 from sqlalchemy.exc import DBAPIError
 from starlette.responses import JSONResponse
 
 from app.core.logging import EVENT_WRITE_CONFLICT, log_event
 
-logger = logging.getLogger("folio.db")
+logger = getLogger("folio.db")
 
 MAX_ATTEMPTS = 3
 # Base pause before a replay; grows with each attempt, with jitter so two
@@ -112,7 +112,7 @@ class DbRetryMiddleware:
             if state.get("no_replay") or attempt == self.max_attempts:
                 log_event(
                     logger,
-                    logging.WARNING,
+                    WARNING,
                     EVENT_WRITE_CONFLICT,
                     f"Write conflict on {method} {scope.get('path')} after {attempt} attempt(s); answering 409",
                     method=method,
@@ -158,3 +158,4 @@ def retry_on_conflict(db, work, attempts: int = MAX_ATTEMPTS):
             if not is_write_conflict(exc) or attempt == attempts:
                 raise
             time.sleep(REPLAY_DELAY_SECONDS * attempt * (0.5 + random.random()))
+    return None
