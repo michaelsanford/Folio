@@ -565,6 +565,7 @@ sam validate -t template.yaml --lint
 | `-Region` | Saved value, else `ca-central-1` | AWS region. |
 | `-OwnerEmail` | | Invite this email to the Cognito pool (idempotent). The first one given is saved as the household owner (`OwnerEmail`), who always signs in as an owner. Not valid with Cognito disabled. |
 | `-PasskeyRelyingPartyId` | `AppUrl` host | Optional WebAuthn Relying Party ID (hostname) for Cognito passkeys, e.g. `folio.example.com` when using a custom domain. Defaults to the CloudFront `AppUrl` hostname. |
+| `-PausePasskey` | off | Pause passkey sign-in during the stack update and restore it afterwards. Required when the deploy changes the user pool; the deploy stops early and says so otherwise. |
 | `-DisableCognito` | Off | Single Master Passphrase mode. Needs `-MasterPassword` (or a saved hash). `-DisableCognito:$false` re-enables Cognito. |
 | `-MasterPassword` | | Hashed locally with bcrypt; only the hash is sent (`MasterPasswordHash`). |
 | `-EnableBedrock` | Off | Tier 4 Bedrock classification. `-EnableBedrock:$false` turns it off. |
@@ -610,7 +611,7 @@ When deploying with `-OwnerEmail you@example.com`, Cognito emails an invitation 
 2. Choose a permanent passphrase (**20+ characters**, at least one lowercase letter).
 3. Scan the rendered **TOTP QR code** (or copy the manual setup key) into your authenticator app and enter the 6-digit verification code to issue `HttpOnly` session and refresh cookies.
 
-Once signed in, open **Your profile** (sidebar footer or mobile menu) → **Passkeys** → **Add a passkey** to enroll Face ID, Touch ID, Windows Hello, or a hardware/password-manager passkey. Every household role (including **View only**) can register and remove their own passkeys. Next time you open Folio, enter your email (remembered on the device after your first sign-in) and select **Use a passkey** to unlock in a single step without a TOTP prompt; your passphrase and authenticator app stay active as a backup. While `deploy.ps1` updates an existing stack, passkey sign-in is paused for a few minutes (CloudFormation cannot hold the passkey-as-MFA setting, so the script lifts it before the update and restores it after, or after a failed deploy); passphrase and authenticator sign-in keep working.
+Once signed in, open **Your profile** (sidebar footer or mobile menu) → **Passkeys** → **Add a passkey** to enroll Face ID, Touch ID, Windows Hello, or a hardware/password-manager passkey. Every household role (including **View only**) can register and remove their own passkeys. Next time you open Folio, enter your email (remembered on the device after your first sign-in) and select **Use a passkey** to unlock in a single step without a TOTP prompt; your passphrase and authenticator app stay active as a backup. CloudFormation cannot hold the passkey-as-MFA setting, so a deploy that changes the user pool needs `-PausePasskey`: it pauses passkey sign-in for the few minutes of the update and turns it back on afterwards (also after a failed deploy); passphrase and authenticator sign-in keep working. Without it, `deploy.ps1` checks the template and stops, before changing anything, when the user pool would change.
 
 The first `-OwnerEmail` is saved as the household owner. Without one, the first person to sign in becomes the owner.
 

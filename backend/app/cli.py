@@ -187,6 +187,53 @@ def _update_pool_policies(idp: Any, user_pool_id: str, pool: dict, policies: dic
     idp.update_user_pool(UserPoolId=user_pool_id, **kwargs)
 
 
+def _cfn_yaml(text: str) -> Any:
+    """Parse a CloudFormation YAML template, turning short tags into long form."""
+    import yaml
+
+    class Loader(yaml.SafeLoader):
+        pass
+
+    def tag(loader: Any, suffix: str, node: Any) -> dict:
+        if isinstance(node, yaml.ScalarNode):
+            value: Any = loader.construct_scalar(node)
+        elif isinstance(node, yaml.SequenceNode):
+            value = loader.construct_sequence(node, deep=True)
+        else:
+            value = loader.construct_mapping(node, deep=True)
+        if suffix == "Ref":
+            return {"Ref": value}
+        if suffix == "GetAtt" and isinstance(value, str):
+            value = value.split(".", 1)
+        return {f"Fn::{suffix}": value}
+
+    Loader.add_multi_constructor("!", tag)
+    return yaml.load(text, Loader=Loader)  # noqa: S506 - SafeLoader subclass
+
+
+def user_pool_changed(template_path: str, stack_name: str, region: str, client: Any = None) -> bool:
+    """Whether deploying template_path would change the stack's FolioUserPool resource.
+
+    Compares the resource as written in the local template with the one in the
+    deployed (original, pre-transform) template; formatting and comments do not count.
+    """
+    import boto3
+    from pathlib import Path
+
+    cfn = client or boto3.client("cloudformation", region_name=region)
+    body = cfn.get_template(StackName=stack_name, TemplateStage="Original")["TemplateBody"]
+    deployed = body if isinstance(body, dict) else _cfn_yaml(body)
+    local = _cfn_yaml(Path(template_path).read_text(encoding="utf-8"))
+
+    def pool(template: dict) -> dict:
+        # SAM stamps Metadata (SamResourceId) on deployed resources; it is not part of the pool.
+        resource = dict((template.get("Resources") or {}).get("FolioUserPool") or {})
+        resource.pop("Metadata", None)
+        return resource
+
+    return pool(deployed) != pool(local)
+
+
 def suspend_passkey_sign_in(user_pool_id: str, region: str, client: Any = None) -> str | None:
     """Drop WEB_AUTHN from the first sign-in factors before a stack update.
 
@@ -269,6 +316,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     sp.add_argument("--user-pool-id", required=True)
     sp.add_argument("--region", required=True)
+    uc = sub.add_parser(
+        "user-pool-changed",
+        help="exit 10 if deploying the template would change the stack's user pool, 0 if not",
+    )
+    uc.add_argument("--template", required=True)
+    uc.add_argument("--stack-name", required=True)
+    uc.add_argument("--region", required=True)
     e = sub.add_parser("export", help="write every table to a .db.zst file")
     e.add_argument("path")
     i = sub.add_parser("import", help="load a .db.zst export into an empty database")
@@ -278,6 +332,11 @@ def main(argv: list[str] | None = None) -> int:
         migrate(args.app_role_arn)
     elif args.command == "configure-passkeys":
         configure_passkeys(args.user_pool_id, args.relying_party_id, args.region)
+    elif args.command == "user-pool-changed":
+        if user_pool_changed(args.template, args.stack_name, args.region):
+            logger.info("This deploy changes the user pool.")
+            return 10
+        return 0
     elif args.command == "suspend-passkey-sign-in":
         print(suspend_passkey_sign_in(args.user_pool_id, args.region) or "")
     elif args.command in ("export", "import"):

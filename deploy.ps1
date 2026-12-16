@@ -83,6 +83,14 @@
     when using a custom domain. Defaults to the CloudFront AppUrl hostname. Not valid with
     Cognito disabled.
 
+.PARAMETER PausePasskey
+    Pause passkey sign-in on the existing user pool while the stack updates, and turn it back
+    on afterwards (also after a failed deploy). Needed when the deploy changes the user pool:
+    CloudFormation cannot hold the passkey-as-MFA setting, so its update and rollback are
+    refused while passkeys are on, which leaves the stack in UPDATE_ROLLBACK_FAILED. Without
+    this switch the deploy checks the template first and stops, before changing anything, if
+    the user pool would change. Passphrase and authenticator sign-in keep working.
+
 .PARAMETER DisableCognito
     Deploy in single Master Passphrase mode instead of Cognito. Requires a master passphrase
     (-MasterPassword now, or a hash stored from an earlier deploy). -DisableCognito:$false
@@ -141,6 +149,7 @@ param (
     [string]$ExistingVaultBucket = "",
     [string]$OwnerEmail = "",
     [string]$PasskeyRelyingPartyId = "",
+    [switch]$PausePasskey,
     [switch]$DisableCognito,
     [switch]$EnableBedrock,
     [string]$BedrockModelId = "",
@@ -663,19 +672,31 @@ try {
     # CloudFormation cannot express passkeys as MFA (MULTI_FACTOR_WITH_USER_VERIFICATION),
     # so any update or rollback of the user pool tries to reset it and Cognito refuses
     # while passkeys are a first sign-in factor, leaving the stack in UPDATE_ROLLBACK_FAILED.
-    # Pause passkey sign-in for the update; step 5 turns it back on (and the finally block
-    # does if the deploy fails). Password + authenticator sign-in keeps working throughout.
+    # -PausePasskey pauses passkey sign-in for the update; step 5 turns it back on (and the
+    # finally block does if the deploy fails). Without it, stop before changing anything if
+    # this deploy would change the user pool.
     aws cloudformation describe-stacks --stack-name "$StackName" --region "$Region" --output json 2>$null | Out-Null
     if ($LASTEXITCODE -eq 0) {
         $ExistingPoolId = (Get-StackOutputMap -Name $StackName -AwsRegion $Region)["CognitoUserPoolId"]
-        if ($ExistingPoolId -and $ExistingPoolId -ne "None" -and
-            $PSCmdlet.ShouldProcess("Cognito user pool '$ExistingPoolId'", "Pause passkey sign-in for the stack update")) {
-            $SuspendedRpId = (& uv run --directory (Join-Path $PSScriptRoot "backend") --quiet python -m app.cli suspend-passkey-sign-in `
-                --user-pool-id "$ExistingPoolId" --region "$Region" | Select-Object -Last 1)
-            if ($LASTEXITCODE -ne 0) {
-                throw "Could not pause passkey sign-in on '$ExistingPoolId' before the stack update."
+        if ($ExistingPoolId -and $ExistingPoolId -ne "None") {
+            if ($PausePasskey) {
+                if ($PSCmdlet.ShouldProcess("Cognito user pool '$ExistingPoolId'", "Pause passkey sign-in for the stack update")) {
+                    $SuspendedRpId = (& uv run --directory (Join-Path $PSScriptRoot "backend") --quiet python -m app.cli suspend-passkey-sign-in `
+                        --user-pool-id "$ExistingPoolId" --region "$Region" | Select-Object -Last 1)
+                    if ($LASTEXITCODE -ne 0) {
+                        throw "Could not pause passkey sign-in on '$ExistingPoolId' before the stack update."
+                    }
+                    $SuspendedPoolId = $ExistingPoolId
+                }
+            } else {
+                & uv run --directory (Join-Path $PSScriptRoot "backend") --quiet python -m app.cli user-pool-changed `
+                    --template (Join-Path $PSScriptRoot "template.yaml") --stack-name "$StackName" --region "$Region" | Out-Null
+                if ($LASTEXITCODE -eq 10) {
+                    throw "This deploy changes the Cognito user pool, which fails while passkeys are on. Nothing was changed. Rerun with -PausePasskey."
+                } elseif ($LASTEXITCODE -ne 0) {
+                    throw "Could not check whether this deploy changes the Cognito user pool. Nothing was changed. Rerun with -PausePasskey to deploy anyway."
+                }
             }
-            $SuspendedPoolId = $ExistingPoolId
         }
     }
 
