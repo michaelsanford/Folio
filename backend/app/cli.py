@@ -146,43 +146,8 @@ _PASSKEY_LEGACY_VERIFICATION_KEYS = (
 )
 
 
-def configure_passkeys(
-    user_pool_id: str,
-    relying_party_id: str,
-    region: str,
-    client: Any = None,
-) -> None:
-    """Configure Cognito WebAuthn MFA first, then enable WEB_AUTHN in SignInPolicy."""
-    import boto3
-
-    idp = client or boto3.client("cognito-idp", region_name=region)
-
-    # 1. Set WebAuthn MFA config before allowing WEB_AUTHN in SignInPolicy:
-    # Cognito rejects WEB_AUTHN as a first auth factor when MfaConfiguration is
-    # ON unless FactorConfiguration is already MULTI_FACTOR_WITH_USER_VERIFICATION.
-    idp.set_user_pool_mfa_config(
-        UserPoolId=user_pool_id,
-        MfaConfiguration="ON",
-        SoftwareTokenMfaConfiguration={"Enabled": True},
-        WebAuthnConfiguration={
-            "RelyingPartyId": relying_party_id,
-            "UserVerification": "required",
-            "FactorConfiguration": "MULTI_FACTOR_WITH_USER_VERIFICATION",
-        },
-    )
-
-    pool = idp.describe_user_pool(UserPoolId=user_pool_id)["UserPool"]
-    policies = deepcopy(pool.get("Policies") or {})
-    sign_in = dict(policies.get("SignInPolicy") or {})
-    existing_factors = list(sign_in.get("AllowedFirstAuthFactors") or ["PASSWORD"])
-
-    if "WEB_AUTHN" in existing_factors and "PASSWORD" in existing_factors:
-        logger.info("Cognito passkeys already enabled on %s (RP ID: %s)", user_pool_id, relying_party_id)
-        return
-
-    factors = list(dict.fromkeys([*existing_factors, "PASSWORD", "WEB_AUTHN"]))
-    policies["SignInPolicy"] = {**sign_in, "AllowedFirstAuthFactors": factors}
-
+def _update_pool_policies(idp: Any, user_pool_id: str, pool: dict, policies: dict) -> None:
+    """UpdateUserPool with new Policies, keeping every other pool setting."""
     # UpdateUserPool resets omitted attributes to defaults, so copy existing
     # pool settings from DescribeUserPool while normalizing read-only/mutual-exclusions.
     kwargs: dict[str, Any] = {"Policies": policies}
@@ -220,6 +185,118 @@ def configure_passkeys(
         kwargs.pop("LambdaConfig", None)
 
     idp.update_user_pool(UserPoolId=user_pool_id, **kwargs)
+
+
+def _cfn_yaml(text: str) -> Any:
+    """Parse a CloudFormation YAML template, turning short tags into long form."""
+    import yaml
+
+    class Loader(yaml.SafeLoader):
+        pass
+
+    def tag(loader: Any, suffix: str, node: Any) -> dict:
+        if isinstance(node, yaml.ScalarNode):
+            value: Any = loader.construct_scalar(node)
+        elif isinstance(node, yaml.SequenceNode):
+            value = loader.construct_sequence(node, deep=True)
+        else:
+            value = loader.construct_mapping(node, deep=True)
+        if suffix == "Ref":
+            return {"Ref": value}
+        if suffix == "GetAtt" and isinstance(value, str):
+            value = value.split(".", 1)
+        return {f"Fn::{suffix}": value}
+
+    Loader.add_multi_constructor("!", tag)
+    return yaml.load(text, Loader=Loader)  # noqa: S506 - SafeLoader subclass
+
+
+def user_pool_changed(template_path: str, stack_name: str, region: str, client: Any = None) -> bool:
+    """Whether deploying template_path would change the stack's FolioUserPool resource.
+
+    Compares the resource as written in the local template with the one in the
+    deployed (original, pre-transform) template; formatting and comments do not count.
+    """
+    import boto3
+    from pathlib import Path
+
+    cfn = client or boto3.client("cloudformation", region_name=region)
+    body = cfn.get_template(StackName=stack_name, TemplateStage="Original")["TemplateBody"]
+    deployed = body if isinstance(body, dict) else _cfn_yaml(body)
+    local = _cfn_yaml(Path(template_path).read_text(encoding="utf-8"))
+
+    def pool(template: dict) -> dict:
+        # SAM stamps Metadata (SamResourceId) on deployed resources; it is not part of the pool.
+        resource = dict((template.get("Resources") or {}).get("FolioUserPool") or {})
+        resource.pop("Metadata", None)
+        return resource
+
+    return pool(deployed) != pool(local)
+
+
+def suspend_passkey_sign_in(user_pool_id: str, region: str, client: Any = None) -> str | None:
+    """Drop WEB_AUTHN from the first sign-in factors before a stack update.
+
+    CloudFormation cannot express WebAuthn's MULTI_FACTOR_WITH_USER_VERIFICATION,
+    so any update or rollback of the pool tries to reset it to SINGLE_FACTOR,
+    which Cognito refuses while MFA is required and WEB_AUTHN is a first factor.
+    configure_passkeys restores both after the deploy. Returns the pool's
+    current WebAuthn relying party id (None if passkeys were never set up).
+    """
+    import boto3
+
+    idp = client or boto3.client("cognito-idp", region_name=region)
+    webauthn = idp.get_user_pool_mfa_config(UserPoolId=user_pool_id).get("WebAuthnConfiguration") or {}
+    pool = idp.describe_user_pool(UserPoolId=user_pool_id)["UserPool"]
+    policies = deepcopy(pool.get("Policies") or {})
+    sign_in = dict(policies.get("SignInPolicy") or {})
+    factors = list(sign_in.get("AllowedFirstAuthFactors") or ["PASSWORD"])
+    if "WEB_AUTHN" in factors:
+        remaining = [f for f in factors if f != "WEB_AUTHN"] or ["PASSWORD"]
+        policies["SignInPolicy"] = {**sign_in, "AllowedFirstAuthFactors": remaining}
+        _update_pool_policies(idp, user_pool_id, pool, policies)
+        logger.info("Passkey sign-in paused on %s for the stack update", user_pool_id)
+    return webauthn.get("RelyingPartyId")
+
+
+def configure_passkeys(
+    user_pool_id: str,
+    relying_party_id: str,
+    region: str,
+    client: Any = None,
+) -> None:
+    """Configure Cognito WebAuthn MFA first, then enable WEB_AUTHN in SignInPolicy."""
+    import boto3
+
+    idp = client or boto3.client("cognito-idp", region_name=region)
+
+    # 1. Set WebAuthn MFA config before allowing WEB_AUTHN in SignInPolicy:
+    # Cognito rejects WEB_AUTHN as a first auth factor when MfaConfiguration is
+    # ON unless FactorConfiguration is already MULTI_FACTOR_WITH_USER_VERIFICATION.
+    idp.set_user_pool_mfa_config(
+        UserPoolId=user_pool_id,
+        MfaConfiguration="ON",
+        SoftwareTokenMfaConfiguration={"Enabled": True},
+        WebAuthnConfiguration={
+            "RelyingPartyId": relying_party_id,
+            "UserVerification": "required",
+            "FactorConfiguration": "MULTI_FACTOR_WITH_USER_VERIFICATION",
+        },
+    )
+
+    pool = idp.describe_user_pool(UserPoolId=user_pool_id)["UserPool"]
+    policies = deepcopy(pool.get("Policies") or {})
+    sign_in = dict(policies.get("SignInPolicy") or {})
+    existing_factors = list(sign_in.get("AllowedFirstAuthFactors") or ["PASSWORD"])
+
+    if "WEB_AUTHN" in existing_factors and "PASSWORD" in existing_factors:
+        logger.info("Cognito passkeys already enabled on %s (RP ID: %s)", user_pool_id, relying_party_id)
+        return
+
+    factors = list(dict.fromkeys([*existing_factors, "PASSWORD", "WEB_AUTHN"]))
+    policies["SignInPolicy"] = {**sign_in, "AllowedFirstAuthFactors": factors}
+
+    _update_pool_policies(idp, user_pool_id, pool, policies)
     logger.info("Configured Cognito passkeys on %s (RP ID: %s)", user_pool_id, relying_party_id)
 
 
@@ -233,6 +310,19 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--user-pool-id", required=True)
     p.add_argument("--relying-party-id", required=True)
     p.add_argument("--region", required=True)
+    sp = sub.add_parser(
+        "suspend-passkey-sign-in",
+        help="pause passkeys as a first sign-in factor before a stack update (prints the RP ID)",
+    )
+    sp.add_argument("--user-pool-id", required=True)
+    sp.add_argument("--region", required=True)
+    uc = sub.add_parser(
+        "user-pool-changed",
+        help="exit 10 if deploying the template would change the stack's user pool, 0 if not",
+    )
+    uc.add_argument("--template", required=True)
+    uc.add_argument("--stack-name", required=True)
+    uc.add_argument("--region", required=True)
     e = sub.add_parser("export", help="write every table to a .db.zst file")
     e.add_argument("path")
     i = sub.add_parser("import", help="load a .db.zst export into an empty database")
@@ -242,6 +332,13 @@ def main(argv: list[str] | None = None) -> int:
         migrate(args.app_role_arn)
     elif args.command == "configure-passkeys":
         configure_passkeys(args.user_pool_id, args.relying_party_id, args.region)
+    elif args.command == "user-pool-changed":
+        if user_pool_changed(args.template, args.stack_name, args.region):
+            logger.info("This deploy changes the user pool.")
+            return 10
+        return 0
+    elif args.command == "suspend-passkey-sign-in":
+        print(suspend_passkey_sign_in(args.user_pool_id, args.region) or "")
     elif args.command in ("export", "import"):
         from pathlib import Path
 

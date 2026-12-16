@@ -352,3 +352,104 @@ def test_cli_configure_passkeys_is_idempotent_when_webauthn_already_enabled():
     mock_client.set_user_pool_mfa_config.assert_called_once()
     mock_client.update_user_pool.assert_not_called()
 
+
+
+def test_cli_suspend_passkey_sign_in_drops_webauthn_and_keeps_the_pool():
+    from app.cli import suspend_passkey_sign_in
+
+    mock_client = MagicMock()
+    mock_client.get_user_pool_mfa_config.return_value = {
+        "MfaConfiguration": "ON",
+        "WebAuthnConfiguration": {
+            "RelyingPartyId": "d111111abcdef8.cloudfront.net",
+            "FactorConfiguration": "MULTI_FACTOR_WITH_USER_VERIFICATION",
+        },
+    }
+    mock_client.describe_user_pool.return_value = {
+        "UserPool": {
+            "Policies": {
+                "PasswordPolicy": {"MinimumLength": 20},
+                "SignInPolicy": {"AllowedFirstAuthFactors": ["PASSWORD", "WEB_AUTHN"]},
+            },
+            "DeletionProtection": "ACTIVE",
+            "UserPoolTier": "PLUS",
+        }
+    }
+
+    rp_id = suspend_passkey_sign_in("ca-central-1_pool", "ca-central-1", client=mock_client)
+
+    assert rp_id == "d111111abcdef8.cloudfront.net"
+    upd = mock_client.update_user_pool.call_args.kwargs
+    assert upd["Policies"]["SignInPolicy"]["AllowedFirstAuthFactors"] == ["PASSWORD"]
+    assert upd["Policies"]["PasswordPolicy"] == {"MinimumLength": 20}
+    assert upd["DeletionProtection"] == "ACTIVE"
+    assert upd["UserPoolTier"] == "PLUS"
+    mock_client.set_user_pool_mfa_config.assert_not_called()
+
+
+def test_cli_suspend_passkey_sign_in_is_a_no_op_without_webauthn():
+    from app.cli import suspend_passkey_sign_in
+
+    mock_client = MagicMock()
+    mock_client.get_user_pool_mfa_config.return_value = {"MfaConfiguration": "ON"}
+    mock_client.describe_user_pool.return_value = {
+        "UserPool": {"Policies": {"SignInPolicy": {"AllowedFirstAuthFactors": ["PASSWORD"]}}}
+    }
+
+    assert suspend_passkey_sign_in("ca-central-1_pool", "ca-central-1", client=mock_client) is None
+    mock_client.update_user_pool.assert_not_called()
+
+
+_POOL_TEMPLATE = """\
+Resources:
+  FolioUserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub 'folio-userpool-${EnvironmentName}'
+      MfaConfiguration: "ON"@EXTRA@
+  FolioUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref FolioUserPool
+      ClientName: @CLIENT@
+"""
+
+# What CloudFormation returns for the deployed template: SAM's long-form tags,
+# its Metadata stamp, no comments, different formatting.
+_DEPLOYED = """\
+Resources:
+  FolioUserPool:
+    Type: AWS::Cognito::UserPool
+    Metadata:
+      SamResourceId: FolioUserPool
+    Properties:
+      UserPoolName:
+        Fn::Sub: folio-userpool-${EnvironmentName}
+      MfaConfiguration: 'ON'
+  FolioUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId:
+        Ref: FolioUserPool
+      ClientName: web
+"""
+
+
+@pytest.mark.parametrize(
+    ("extra", "client", "changed"),
+    [
+        ("", "web", False),
+        ("", "renamed-client", False),
+        ("\n      UserAttributeUpdateSettings:\n        AttributesRequireVerificationBeforeUpdate: [email]", "web", True),
+    ],
+)
+def test_cli_user_pool_changed_compares_only_the_pool(tmp_path, extra, client, changed):
+    from app.cli import user_pool_changed
+
+    local = tmp_path / "template.yaml"
+    local.write_text(_POOL_TEMPLATE.replace("@EXTRA@", extra).replace("@CLIENT@", client), encoding="utf-8")
+    cfn = MagicMock()
+    cfn.get_template.return_value = {"TemplateBody": _DEPLOYED}
+
+    assert user_pool_changed(str(local), "folio-qa", "ca-central-1", client=cfn) is changed
+    cfn.get_template.assert_called_once_with(StackName="folio-qa", TemplateStage="Original")

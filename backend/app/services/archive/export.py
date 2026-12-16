@@ -10,11 +10,17 @@ works on the serverless database's 3,000-row transaction limit.
 """
 from __future__ import annotations
 
+import importlib
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
 from alembic.runtime.migration import MigrationContext
+
+# Reading the schema revision needs Alembic's implementation for the
+# serverless database's dialect ("auroradsql"); app.core.migrations no longer
+# loads it at import time, so register it here.
+importlib.import_module("app.core.dsql_alembic")
 from sqlalchemy import Column, Integer, MetaData, String, Table, create_engine, func, select, update
 from sqlalchemy.orm import Session
 

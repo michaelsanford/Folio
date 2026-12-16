@@ -31,6 +31,14 @@
     repository and applies a lifecycle policy: untagged images expire after 1 day and only the
     5 most recent images are kept (this is also the rollback window).
 
+    With Cognito, the script turns on passkeys after every deploy (configure-passkeys), because
+    CloudFormation cannot hold the passkey-as-MFA setting. For the same reason, an update to the
+    user pool itself is refused by Cognito while passkeys are on, and its rollback is refused
+    too (UPDATE_ROLLBACK_FAILED). Before updating an existing stack the script therefore compares
+    the user pool in template.yaml with the deployed one and stops, before changing anything,
+    if it differs. Rerun with -PausePasskey: passkey sign-in is paused for the update and turned
+    back on afterwards, also after a failed deploy. Other deploys leave passkeys alone.
+
     -RollbackToVersion lists the published Lambda versions, points the "live" alias (which the
     Function URL and therefore CloudFront serve) at the chosen version, and exits without
     building or deploying. The next deploy publishes a new version and moves the alias forward
@@ -83,6 +91,14 @@
     when using a custom domain. Defaults to the CloudFront AppUrl hostname. Not valid with
     Cognito disabled.
 
+.PARAMETER PausePasskey
+    Pause passkey sign-in on the existing user pool while the stack updates, and turn it back
+    on afterwards (also after a failed deploy). Needed when the deploy changes the user pool:
+    CloudFormation cannot hold the passkey-as-MFA setting, so its update and rollback are
+    refused while passkeys are on, which leaves the stack in UPDATE_ROLLBACK_FAILED. Without
+    this switch the deploy checks the template first and stops, before changing anything, if
+    the user pool would change. Passphrase and authenticator sign-in keep working.
+
 .PARAMETER DisableCognito
     Deploy in single Master Passphrase mode instead of Cognito. Requires a master passphrase
     (-MasterPassword now, or a hash stored from an earlier deploy). -DisableCognito:$false
@@ -121,6 +137,11 @@
     .\deploy.ps1 -Environment prod -EnableBedrock -BedrockModelId us.amazon.nova-micro-v1:0
 
 .EXAMPLE
+    .\deploy.ps1 -Environment prod -PausePasskey
+
+    Deploy a template change to the Cognito user pool (the deploy asks for this switch when needed).
+
+.EXAMPLE
     .\deploy.ps1 -Environment prod -RollbackToVersion 7
 
 .EXAMPLE
@@ -141,6 +162,7 @@ param (
     [string]$ExistingVaultBucket = "",
     [string]$OwnerEmail = "",
     [string]$PasskeyRelyingPartyId = "",
+    [switch]$PausePasskey,
     [switch]$DisableCognito,
     [switch]$EnableBedrock,
     [string]$BedrockModelId = "",
@@ -611,6 +633,9 @@ function Invoke-DatabaseMigration {
 $PrevAttestations = $env:BUILDX_NO_DEFAULT_ATTESTATIONS
 $PrevSamConfig = if (Test-Path $SamConfigPath) { [System.IO.File]::ReadAllText($SamConfigPath) } else { $null }
 $DeploySucceeded = $false
+$SuspendedPoolId = $null
+$SuspendedRpId = $null
+$PasskeysRestored = $false
 Push-Location $PSScriptRoot
 
 try {
@@ -655,6 +680,37 @@ try {
         }
         Show-ChangeSetPreview -Name $StackName -AwsRegion $Region -StackExistedBefore $StackExisted
         return
+    }
+
+    # CloudFormation cannot express passkeys as MFA (MULTI_FACTOR_WITH_USER_VERIFICATION),
+    # so any update or rollback of the user pool tries to reset it and Cognito refuses
+    # while passkeys are a first sign-in factor, leaving the stack in UPDATE_ROLLBACK_FAILED.
+    # -PausePasskey pauses passkey sign-in for the update; step 5 turns it back on (and the
+    # finally block does if the deploy fails). Without it, stop before changing anything if
+    # this deploy would change the user pool.
+    aws cloudformation describe-stacks --stack-name "$StackName" --region "$Region" --output json 2>$null | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        $ExistingPoolId = (Get-StackOutputMap -Name $StackName -AwsRegion $Region)["CognitoUserPoolId"]
+        if ($ExistingPoolId -and $ExistingPoolId -ne "None") {
+            if ($PausePasskey) {
+                if ($PSCmdlet.ShouldProcess("Cognito user pool '$ExistingPoolId'", "Pause passkey sign-in for the stack update")) {
+                    $SuspendedRpId = (& uv run --directory (Join-Path $PSScriptRoot "backend") --quiet python -m app.cli suspend-passkey-sign-in `
+                        --user-pool-id "$ExistingPoolId" --region "$Region" | Select-Object -Last 1)
+                    if ($LASTEXITCODE -ne 0) {
+                        throw "Could not pause passkey sign-in on '$ExistingPoolId' before the stack update."
+                    }
+                    $SuspendedPoolId = $ExistingPoolId
+                }
+            } else {
+                & uv run --directory (Join-Path $PSScriptRoot "backend") --quiet python -m app.cli user-pool-changed `
+                    --template (Join-Path $PSScriptRoot "template.yaml") --stack-name "$StackName" --region "$Region" | Out-Null
+                if ($LASTEXITCODE -eq 10) {
+                    throw "This deploy changes the Cognito user pool, which fails while passkeys are on. Nothing was changed. Rerun with -PausePasskey."
+                } elseif ($LASTEXITCODE -ne 0) {
+                    throw "Could not check whether this deploy changes the Cognito user pool. Nothing was changed. Rerun with -PausePasskey to deploy anyway."
+                }
+            }
+        }
     }
 
     sam deploy `
@@ -752,6 +808,7 @@ try {
             if ($LASTEXITCODE -ne 0) {
                 throw "Failed to configure WebAuthn passkeys on Cognito User Pool '$UserPoolId'."
             }
+            $PasskeysRestored = $true
         }
         Write-Host "Cognito User Pool ID:         $UserPoolId" -ForegroundColor Yellow
         Write-Host "Cognito App Client ID:        $ClientId" -ForegroundColor Yellow
@@ -807,6 +864,16 @@ try {
     }
     Write-Host "========================================================" -ForegroundColor Green
 } finally {
+    if ($SuspendedPoolId -and -not $PasskeysRestored) {
+        if ($SuspendedRpId) {
+            Write-Warning "Turning passkey sign-in back on for '$SuspendedPoolId' after the failed deploy..."
+            & uv run --directory (Join-Path $PSScriptRoot "backend") --quiet python -m app.cli configure-passkeys `
+                --user-pool-id "$SuspendedPoolId" --relying-party-id "$SuspendedRpId" --region "$Region"
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning "Passkey sign-in is still paused. Rerun the deploy, or: uv run python -m app.cli configure-passkeys --user-pool-id $SuspendedPoolId --relying-party-id $SuspendedRpId --region $Region"
+            }
+        }
+    }
     if (-not $DeploySucceeded) {
         # Do not persist settings from a failed deploy.
         if ($null -ne $PrevSamConfig) {
