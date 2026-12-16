@@ -1,11 +1,12 @@
-import React, { useEffect, useState } from "react";
-import { X } from "lucide-react";
-import { api } from "../../services/api";
+import React, { useEffect, useId, useRef, useState } from "react";
+import { api, errorMessage } from "../../services/api";
 import { PAYMENT_FREQUENCIES, paymentFrequencyMeta } from "../../constants/paymentFrequency";
+import { Dialog } from "../common/Dialog";
 import { NumberField } from "../common/NumberField";
-import { formatMoney } from "../../utils/format";
+import { formatDate, formatMoney } from "../../utils/format";
 import { addMonthsIso, formatYearsMonths, todayIsoDate } from "../../utils/loanMath";
 import { useLoanPaymentEstimate } from "./useLoanPaymentEstimate";
+import { LoanField } from "./LoanField";
 import type {
   Account,
   LoanCompounding,
@@ -16,14 +17,51 @@ import type {
 import {
   checkboxClass,
   fieldLabel,
-  iconButton,
   inputClass,
-  modalOverlay,
-  modalPanel,
   primaryButton,
   secondaryButton,
   selectClass,
 } from "../common/ui";
+
+type FieldErrors = Partial<Record<"amount" | "rate" | "payment" | "term", string>>;
+
+interface DialogFooterProps {
+  formId: string;
+  saving: boolean;
+  saveError: string | null;
+  saveLabel: string;
+  onClose: () => void;
+  disabled?: boolean;
+}
+
+const DialogFooter: React.FC<DialogFooterProps> = ({
+  formId,
+  saving,
+  saveError,
+  saveLabel,
+  onClose,
+  disabled,
+}) => (
+  <>
+    {saveError && (
+      <p role="alert" className="w-full text-base md:text-sm text-negative break-words">
+        {saveError}
+      </p>
+    )}
+    <button type="button" onClick={onClose} className={secondaryButton}>
+      Cancel
+    </button>
+    <button
+      type="submit"
+      form={formId}
+      disabled={saving || disabled}
+      aria-busy={saving}
+      className={primaryButton}
+    >
+      {saving ? "Saving…" : saveLabel}
+    </button>
+  </>
+);
 
 interface UpdateBalanceModalProps {
   isOpen: boolean;
@@ -33,39 +71,45 @@ interface UpdateBalanceModalProps {
   onSaved: () => void;
 }
 
-export const UpdateBalanceModal: React.FC<UpdateBalanceModalProps> = ({
-  isOpen,
+export const UpdateBalanceModal: React.FC<UpdateBalanceModalProps> = (props) =>
+  props.isOpen ? <UpdateBalanceDialog {...props} /> : null;
+
+const UpdateBalanceDialog: React.FC<UpdateBalanceModalProps> = ({
   onClose,
   account,
   currentTerm,
   onSaved,
 }) => {
+  const formId = useId();
   const [asOfDate, setAsOfDate] = useState(todayIsoDate());
   const [amountOwing, setAmountOwing] = useState<number | null>(
     currentTerm?.balance_as_of ?? (Math.abs(account.current_balance) || null),
   );
+  // Without a term yet, saving the checkpoint starts one, which needs these two.
+  const [interestRate, setInterestRate] = useState<number | null>(account.interest_rate ?? null);
+  const [payment, setPayment] = useState<number | null>(account.monthly_payment || null);
   const [alsoUpdateAccount, setAlsoUpdateAccount] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    setAsOfDate(todayIsoDate());
-    setAmountOwing(currentTerm?.balance_as_of ?? (Math.abs(account.current_balance) || null));
-    setAlsoUpdateAccount(true);
-    setError(null);
-  }, [isOpen, account, currentTerm]);
-
-  if (!isOpen) return null;
+  const submitting = useRef(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [errors, setErrors] = useState<FieldErrors>({});
+  const clearError = (key: keyof FieldErrors) => setErrors((prev) => ({ ...prev, [key]: undefined }));
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (amountOwing === null || amountOwing < 0) {
-      setError("Enter the amount owing on that date.");
-      return;
+    if (submitting.current) return;
+    const next: FieldErrors = {};
+    if (amountOwing === null || amountOwing < 0) next.amount = "Enter the amount owing on that date.";
+    if (!currentTerm) {
+      if (interestRate === null) next.rate = "Enter the interest rate.";
+      if (payment === null || payment <= 0) next.payment = "Enter the payment amount.";
     }
+    setErrors(next);
+    setSaveError(null);
+    if (Object.values(next).some(Boolean) || amountOwing === null) return;
+
+    submitting.current = true;
     setSaving(true);
-    setError(null);
     try {
       if (currentTerm) {
         await api.updateLoanTerm(account.id, currentTerm.id, {
@@ -78,10 +122,10 @@ export const UpdateBalanceModal: React.FC<UpdateBalanceModalProps> = ({
           start_date: asOfDate,
           balance_as_of_date: asOfDate,
           balance_as_of: amountOwing,
-          interest_rate: account.interest_rate ?? 0,
+          interest_rate: interestRate as number,
           compounding: account.compounding ?? (account.type === "MORTGAGE" ? "SEMI_ANNUAL" : "MONTHLY"),
           payment_frequency: account.payment_frequency ?? "MONTHLY",
-          payment: account.monthly_payment || undefined,
+          payment: payment as number,
           escrow: account.type === "MORTGAGE" ? account.escrow_payment ?? undefined : undefined,
           term_months: account.loan_term_months ?? 60,
           amortization_months: account.loan_term_months ?? 60,
@@ -91,86 +135,113 @@ export const UpdateBalanceModal: React.FC<UpdateBalanceModalProps> = ({
       onSaved();
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not update balance checkpoint.");
+      setSaveError(`Couldn't save the balance. ${errorMessage(err)}`);
     } finally {
+      submitting.current = false;
       setSaving(false);
     }
   };
 
   return (
-    <div className={modalOverlay} role="dialog" aria-modal="true" aria-labelledby="update-balance-title">
-      <div className={`${modalPanel} md:max-w-md`}>
-        <div className="flex items-start justify-between gap-4 mb-6">
-          <div>
-            <h3 id="update-balance-title" className="font-display text-xl font-semibold text-main">
-              Update balance checkpoint
-            </h3>
-            <p className="text-sm text-sub mt-1">
-              Re-anchor {account.name} to the amount owing on a recent statement or today.
-            </p>
-          </div>
-          <button type="button" onClick={onClose} aria-label="Close" className={iconButton}>
-            <X className="w-5 h-5" strokeWidth={1.75} />
-          </button>
-        </div>
-
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label htmlFor="checkpoint-balance-input" className={fieldLabel}>
-              Amount owing
-            </label>
+    <Dialog
+      title="Update balance checkpoint"
+      description={`Re-anchor ${account.name} to the amount owing on a recent statement or today.`}
+      onClose={onClose}
+      dismissOnBackdrop={false}
+      footer={
+        <DialogFooter
+          formId={formId}
+          saving={saving}
+          saveError={saveError}
+          saveLabel="Save checkpoint"
+          onClose={onClose}
+        />
+      }
+    >
+      <form id={formId} onSubmit={handleSubmit} noValidate className="space-y-4">
+        <LoanField label="Amount owing" error={errors.amount}>
+          {(a11y) => (
             <NumberField
-              id="checkpoint-balance-input"
+              {...a11y}
               step="0.01"
               min="0"
-              required
+              inputMode="decimal"
               value={amountOwing}
-              onValueChange={setAmountOwing}
+              onValueChange={(v) => {
+                setAmountOwing(v);
+                clearError("amount");
+              }}
               className={`${inputClass} tabular-nums`}
             />
-          </div>
+          )}
+        </LoanField>
 
-          <div>
-            <label htmlFor="checkpoint-date-input" className={fieldLabel}>
-              As of date
-            </label>
+        <LoanField label="As of date">
+          {(a11y) => (
             <input
-              id="checkpoint-date-input"
+              {...a11y}
               type="date"
               required
               value={asOfDate}
               onChange={(e) => setAsOfDate(e.target.value)}
               className={`${inputClass} tabular-nums`}
             />
-          </div>
-
-          <label className="flex items-center gap-2.5 text-sm text-main cursor-pointer pt-1">
-            <input
-              type="checkbox"
-              checked={alsoUpdateAccount}
-              onChange={(e) => setAlsoUpdateAccount(e.target.checked)}
-              className={checkboxClass}
-            />
-            Also update account balance
-          </label>
-
-          {error && (
-            <p role="alert" className="text-sm text-negative">
-              {error}
-            </p>
           )}
+        </LoanField>
 
-          <div className="flex flex-wrap justify-end gap-2 pt-4">
-            <button type="button" onClick={onClose} className={secondaryButton}>
-              Cancel
-            </button>
-            <button type="submit" disabled={saving} className={primaryButton}>
-              {saving ? "Saving…" : "Save checkpoint"}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
+        {!currentTerm && (
+          <>
+            <LoanField
+              label="Interest rate (APR %)"
+              hint="This loan has no term yet, so the checkpoint starts one."
+              error={errors.rate}
+            >
+              {(a11y) => (
+                <NumberField
+                  {...a11y}
+                  step="0.01"
+                  min="0"
+                  max="100"
+                  inputMode="decimal"
+                  value={interestRate}
+                  onValueChange={(v) => {
+                    setInterestRate(v);
+                    clearError("rate");
+                  }}
+                  className={`${inputClass} tabular-nums`}
+                />
+              )}
+            </LoanField>
+            <LoanField label="Regular payment" error={errors.payment}>
+              {(a11y) => (
+                <NumberField
+                  {...a11y}
+                  step="0.01"
+                  min="0.01"
+                  inputMode="decimal"
+                  value={payment}
+                  onValueChange={(v) => {
+                    setPayment(v);
+                    clearError("payment");
+                  }}
+                  className={`${inputClass} tabular-nums`}
+                />
+              )}
+            </LoanField>
+          </>
+        )}
+
+        <label className="flex items-center gap-2.5 text-sm text-main cursor-pointer pt-1">
+          <input
+            type="checkbox"
+            checked={alsoUpdateAccount}
+            onChange={(e) => setAlsoUpdateAccount(e.target.checked)}
+            className={checkboxClass}
+          />
+          Also update account balance
+        </label>
+      </form>
+    </Dialog>
   );
 };
 
@@ -181,15 +252,19 @@ interface RenewTermModalProps {
   onSaved: () => void;
 }
 
-export const RenewTermModal: React.FC<RenewTermModalProps> = ({
-  isOpen,
-  onClose,
-  account,
-  onSaved,
-}) => {
-  const [loading, setLoading] = useState(false);
+export const RenewTermModal: React.FC<RenewTermModalProps> = (props) =>
+  props.isOpen ? <RenewTermDialog {...props} /> : null;
+
+const RenewTermDialog: React.FC<RenewTermModalProps> = ({ onClose, account, onSaved }) => {
+  const formId = useId();
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloads, setReloads] = useState(0);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const submitting = useRef(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [errors, setErrors] = useState<FieldErrors>({});
+  const clearError = (key: keyof FieldErrors) => setErrors((prev) => ({ ...prev, [key]: undefined }));
 
   const [startDate, setStartDate] = useState(todayIsoDate());
   const [balanceAsOfDate, setBalanceAsOfDate] = useState(todayIsoDate());
@@ -207,10 +282,9 @@ export const RenewTermModal: React.FC<RenewTermModalProps> = ({
   const [amortMonths, setAmortMonths] = useState<number | null>(null);
 
   useEffect(() => {
-    if (!isOpen) return;
     let cancelled = false;
     setLoading(true);
-    setError(null);
+    setLoadError(null);
     api
       .getLoanRenewalDraft(account.id)
       .then((draft) => {
@@ -234,7 +308,7 @@ export const RenewTermModal: React.FC<RenewTermModalProps> = ({
         }
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : "Could not load renewal draft.");
+        if (!cancelled) setLoadError(`Couldn't load the renewal details. ${errorMessage(err)}`);
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -242,11 +316,11 @@ export const RenewTermModal: React.FC<RenewTermModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, account.id]);
+  }, [account.id, reloads]);
 
   const totalAmortMonths = (amortYears ?? 0) * 12 + (amortMonths ?? 0);
   const estimate = useLoanPaymentEstimate(
-    isOpen && payment === null && balanceAsOf !== null && balanceAsOf > 0 && interestRate !== null && totalAmortMonths > 0
+    payment === null && balanceAsOf !== null && balanceAsOf > 0 && interestRate !== null && totalAmortMonths > 0
       ? {
           principal: balanceAsOf,
           interest_rate: interestRate,
@@ -257,24 +331,32 @@ export const RenewTermModal: React.FC<RenewTermModalProps> = ({
       : null,
   );
 
-  if (!isOpen) return null;
-
   const freqMeta = paymentFrequencyMeta(frequency);
   const estPayment = estimate?.payment ?? null;
   const maturityPreview = termMonths ? addMonthsIso(startDate, termMonths) : null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (balanceAsOf === null || interestRate === null || !termMonths) {
-      setError("Enter balance, interest rate, and term length.");
+    if (submitting.current) return;
+    const next: FieldErrors = {};
+    if (balanceAsOf === null || balanceAsOf < 0) next.amount = "Enter the amount owing.";
+    if (interestRate === null) next.rate = "Enter the interest rate.";
+    if (payment === null || payment <= 0) next.payment = "Enter the payment amount.";
+    if (!termMonths) next.term = "Enter the term length in months.";
+    setErrors(next);
+    setSaveError(null);
+    if (
+      Object.values(next).some(Boolean) ||
+      balanceAsOf === null ||
+      interestRate === null ||
+      payment === null ||
+      !termMonths
+    ) {
       return;
     }
-    if (balanceAsOf > 0 && payment === null && totalAmortMonths <= 0) {
-      setError("Provide either the regular payment or the remaining amortization.");
-      return;
-    }
+
+    submitting.current = true;
     setSaving(true);
-    setError(null);
     try {
       const payload: LoanTermInput = {
         start_date: startDate,
@@ -284,7 +366,7 @@ export const RenewTermModal: React.FC<RenewTermModalProps> = ({
         interest_rate: interestRate,
         compounding,
         payment_frequency: frequency,
-        payment: payment ?? undefined,
+        payment,
         escrow: account.type === "MORTGAGE" ? escrow ?? undefined : undefined,
         term_months: termMonths,
         amortization_months: totalAmortMonths > 0 ? totalAmortMonths : null,
@@ -293,121 +375,143 @@ export const RenewTermModal: React.FC<RenewTermModalProps> = ({
       onSaved();
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not save new term.");
+      setSaveError(`Couldn't save the term. ${errorMessage(err)}`);
     } finally {
+      submitting.current = false;
       setSaving(false);
     }
   };
 
+  const formReady = !loading && !loadError;
+
   return (
-    <div className={modalOverlay} role="dialog" aria-modal="true" aria-labelledby="renew-term-title">
-      <div className={`${modalPanel} md:max-w-xl`}>
-        <div className="flex items-start justify-between gap-4 mb-6">
-          <div>
-            <h3 id="renew-term-title" className="font-display text-xl font-semibold text-main">
-              Start a new term
-            </h3>
-            <p className="text-sm text-sub mt-1">
-              Pre-filled from the end of {account.name}&rsquo;s current term. Adjust to match your renewal offer.
-            </p>
-          </div>
-          <button type="button" onClick={onClose} aria-label="Close" className={iconButton}>
-            <X className="w-5 h-5" strokeWidth={1.75} />
+    <Dialog
+      title="Start a new term"
+      description={`Pre-filled from the end of ${account.name}’s current term. Adjust to match your renewal offer.`}
+      size="lg"
+      onClose={onClose}
+      dismissOnBackdrop={false}
+      footer={
+        formReady ? (
+          <DialogFooter
+            formId={formId}
+            saving={saving}
+            saveError={saveError}
+            saveLabel="Save new term"
+            onClose={onClose}
+          />
+        ) : (
+          <button type="button" onClick={onClose} className={secondaryButton}>
+            Cancel
+          </button>
+        )
+      }
+    >
+      {loading ? (
+        <div role="status" className="py-12 text-center text-sm text-sub">
+          Preparing renewal details…
+        </div>
+      ) : loadError ? (
+        <div role="alert" className="rounded-lg bg-negative-subtle p-4">
+          <p className="text-base md:text-sm text-main break-words">{loadError}</p>
+          <button type="button" onClick={() => setReloads((n) => n + 1)} className={`${secondaryButton} mt-3`}>
+            Retry
           </button>
         </div>
-
-        {loading ? (
-          <div className="py-12 text-center text-sm text-sub">Preparing renewal details…</div>
-        ) : (
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label htmlFor="renew-start-date" className={fieldLabel}>
-                  Term start date
-                </label>
+      ) : (
+        <form id={formId} onSubmit={handleSubmit} noValidate className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <LoanField label="Term start date">
+              {(a11y) => (
                 <input
-                  id="renew-start-date"
+                  {...a11y}
                   type="date"
                   required
                   value={startDate}
                   onChange={(e) => setStartDate(e.target.value)}
                   className={`${inputClass} tabular-nums`}
                 />
-              </div>
-              <div>
-                <label htmlFor="renew-term-months" className={fieldLabel}>
-                  Term length (months)
-                </label>
+              )}
+            </LoanField>
+            <LoanField
+              label="Term length (months)"
+              error={errors.term}
+              hint={
+                maturityPreview && termMonths
+                  ? `${formatYearsMonths(termMonths)} · matures ${formatDate(maturityPreview)}`
+                  : undefined
+              }
+            >
+              {(a11y) => (
                 <NumberField
-                  id="renew-term-months"
+                  {...a11y}
                   integer
                   min="1"
                   max="480"
-                  required
                   value={termMonths}
-                  onValueChange={setTermMonths}
+                  onValueChange={(v) => {
+                    setTermMonths(v);
+                    clearError("term");
+                  }}
                   className={`${inputClass} tabular-nums`}
                 />
-                {maturityPreview && termMonths && (
-                  <p className="text-xs text-sub mt-1">
-                    {formatYearsMonths(termMonths)} · matures {maturityPreview}
-                  </p>
-                )}
-              </div>
-            </div>
+              )}
+            </LoanField>
+          </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label htmlFor="renew-balance" className={fieldLabel}>
-                  Amount owing
-                </label>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <LoanField label="Amount owing" error={errors.amount}>
+              {(a11y) => (
                 <NumberField
-                  id="renew-balance"
+                  {...a11y}
                   step="0.01"
                   min="0"
-                  required
+                  inputMode="decimal"
                   value={balanceAsOf}
-                  onValueChange={setBalanceAsOf}
+                  onValueChange={(v) => {
+                    setBalanceAsOf(v);
+                    clearError("amount");
+                  }}
                   className={`${inputClass} tabular-nums`}
                 />
-              </div>
-              <div>
-                <label htmlFor="renew-balance-date" className={fieldLabel}>
-                  As of date
-                </label>
+              )}
+            </LoanField>
+            <LoanField label="As of date">
+              {(a11y) => (
                 <input
-                  id="renew-balance-date"
+                  {...a11y}
                   type="date"
                   required
                   value={balanceAsOfDate}
                   onChange={(e) => setBalanceAsOfDate(e.target.value)}
                   className={`${inputClass} tabular-nums`}
                 />
-              </div>
-            </div>
+              )}
+            </LoanField>
+          </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label htmlFor="renew-rate" className={fieldLabel}>
-                  Interest rate (APR %)
-                </label>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <LoanField label="Interest rate (APR %)" error={errors.rate}>
+              {(a11y) => (
                 <NumberField
-                  id="renew-rate"
+                  {...a11y}
                   step="0.01"
                   min="0"
                   max="100"
-                  required
+                  inputMode="decimal"
                   value={interestRate}
-                  onValueChange={setInterestRate}
+                  onValueChange={(v) => {
+                    setInterestRate(v);
+                    clearError("rate");
+                  }}
                   className={`${inputClass} tabular-nums`}
                 />
-              </div>
-              <div>
-                <label htmlFor="renew-compounding" className={fieldLabel}>
-                  Compounding
-                </label>
+              )}
+            </LoanField>
+            <LoanField label="Compounding">
+              {(a11y) => (
                 <select
-                  id="renew-compounding"
+                  {...a11y}
                   value={compounding}
                   onChange={(e) => setCompounding(e.target.value as LoanCompounding)}
                   className={selectClass}
@@ -415,15 +519,14 @@ export const RenewTermModal: React.FC<RenewTermModalProps> = ({
                   <option value="SEMI_ANNUAL">Semi-annual (Canadian fixed)</option>
                   <option value="MONTHLY">Monthly (variable / US)</option>
                 </select>
-              </div>
-            </div>
+              )}
+            </LoanField>
+          </div>
 
-            <div>
-              <label htmlFor="renew-frequency" className={fieldLabel}>
-                Payment frequency
-              </label>
+          <LoanField label="Payment frequency" hint={freqMeta.hint}>
+            {(a11y) => (
               <select
-                id="renew-frequency"
+                {...a11y}
                 value={frequency}
                 onChange={(e) => setFrequency(e.target.value as PaymentFrequency)}
                 className={selectClass}
@@ -434,104 +537,105 @@ export const RenewTermModal: React.FC<RenewTermModalProps> = ({
                   </option>
                 ))}
               </select>
-              <p className="text-xs text-sub mt-1">{freqMeta.hint}</p>
-            </div>
+            )}
+          </LoanField>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label htmlFor="renew-payment" className={fieldLabel}>
-                  {freqMeta.paymentLabel} (P&amp;I)
-                </label>
-                <NumberField
-                  id="renew-payment"
-                  step="0.01"
-                  min="0.01"
-                  placeholder={estPayment ? String(estPayment) : "Leave blank to calculate"}
-                  value={payment}
-                  onValueChange={setPayment}
-                  className={`${inputClass} tabular-nums`}
-                />
-                {estPayment !== null && estPayment > 0 && (
-                  <p className="text-xs text-sub mt-1">
-                    Estimated: {formatMoney(estPayment)}
-                  </p>
-                )}
-              </div>
-              {account.type === "MORTGAGE" && (
-                <div>
-                  <label htmlFor="renew-escrow" className={fieldLabel}>
-                    Escrow per payment
-                  </label>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <LoanField
+                label={`${freqMeta.paymentLabel} (P&I)`}
+                error={errors.payment}
+                hint={
+                  estPayment !== null && estPayment > 0 ? `Estimated: ${formatMoney(estPayment)}` : undefined
+                }
+              >
+                {(a11y) => (
                   <NumberField
-                    id="renew-escrow"
+                    {...a11y}
+                    step="0.01"
+                    min="0.01"
+                    inputMode="decimal"
+                    placeholder={estPayment ? String(estPayment) : undefined}
+                    value={payment}
+                    onValueChange={(v) => {
+                      setPayment(v);
+                      clearError("payment");
+                    }}
+                    className={`${inputClass} tabular-nums`}
+                  />
+                )}
+              </LoanField>
+              {payment === null && estPayment !== null && estPayment > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPayment(estPayment);
+                    clearError("payment");
+                  }}
+                  className={`${secondaryButton} mt-1 -ml-4`}
+                >
+                  Use {formatMoney(estPayment)}
+                </button>
+              )}
+            </div>
+            {account.type === "MORTGAGE" && (
+              <LoanField label="Escrow per payment">
+                {(a11y) => (
+                  <NumberField
+                    {...a11y}
                     step="0.01"
                     min="0"
+                    inputMode="decimal"
                     placeholder="0.00"
                     value={escrow}
                     onValueChange={setEscrow}
                     className={`${inputClass} tabular-nums`}
                   />
-                </div>
-              )}
-            </div>
+                )}
+              </LoanField>
+            )}
+          </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className={fieldLabel}>Total remaining amortization</label>
-                <div className="grid grid-cols-2 gap-2">
-                  <NumberField
-                    integer
-                    min="0"
-                    max="40"
-                    placeholder="Years"
-                    aria-label="Remaining amortization years"
-                    value={amortYears}
-                    onValueChange={setAmortYears}
-                    className={`${inputClass} tabular-nums`}
-                  />
-                  <NumberField
-                    integer
-                    min="0"
-                    max="11"
-                    placeholder="Months"
-                    aria-label="Remaining amortization months"
-                    value={amortMonths}
-                    onValueChange={setAmortMonths}
-                    className={`${inputClass} tabular-nums`}
-                  />
-                </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <fieldset>
+              <legend className={fieldLabel}>Total remaining amortization (optional)</legend>
+              <div className="grid grid-cols-2 gap-2">
+                <NumberField
+                  integer
+                  min="0"
+                  max="40"
+                  placeholder="Years"
+                  aria-label="Remaining amortization years"
+                  value={amortYears}
+                  onValueChange={setAmortYears}
+                  className={`${inputClass} tabular-nums`}
+                />
+                <NumberField
+                  integer
+                  min="0"
+                  max="11"
+                  placeholder="Months"
+                  aria-label="Remaining amortization months"
+                  value={amortMonths}
+                  onValueChange={setAmortMonths}
+                  className={`${inputClass} tabular-nums`}
+                />
               </div>
-              <div>
-                <label htmlFor="renew-next-payment" className={fieldLabel}>
-                  Next payment date (optional)
-                </label>
+            </fieldset>
+            <LoanField label="Next payment date (optional)">
+              {(a11y) => (
                 <input
-                  id="renew-next-payment"
+                  {...a11y}
                   type="date"
                   value={nextPaymentDate}
                   onChange={(e) => setNextPaymentDate(e.target.value)}
                   className={`${inputClass} tabular-nums`}
                 />
-              </div>
-            </div>
-
-            {error && (
-              <p role="alert" className="text-sm text-negative">
-                {error}
-              </p>
-            )}
-
-            <div className="flex flex-wrap justify-end gap-2 pt-4">
-              <button type="button" onClick={onClose} className={secondaryButton}>
-                Cancel
-              </button>
-              <button type="submit" disabled={saving} className={primaryButton}>
-                {saving ? "Saving…" : "Save new term"}
-              </button>
-            </div>
-          </form>
-        )}
-      </div>
-    </div>
+              )}
+            </LoanField>
+          </div>
+        </form>
+      )}
+    </Dialog>
   );
 };

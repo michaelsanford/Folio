@@ -126,7 +126,8 @@ describe("InvestmentsView layout", () => {
     // Defaults to the account's recent monthly saving.
     expect((screen.getByLabelText("Monthly contribution") as HTMLInputElement).value).toBe("250");
 
-    fireEvent.click(screen.getByRole("radio", { name: "20 yr" }));
+    fireEvent.click(screen.getByRole("button", { name: "20 yr" }));
+    expect(screen.getByRole("button", { name: "20 yr" }).getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByText(/Median in 20 years/)).toBeDefined();
   });
 
@@ -241,12 +242,13 @@ describe("InvestmentsView holdings on a phone", () => {
     const more = await screen.findByRole("button", { name: "BIG: details and actions" });
     // The phone list has no inline Remove; the table (tablet and desktop) keeps it.
     const phoneList = screen.getByTestId("holdings-phone-list");
-    expect(within(phoneList).queryByRole("button", { name: /Remove/ })).toBeNull();
+    expect(within(phoneList).queryByRole("button", { name: /Delete/ })).toBeNull();
 
     fireEvent.click(more);
     const sheet = screen.getByRole("dialog", { name: "BIG" });
     expect(within(sheet).getByText("Market value")).toBeDefined();
-    fireEvent.click(within(sheet).getByRole("button", { name: "Remove BIG" }));
+    fireEvent.click(within(sheet).getByRole("button", { name: "Delete BIG" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Delete for good" }));
     await waitFor(() => expect(remove).toHaveBeenCalledWith("BIG"));
   });
 });

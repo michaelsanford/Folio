@@ -55,6 +55,7 @@ export const AccountIcon: React.FC<AccountIconProps> = ({
         className={`relative inline-flex items-center justify-center ${onClick || editable ? "cursor-pointer hover:opacity-80 transition-opacity" : ""} ${className}`}
       >
         <IconComponent
+        aria-hidden="true"
           className={`${sizeClasses.icon} stroke-[1.5]`}
           style={{ color: effectiveColorHex }}
         />
@@ -77,6 +78,7 @@ export const AccountIcon: React.FC<AccountIconProps> = ({
       }}
     >
       <IconComponent
+        aria-hidden="true"
         className={`${sizeClasses.icon} stroke-[1.5]`}
         style={{ color: effectiveColorHex }}
       />
@@ -85,7 +87,7 @@ export const AccountIcon: React.FC<AccountIconProps> = ({
           className="absolute -bottom-1 -right-1 rounded-full bg-surface border border-default text-muted p-0.5 transition-colors group-hover:bg-accent-main group-hover:text-accent-contrast"
           title="Customize icon and colour"
         >
-          <Palette className="w-2.5 h-2.5" strokeWidth={1.5} />
+          <Palette className="w-2.5 h-2.5" strokeWidth={1.5} aria-hidden="true" />
         </div>
       )}
     </div>

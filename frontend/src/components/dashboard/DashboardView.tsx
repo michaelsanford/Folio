@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect } from "react";
 import { LazyChart } from "../common/LazyChart";
 import { AccountIcon } from "../common/AccountIcon";
 import { Money } from "../common/Money";
@@ -11,13 +11,14 @@ import { isAssetAccount } from "../../constants/canadianAccountTypes";
 import { useChartTheme } from "../../hooks/useChartTheme";
 import { useIsPhone } from "../../hooks/useMediaQuery";
 import { resolveCategoryColor } from "../../constants/categoryStyle";
-import { formatMoney, formatMoneyCompact, getDateLocale, escapeHtml } from "../../utils/format";
+import { formatMoney, formatMoneyCompact, formatPercent, getDateLocale, escapeHtml } from "../../utils/format";
 import type { Account, DashboardAnalyticsResponse } from "../../types";
 import {
   loneText,
   scrollList,
   pageStack,
   primaryButton,
+  secondaryButton,
   section,
   sectionHeader,
   sectionSub,
@@ -32,7 +33,16 @@ interface DashboardViewProps {
   /** Accounts left out of every figure (persisted as a preference). */
   hiddenAccountIds?: readonly string[];
   onHiddenAccountsChange?: (ids: string[]) => void;
+  /** Why the figures could not be loaded; shown with a Retry button when there are no figures yet. */
+  error?: string | null;
+  onRetry?: () => void;
 }
+
+/** "USD", "USD and EUR", "USD, EUR and GBP". */
+const listCodes = (codes: string[]): string =>
+  codes.length <= 1 ? codes.join("") : `${codes.slice(0, -1).join(", ")} and ${codes[codes.length - 1]}`;
+
+/** Currencies the server could not convert to CAD for lack of an exchange rate. */
 
 let measureCanvas: HTMLCanvasElement | undefined;
 /** Width in pixels of a chart label, so the chart can leave room for it. */
@@ -50,26 +60,74 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigate,
   hiddenAccountIds = [],
   onHiddenAccountsChange,
+  error = null,
+  onRetry,
 }) => {
+  useEffect(() => {
+    const previous = document.title;
+    document.title = "Dashboard · Folio";
+    return () => {
+      document.title = previous;
+    };
+  }, []);
   const chartTheme = useChartTheme();
   const isPhone = useIsPhone();
   const hidden = new Set(hiddenAccountIds);
   const hiddenCount = accounts.filter((a) => hidden.has(a.id)).length;
 
-  if (!analytics) {
+  if (!analytics && error) {
     return (
-      <div role="status" className={`flex items-center justify-center h-64 ${loneText}`}>
-        <div className="animate-spin rounded-full h-5 w-5 border-2 border-subtle border-t-[var(--accent-primary)] mr-3"></div>
-        Loading dashboard
+      <div className={`max-w-[1440px] mx-auto ${pageStack}`}>
+        <h1 className="text-3xl md:text-4xl leading-tight font-semibold text-main">Dashboard</h1>
+        <div role="alert" className="px-4 py-12 text-center">
+          <div className={sectionTitle}>Couldn't load the dashboard</div>
+          <p className="mt-2 text-base text-sub max-w-md mx-auto break-words">{error}</p>
+          {onRetry && (
+            <div className="mt-6">
+              <button type="button" onClick={onRetry} className={secondaryButton}>
+                Retry
+              </button>
+            </div>
+          )}
+        </div>
       </div>
     );
   }
+
+  if (!analytics) {
+    return (
+      <div className={`max-w-[1440px] mx-auto ${pageStack}`}>
+        <h1 className="sr-only">Dashboard</h1>
+        <div role="status" aria-busy="true" className={`flex items-center justify-center h-64 ${loneText}`}>
+          <div className="animate-spin rounded-full h-5 w-5 border-2 border-subtle border-t-[var(--accent-primary)] mr-3"></div>
+          Loading dashboard
+        </div>
+      </div>
+    );
+  }
+
+  const unconverted = analytics.unconverted_currencies ?? [];
+  const noAccounts = accounts.length === 0;
+  const allHidden = accounts.length > 0 && hiddenCount === accounts.length;
 
   const { monthly_cash_flow, net_worth_history, category_spending, sankey } = analytics;
 
   const monthTitle = new Date().toLocaleDateString(getDateLocale(), { month: "long", year: "numeric" });
 
+  const firstPoint = net_worth_history[0];
   const lastPoint = net_worth_history[net_worth_history.length - 1];
+  const money = (v: number) => formatMoney(v, { cents: false });
+  const netWorthSummary =
+    firstPoint && lastPoint
+      ? `Net worth from ${firstPoint.date} to ${lastPoint.date}, from ${money(firstPoint.net_worth)} to ${money(lastPoint.net_worth)}`
+      : "Net worth history";
+  const topCategories = category_spending
+    .slice(0, 5)
+    .map((c) => `${c.category_name} ${money(c.amount)}`)
+    .join(", ");
+  const cashFlowSummary =
+    `This month, income ${money(monthly_cash_flow.total_income)} and expenses ${money(monthly_cash_flow.total_expenses)}` +
+    (topCategories ? `. Largest categories: ${topCategories}` : "");
   const prevPoint = net_worth_history[net_worth_history.length - 2];
   const monthChange = lastPoint && prevPoint ? lastPoint.net_worth - prevPoint.net_worth : null;
 
@@ -224,8 +282,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       {/* Header: the month and where net worth stands */}
       <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="text-3xl md:text-4xl leading-tight font-semibold text-main">{monthTitle}</h1>
+          <h1 className="text-3xl md:text-4xl leading-tight font-semibold text-main">Dashboard</h1>
           <p className="mt-1 text-sm text-sub">
+            {monthTitle}
+            {" · "}
             {hiddenCount === 0 ? (
               "Household overview"
             ) : (
@@ -266,6 +326,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               { label: "Debt", value: analytics.total_liabilities, tone: "plain" },
             ]}
           />
+          {unconverted.length > 0 && (
+            <p className="mt-2 text-sm text-sub break-words">
+              Not included: balances in {listCodes(unconverted)} (no exchange rate yet).
+            </p>
+          )}
         </div>
       </header>
 
@@ -277,6 +342,41 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         />
       )}
 
+      {noAccounts && (
+        <div className="px-4 py-16 text-center">
+          <div className={sectionTitle}>No accounts yet</div>
+          <p className="mt-2 text-base text-sub max-w-md mx-auto">
+            Add an account or import a statement and your net worth, cash flow and spending will appear here.
+          </p>
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
+            <button type="button" onClick={() => onNavigate("accounts")} className={primaryButton}>
+              Add an account
+            </button>
+            <button type="button" onClick={() => onNavigate("ingestion")} className={secondaryButton}>
+              Import statements
+            </button>
+          </div>
+        </div>
+      )}
+
+      {allHidden && (
+        <div className="px-4 py-16 text-center">
+          <div className={sectionTitle}>Every account is hidden</div>
+          <p className="mt-2 text-base text-sub max-w-md mx-auto">
+            The filter above leaves out all {accounts.length} accounts, so there is nothing to total.
+          </p>
+          {onHiddenAccountsChange && (
+            <div className="mt-6">
+              <button type="button" onClick={() => onHiddenAccountsChange([])} className={secondaryButton}>
+                Show all accounts
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {!noAccounts && !allHidden && (
+      <>
       {/* Main chart */}
       <section className={section}>
         <div className={sectionHeader}>
@@ -284,7 +384,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <p className={sectionSub}>Month-end balances</p>
         </div>
         {net_worth_history.length > 1 ? (
-          <LazyChart option={netWorthOptions} ariaLabel="Net worth history" className="h-64 sm:h-80" />
+          <LazyChart option={netWorthOptions} ariaLabel={netWorthSummary} className="h-64 sm:h-80" />
         ) : (
           <div className={`h-64 sm:h-80 px-4 flex items-center justify-center text-center ${loneText}`}>
             Net worth history appears after the first month of balances
@@ -302,7 +402,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             label="Net savings"
             value={monthly_cash_flow.net_savings}
             signed
-            caption={<span className="tabular-nums">{monthly_cash_flow.savings_rate}% of income</span>}
+            caption={<span className="tabular-nums">{formatPercent(monthly_cash_flow.savings_rate)} of income</span>}
           />
         </Stats>
       </section>
@@ -315,7 +415,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <p className={sectionSub}>Where this month's income went</p>
           </div>
           {sankey.links.length > 0 ? (
-            <LazyChart option={sankeyOptions} ariaLabel="Where this month's income went" className={sankeyLabelLines > 1 ? "h-[28rem]" : "h-80"} />
+            <LazyChart option={sankeyOptions} ariaLabel={cashFlowSummary} className={sankeyLabelLines > 1 ? "h-[28rem]" : "h-80"} />
           ) : (
             <div className={`h-80 px-4 flex flex-col items-center justify-center gap-4 text-center ${loneText}`}>
               <p>No income or spending recorded this month</p>
@@ -351,7 +451,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     <div className="shrink-0 flex items-baseline gap-2">
                       <Money value={cat.amount} cents={false} className="text-sub" />
                       <span className="w-11 text-right text-sm tabular-nums text-sub">
-                        {cat.percentage}%
+                        {formatPercent(cat.percentage)}
                       </span>
                     </div>
                   </div>
@@ -438,6 +538,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           })}
         </ul>
       </section>
+      </>
+      )}
     </div>
   );
 };

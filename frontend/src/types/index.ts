@@ -598,6 +598,8 @@ export interface DashboardAnalyticsResponse {
   net_worth_history: NetWorthPoint[];
   category_spending: CategorySpendPoint[];
   sankey: SankeyData;
+  /** Currencies left out of the totals because no exchange rate is known yet. */
+  unconverted_currencies?: string[];
 }
 
 export interface ServerLimits {
@@ -1034,6 +1036,8 @@ export interface CashFlowForecastResponse {
   is_overdraft_risk: boolean;
   points: ForecastDataPoint[];
   events: ForecastEvent[];
+  /** Currencies left out because no exchange rate is known yet. */
+  unconverted_currencies?: string[];
 }
 
 /** Number format as stored server side (snake_case mirror of NumberFormatPrefs). */

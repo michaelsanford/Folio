@@ -36,18 +36,16 @@ describe("ActionSheet", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("closes on Escape and on the backdrop, and gives focus back", () => {
+  it("is a native dialog; Escape closes it and focus returns to the opener", () => {
     render(<Harness />);
     const opener = screen.getByText("Open");
     opener.focus();
     fireEvent.click(opener);
-    expect(screen.getByRole("dialog")).toBeDefined();
-    fireEvent.keyDown(document, { key: "Escape" });
+    const dialog = screen.getByRole("dialog", { name: "Groceries" });
+    expect(dialog.tagName).toBe("DIALOG");
+    expect(screen.getByRole("button", { name: "Delete" }).className).toContain("text-negative");
+    fireEvent(dialog, new Event("cancel", { cancelable: true }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(opener);
-
-    fireEvent.click(opener);
-    fireEvent.mouseDown(screen.getByTestId("action-sheet-backdrop"));
-    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

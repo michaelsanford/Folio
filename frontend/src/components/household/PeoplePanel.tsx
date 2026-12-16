@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { RotateCw, UserX, UserCheck, Trash2 } from "lucide-react";
 import type { HouseholdMember, Me, Person, PersonRole } from "../../types";
-import { api } from "../../services/api";
-import { compactSelectClass, iconButton, sectionHeader, sectionSub } from "../common/ui";
+import { api, errorMessage } from "../../services/api";
+import { formatDate } from "../../utils/format";
+import { compactSelectClass, iconButton, secondaryButton, sectionHeader, sectionSub } from "../common/ui";
 import { Picker, type PickerOption } from "../common/Picker";
 import { MemberName } from "../common/MemberName";
 
@@ -35,9 +36,6 @@ const STATUS_LABELS: Record<Person["status"], string> = {
 
 const inputClass = `${compactSelectClass} max-w-full`;
 
-const formatDate = (iso?: string | null) =>
-  iso ? new Date(iso).toLocaleDateString("en-CA", { month: "short", day: "numeric", year: "numeric" }) : null;
-
 /**
  * Who can sign in to this household. Everyone can say which household member
  * they are; owners change what people may do, resend invitations, pause and
@@ -50,6 +48,8 @@ export const PeoplePanel: React.FC<PeoplePanelProps> = ({ me, members, onChanged
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  // The sign-in waiting on an inline "Remove?" answer.
+  const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -57,7 +57,7 @@ export const PeoplePanel: React.FC<PeoplePanelProps> = ({ me, members, onChanged
       setPeople(res.people);
       setCanManage(res.can_manage_people);
     } catch (err: any) {
-      setError(err?.message || "Couldn’t load who has access");
+      setError(`Couldn’t load who has access. ${errorMessage(err)}`);
     }
   }, []);
 
@@ -66,16 +66,18 @@ export const PeoplePanel: React.FC<PeoplePanelProps> = ({ me, members, onChanged
   }, [load, refreshKey]);
 
   const run = async (key: string, action: () => Promise<unknown>, done?: string) => {
+    if (busy) return;
     setBusy(key);
     setError(null);
     setNotice(null);
+    setConfirmRemove(null);
     try {
       await action();
       if (done) setNotice(done);
       await load();
       onChanged();
     } catch (err: any) {
-      setError(err?.message || "That didn’t work. Please try again.");
+      setError(`That didn’t work. ${errorMessage(err)}`);
     } finally {
       setBusy(null);
     }
@@ -155,7 +157,7 @@ export const PeoplePanel: React.FC<PeoplePanelProps> = ({ me, members, onChanged
               return (
                 <li
                   key={p.user_key}
-                  className={`py-4 flex flex-col sm:flex-row sm:items-center gap-3 ${
+                  className={`py-4 flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-3 ${
                     p.status === "DISABLED" ? "opacity-60" : ""
                   }`}
                 >
@@ -252,15 +254,7 @@ export const PeoplePanel: React.FC<PeoplePanelProps> = ({ me, members, onChanged
                         disabled={isBusy}
                         title="Remove their sign-in"
                         aria-label={`Remove ${name}`}
-                        onClick={() => {
-                          if (
-                            confirm(
-                              `Remove ${name}? Their sign-in is deleted. What they added stays, with their name on it.`
-                            )
-                          ) {
-                            void run(p.user_key, () => api.people.remove(p.user_key), `${name} no longer has access.`);
-                          }
-                        }}
+                        onClick={() => setConfirmRemove(p.user_key)}
                       >
                         <Trash2 className="w-4 h-4" strokeWidth={1.5} />
                       </button>
@@ -278,6 +272,31 @@ export const PeoplePanel: React.FC<PeoplePanelProps> = ({ me, members, onChanged
                           />
                         </>
                       )}
+                    </div>
+                  )}
+                  {canManage && confirmRemove === p.user_key && (
+                    <div
+                      role="group"
+                      aria-label={`Remove ${name}?`}
+                      className="basis-full w-full flex flex-wrap items-center gap-2 text-sm"
+                    >
+                      <p className="text-main break-words min-w-0 flex-1">
+                        Remove {name} from the household? Their sign-in is deleted. What they added stays, with their
+                        name on it.
+                      </p>
+                      <button
+                        type="button"
+                        className={secondaryButton}
+                        disabled={isBusy}
+                        onClick={() =>
+                          void run(p.user_key, () => api.people.remove(p.user_key), `${name} no longer has access.`)
+                        }
+                      >
+                        {isBusy ? "Removing…" : "Yes, remove"}
+                      </button>
+                      <button type="button" className={secondaryButton} disabled={isBusy} onClick={() => setConfirmRemove(null)}>
+                        Cancel
+                      </button>
                     </div>
                   )}
                 </li>

@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from "react";
+import React, { useId, useRef, useState } from "react";
 import type { Me, Relationship } from "../../types";
-import { api } from "../../services/api";
-import { fieldLabel, inputClass, modalOverlay, modalPanel, primaryButton, secondaryButton } from "../common/ui";
+import { api, errorMessage } from "../../services/api";
+import { Dialog } from "../common/Dialog";
+import { fieldLabel, inputClass, primaryButton, secondaryButton } from "../common/ui";
 
 interface WelcomeDialogProps {
   me: Me;
@@ -39,16 +40,17 @@ export const WelcomeDialog: React.FC<WelcomeDialogProps> = ({ me, onSaved, onSki
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onSkip();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onSkip]);
+  const formId = useId();
+  const nameId = useId();
+  const relationshipId = useId();
+  const nameRef = useRef<HTMLInputElement>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
     if (!name.trim()) {
-      setError("Enter the name you'd like to go by.");
+      setError("Enter the name you’d like to go by.");
+      nameRef.current?.focus();
       return;
     }
     setSaving(true);
@@ -56,30 +58,33 @@ export const WelcomeDialog: React.FC<WelcomeDialogProps> = ({ me, onSaved, onSki
     try {
       await api.people.welcome({ name: name.trim(), relationship });
       onSaved();
-    } catch (err: any) {
-      setError(err?.message || "Couldn’t save your name. Please try again.");
+    } catch (err) {
+      setError(`Couldn’t save your name. ${errorMessage(err)}`);
       setSaving(false);
     }
   };
 
+  // Escape or the close button is "Not now"; a stray tap outside is ignored.
   return (
-    <div className={modalOverlay}>
-      <form
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="welcome-title"
-        onSubmit={handleSubmit}
-        className={`${modalPanel} md:max-w-md space-y-5`}
-      >
-        <div>
-          <h2 id="welcome-title" className="font-display text-xl md:text-2xl font-semibold text-main">
-            Welcome to Folio — what should we call you?
-          </h2>
-          <p className="text-base text-sub mt-2">
-            Your name shows on what you add and change, and links you to your accounts.
-          </p>
-        </div>
-
+    <Dialog
+      title="Welcome to Folio — what should we call you?"
+      description="Your name shows on what you add and change, and links you to your accounts."
+      size="sm"
+      onClose={onSkip}
+      dismissOnBackdrop={false}
+      initialFocusRef={nameRef}
+      footer={
+        <>
+          <button type="button" onClick={onSkip} className={secondaryButton}>
+            Not now
+          </button>
+          <button type="submit" form={formId} disabled={saving} className={primaryButton}>
+            {saving ? "Saving…" : "Continue"}
+          </button>
+        </>
+      }
+    >
+      <form id={formId} onSubmit={handleSubmit} noValidate className="space-y-5">
         {error && (
           <div role="alert" className="p-3 rounded-lg bg-negative-subtle text-sm text-negative break-words">
             {error}
@@ -87,13 +92,13 @@ export const WelcomeDialog: React.FC<WelcomeDialogProps> = ({ me, onSaved, onSki
         )}
 
         <div>
-          <label htmlFor="welcome-name" className={fieldLabel}>
+          <label htmlFor={nameId} className={fieldLabel}>
             Your name
           </label>
           <input
-            id="welcome-name"
+            ref={nameRef}
+            id={nameId}
             type="text"
-            autoFocus
             maxLength={100}
             value={name}
             onChange={(e) => setName(e.target.value)}
@@ -102,11 +107,11 @@ export const WelcomeDialog: React.FC<WelcomeDialogProps> = ({ me, onSaved, onSki
         </div>
 
         <div>
-          <label htmlFor="welcome-relationship" className={fieldLabel}>
+          <label htmlFor={relationshipId} className={fieldLabel}>
             In this household you are
           </label>
           <select
-            id="welcome-relationship"
+            id={relationshipId}
             value={relationship}
             onChange={(e) => setRelationship(e.target.value as Relationship)}
             className={inputClass}
@@ -118,24 +123,7 @@ export const WelcomeDialog: React.FC<WelcomeDialogProps> = ({ me, onSaved, onSki
             ))}
           </select>
         </div>
-
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          <button
-            type="button"
-            onClick={onSkip}
-            className={secondaryButton}
-          >
-            Not now
-          </button>
-          <button
-            type="submit"
-            disabled={saving}
-            className={primaryButton}
-          >
-            {saving ? "Saving…" : "Continue"}
-          </button>
-        </div>
       </form>
-    </div>
+    </Dialog>
   );
 };

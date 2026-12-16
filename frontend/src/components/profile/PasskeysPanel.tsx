@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Fingerprint, KeyRound, Laptop, Smartphone, Trash2 } from "lucide-react";
-import { api } from "../../services/api";
+import { api, errorMessage } from "../../services/api";
+import { formatDate } from "../../utils/format";
 import type { PasskeyInfo } from "../../types";
 import {
   createPasskeyCredential,
@@ -9,20 +10,9 @@ import {
 } from "../../utils/webauthn";
 import { dangerIconButton, hairline, primaryButton, secondaryButton } from "../common/ui";
 
-function formatAddedDate(iso?: string | null): string | null {
-  if (!iso) return null;
-  const parsed = new Date(iso);
-  if (Number.isNaN(parsed.getTime())) return null;
-  return new Intl.DateTimeFormat("en-CA", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  }).format(parsed);
-}
-
 function passkeySubtitle(item: PasskeyInfo): string {
   const parts: string[] = [];
-  const added = formatAddedDate(item.created_at);
+  const added = formatDate(item.created_at);
   if (added) parts.push(`Added ${added}`);
   if (item.authenticator_attachment === "platform") parts.push("This device or synced");
   else if (item.authenticator_attachment === "cross-platform") parts.push("Security key or phone");
@@ -57,7 +47,7 @@ export const PasskeysPanel: React.FC = () => {
       const res = await api.passkeys.list();
       setPasskeys(res.passkeys);
     } catch (err: any) {
-      setError(err?.message || "Couldn't load your passkeys.");
+      setError(`Couldn’t load your passkeys. ${errorMessage(err)}`);
     } finally {
       setLoading(false);
     }
@@ -68,7 +58,7 @@ export const PasskeysPanel: React.FC = () => {
   }, [load]);
 
   const handleAdd = async () => {
-    if (!supported) return;
+    if (!supported || adding) return;
     setAdding(true);
     setError(null);
     setNotice(null);
@@ -81,13 +71,14 @@ export const PasskeysPanel: React.FC = () => {
       await load();
     } catch (err: any) {
       if (isPasskeyCancelledError(err)) return;
-      setError(err?.message || "Couldn't add that passkey. Please try again.");
+      setError(`Couldn’t add that passkey. ${errorMessage(err)}`);
     } finally {
       setAdding(false);
     }
   };
 
-  const handleRemove = async (credentialId: string) => {
+  const handleRemove = async (credentialId: string, name: string) => {
+    if (deletingId) return;
     setDeletingId(credentialId);
     setError(null);
     setNotice(null);
@@ -97,7 +88,7 @@ export const PasskeysPanel: React.FC = () => {
       setNotice("Passkey removed.");
       await load();
     } catch (err: any) {
-      setError(err?.message || "Couldn't remove that passkey. Please try again.");
+      setError(`Couldn’t remove ${name}. ${errorMessage(err)}`);
     } finally {
       setDeletingId(null);
     }
@@ -170,14 +161,15 @@ export const PasskeysPanel: React.FC = () => {
                     </div>
                   </div>
                   {confirming ? (
-                    <div className="flex items-center gap-2">
+                    <div role="group" aria-label={`Remove ${item.friendly_name}?`} className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm text-main break-words">Remove {item.friendly_name}?</span>
                       <button
                         type="button"
-                        onClick={() => handleRemove(item.credential_id)}
+                        onClick={() => handleRemove(item.credential_id, item.friendly_name)}
                         disabled={busy}
                         className="h-11 md:h-9 px-3 rounded-lg bg-negative-subtle text-negative text-sm font-semibold transition-colors disabled:opacity-50 cursor-pointer"
                       >
-                        {busy ? "Removing…" : "Confirm remove"}
+                        {busy ? "Removing…" : "Yes, remove"}
                       </button>
                       <button
                         type="button"

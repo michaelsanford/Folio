@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import React from "react";
 import { RulesManagerView } from "./RulesManagerView";
-import { api } from "../../services/api";
+import { api, ApiError } from "../../services/api";
 import { mockViewport } from "../../test/viewport";
 import type { Category, Account, CategorizationRule, ClassificationStatus, ClassificationResult } from "../../types";
 
@@ -221,7 +221,10 @@ describe("RulesManagerView & Auto-Classification Engine", () => {
     const sheet = screen.getByRole("dialog", { name: "TIM HORTONS" });
     expect(within(sheet).getByText("Tim Hortons")).toBeDefined();
     fireEvent.click(within(sheet).getByRole("button", { name: "Delete rule" }));
-    expect(confirm).toHaveBeenCalled();
+    expect(confirm).not.toHaveBeenCalled();
+    const ask = await screen.findByRole("dialog", { name: "Delete the rule for TIM HORTONS?" });
+    expect(del).not.toHaveBeenCalled();
+    fireEvent.click(within(ask).getByRole("button", { name: "Delete for good" }));
     await waitFor(() => expect(del).toHaveBeenCalledWith("rule-1"));
     vi.unstubAllGlobals();
   });
@@ -279,5 +282,82 @@ describe("RulesManagerView & Auto-Classification Engine", () => {
     expect(within(table).getAllByRole("row")).toHaveLength(451);
     expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
     vi.unstubAllGlobals();
+  });
+
+  describe("states, inline errors and dialogs", () => {
+    const alertFn = vi.fn();
+    const confirmFn = vi.fn(() => true);
+    beforeEach(() => {
+      alertFn.mockClear();
+      confirmFn.mockClear();
+      vi.stubGlobal("alert", alertFn);
+      vi.stubGlobal("confirm", confirmFn);
+      mockViewport("desktop");
+    });
+
+    it("is busy while loading, sets the page title and has an h1", async () => {
+      render(<RulesManagerView categories={mockCategories} accounts={mockAccounts} />);
+      expect(screen.getByRole("heading", { level: 1, name: "Rules" })).toBeDefined();
+      expect(document.title).toBe("Rules · Folio");
+      expect(document.querySelector("section[aria-busy='true']")).not.toBeNull();
+      await screen.findByRole("table");
+      expect(document.querySelector("section[aria-busy='true']")).toBeNull();
+    });
+
+    it("says it couldn't load, and Retry fetches again", async () => {
+      const get = vi.spyOn(api, "getRules").mockRejectedValueOnce(new ApiError("Server is down.", 500));
+      get.mockResolvedValue(mockRules);
+      render(<RulesManagerView categories={mockCategories} accounts={mockAccounts} />);
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toContain("Couldn't load your rules");
+      fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+      await within(await screen.findByRole("table")).findByText("TIM HORTONS");
+      expect(get).toHaveBeenCalledTimes(2);
+    });
+
+    it("explains how rules get made when there are none", async () => {
+      vi.spyOn(api, "getRules").mockResolvedValue([]);
+      render(<RulesManagerView categories={mockCategories} accounts={mockAccounts} />);
+      expect(await screen.findByText("No rules yet")).toBeDefined();
+      expect(screen.getByText(/categorise a transaction in the ledger/)).toBeDefined();
+      fireEvent.click(screen.getByRole("button", { name: /Make your first rule/ }));
+      expect(screen.getByRole("dialog", { name: "New rule" })).toBeDefined();
+    });
+
+    it("says when the search hides every rule and clears it", async () => {
+      render(<RulesManagerView categories={mockCategories} accounts={mockAccounts} />);
+      await screen.findByRole("table");
+      fireEvent.change(screen.getByLabelText("Search rules"), { target: { value: "zzz" } });
+      expect(screen.getByText(/No rules match "zzz"/)).toBeDefined();
+      expect(screen.queryByRole("table")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+      expect(await screen.findByRole("table")).toBeDefined();
+    });
+
+    it("confirms a delete inline, naming the rule, without confirm()", async () => {
+      const del = vi.spyOn(api, "deleteRule").mockResolvedValue(undefined as never);
+      render(<RulesManagerView categories={mockCategories} accounts={mockAccounts} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Delete rule TIM HORTONS" }));
+      const ask = screen.getByRole("dialog", { name: "Delete the rule for TIM HORTONS?" });
+      expect(del).not.toHaveBeenCalled();
+      fireEvent.click(within(ask).getByRole("button", { name: "Delete for good" }));
+      await waitFor(() => expect(del).toHaveBeenCalledWith("rule-1"));
+      expect(confirmFn).not.toHaveBeenCalled();
+      expect(alertFn).not.toHaveBeenCalled();
+    });
+
+    it("shows a failed save inline and never calls alert()", async () => {
+      vi.spyOn(api, "createRule").mockRejectedValue(new ApiError("That pattern is taken.", 409));
+      render(<RulesManagerView categories={mockCategories} accounts={mockAccounts} />);
+      await screen.findByRole("table");
+      fireEvent.click(screen.getByRole("button", { name: /New rule/i }));
+      fireEvent.change(screen.getByLabelText(/Pattern/i), { target: { value: "LOBLAWS" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save rule" }));
+      const err = await screen.findByRole("alert");
+      expect(err.textContent).toContain("Couldn't save the rule.");
+      expect(err.textContent).toContain("That pattern is taken.");
+      expect(alertFn).not.toHaveBeenCalled();
+      expect(screen.getByRole("button", { name: "Save rule" }).hasAttribute("disabled")).toBe(false);
+    });
   });
 });

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ProfileModal } from "./ProfileModal";
-import { api } from "../../services/api";
+import { api, ApiError } from "../../services/api";
 import { clearSession, setSession } from "../../utils/session";
 import { setAvatarPref } from "../../utils/avatarPref";
 import * as webauthn from "../../utils/webauthn";
@@ -124,10 +124,11 @@ describe("ProfileModal", () => {
       expect(screen.getByText("1Password")).toBeDefined();
     });
 
-    // Two-step removal confirmation
+    // Two-step removal confirmation, naming the passkey
     fireEvent.click(screen.getByRole("button", { name: "Remove MacBook Pro Touch ID" }));
     expect(removeSpy).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Confirm remove" }));
+    expect(screen.getByRole("group", { name: "Remove MacBook Pro Touch ID?" })).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Yes, remove" }));
 
     await waitFor(() => {
       expect(removeSpy).toHaveBeenCalledWith("cred-1");
@@ -147,5 +148,61 @@ describe("ProfileModal", () => {
       expect(screen.getByText(/Passkeys aren't supported in this browser/i)).toBeDefined();
     });
     expect(screen.queryByRole("button", { name: /Add a passkey/i })).toBeNull();
+  });
+
+  it("is a dialog named by its title that Escape closes", () => {
+    setSession(baseMe, [], null);
+    const onClose = vi.fn();
+    render(<ProfileModal isOpen onClose={onClose} />);
+    fireEvent(screen.getByRole("dialog", { name: "Your profile" }), new Event("cancel", { cancelable: true }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("moves between tabs with the arrow keys, Home and End, with a roving tabindex", async () => {
+    setSession(baseMe, [], null);
+    vi.spyOn(api.passkeys, "list").mockResolvedValue({ enabled: true, passkeys: [] });
+    render(<ProfileModal isOpen onClose={() => {}} />);
+    const avatar = screen.getByRole("tab", { name: "Avatar" });
+    const passkeys = screen.getByRole("tab", { name: "Passkeys" });
+    expect(avatar.getAttribute("tabindex")).toBe("0");
+    expect(passkeys.getAttribute("tabindex")).toBe("-1");
+    expect(screen.getByRole("tabpanel").getAttribute("aria-labelledby")).toBe(avatar.id);
+    expect(avatar.getAttribute("aria-controls")).toBe(screen.getByRole("tabpanel").id);
+
+    fireEvent.keyDown(avatar, { key: "ArrowRight" });
+    expect(passkeys.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(passkeys);
+    expect(passkeys.getAttribute("tabindex")).toBe("0");
+    await waitFor(() => expect(screen.getByText("No passkeys added yet.")).toBeDefined());
+
+    fireEvent.keyDown(passkeys, { key: "ArrowRight" });
+    expect(avatar.getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(avatar, { key: "End" });
+    expect(passkeys.getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(passkeys, { key: "Home" });
+    expect(avatar.getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(avatar, { key: "ArrowLeft" });
+    expect(passkeys.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("shows a failed passkey removal inline and never calls alert", async () => {
+    const alertSpy = vi.fn();
+    vi.stubGlobal("alert", alertSpy);
+    setSession(baseMe, [], null);
+    vi.spyOn(webauthn, "isPasskeySupported").mockReturnValue(true);
+    vi.spyOn(api.passkeys, "list").mockResolvedValue({
+      enabled: true,
+      passkeys: [
+        { credential_id: "c1", friendly_name: "Laptop", authenticator_attachment: "platform", transports: [], created_at: "2026-12-01T10:00:00Z" },
+      ],
+    });
+    vi.spyOn(api.passkeys, "remove").mockRejectedValue(new ApiError("Not allowed.", 403));
+    render(<ProfileModal isOpen onClose={() => {}} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Passkeys" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Remove Laptop" }));
+    fireEvent.click(screen.getByRole("button", { name: "Yes, remove" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("Couldn’t remove Laptop. Not allowed.");
+    expect(alertSpy).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
   });
 });

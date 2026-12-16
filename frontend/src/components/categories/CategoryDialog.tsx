@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from "react";
 import type { Category, CategoryType } from "../../types";
-import { api } from "../../services/api";
+import { api, errorMessage } from "../../services/api";
 import {
   DEFAULT_CATEGORY_COLOR,
   DEFAULT_CATEGORY_ICON,
@@ -9,13 +9,12 @@ import {
   type CategoryColor,
   type CategoryIcon,
 } from "../../constants/categoryStyle";
+import { Dialog } from "../common/Dialog";
 import { CategoryStylePicker } from "../common/CategoryStylePicker";
 import {
   checkboxClass,
   fieldLabel,
   inputClass,
-  modalOverlay,
-  modalPanel,
   primaryButton,
   secondaryButton,
 } from "../common/ui";
@@ -49,7 +48,7 @@ export const CategoryDialog: React.FC<CategoryDialogProps> = ({
 }) => {
   const isEdit = Boolean(category);
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
-  const titleId = `category-dialog-title-${uid}`;
+  const formId = `category-dialog-form-${uid}`;
   const nameId = `category-dialog-name-${uid}`;
   const typeId = `category-dialog-type-${uid}`;
   const rolloverId = `category-dialog-rollover-${uid}`;
@@ -73,22 +72,13 @@ export const CategoryDialog: React.FC<CategoryDialogProps> = ({
     setIcon(category ? categoryIcon(category.icon) : DEFAULT_CATEGORY_ICON);
     setSaving(false);
     setError(null);
-    nameRef.current?.focus();
   }, [open, category, defaultType]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
 
   if (!open) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
     const trimmed = name.trim();
     if (!trimmed) {
       setError("Give the category a name.");
@@ -102,26 +92,30 @@ export const CategoryDialog: React.FC<CategoryDialogProps> = ({
         ? await api.updateCategory(category.id, { name: trimmed, color, icon, is_rollover: isRollover })
         : await api.createCategory({ name: trimmed, color, icon, type, is_rollover: isRollover });
       onSaved(saved);
-    } catch (err: any) {
-      setError(err?.message || "Couldn’t save the category. Please try again.");
+    } catch (err) {
+      setError(`Couldn’t save the category. ${errorMessage(err)}`);
       setSaving(false);
     }
   };
 
   return (
-    <div className={modalOverlay} onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <form
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        onSubmit={handleSubmit}
-        noValidate
-        className={`${modalPanel} md:max-w-lg space-y-5`}
-      >
-        <h2 id={titleId} className="font-display text-xl md:text-2xl font-semibold text-main">
-          {isEdit ? "Edit category" : "Add category"}
-        </h2>
-
+    <Dialog
+      title={isEdit ? "Edit category" : "Add category"}
+      onClose={onClose}
+      dismissOnBackdrop={false}
+      initialFocusRef={nameRef}
+      footer={
+        <>
+          <button type="button" onClick={onClose} className={secondaryButton}>
+            Cancel
+          </button>
+          <button type="submit" form={formId} disabled={saving} className={primaryButton}>
+            {saving ? "Saving…" : isEdit ? "Save changes" : "Add category"}
+          </button>
+        </>
+      }
+    >
+      <form id={formId} onSubmit={handleSubmit} noValidate className="space-y-5">
         {error && (
           <div role="alert" className="p-3 rounded-lg bg-negative-subtle text-sm text-negative break-words">
             {error}
@@ -190,15 +184,7 @@ export const CategoryDialog: React.FC<CategoryDialogProps> = ({
           }}
         />
 
-        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-          <button type="button" onClick={onClose} className={secondaryButton}>
-            Cancel
-          </button>
-          <button type="submit" disabled={saving} className={primaryButton}>
-            {isEdit ? "Save changes" : "Add category"}
-          </button>
-        </div>
       </form>
-    </div>
+    </Dialog>
   );
 };

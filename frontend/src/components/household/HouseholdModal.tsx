@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { X, Plus, Trash2, Edit2, Check, Mail, MoreHorizontal } from "lucide-react";
+import { Plus, Trash2, Edit2, Check, Mail, MoreHorizontal } from "lucide-react";
 import type { HouseholdMember, Person, PersonRole, Relationship } from "../../types";
-import { api } from "../../services/api";
+import { api, errorMessage } from "../../services/api";
 import { useSession } from "../../hooks/useSession";
 import { PeoplePanel, ROLE_HINTS, ROLE_LABELS } from "./PeoplePanel";
 import { useIsPhone } from "../../hooks/useMediaQuery";
 import { ActionSheet, type SheetAction } from "../common/ActionSheet";
+import { Dialog } from "../common/Dialog";
 import { InfoTip } from "../common/InfoTip";
 import { MemberAvatar } from "../common/MemberName";
 import { CRA_URLS } from "../../constants/canadianAccountTypes";
@@ -16,7 +17,6 @@ import {
   iconButton,
   inputClass,
   loneText,
-  modalOverlay,
   primaryButton,
   secondaryButton,
 } from "../common/ui";
@@ -84,6 +84,10 @@ export const HouseholdModal: React.FC<HouseholdModalProps> = ({
   const [invitingMember, setInvitingMember] = useState<string | null>(null);
   const [memberEmail, setMemberEmail] = useState("");
   const [memberRole, setMemberRole] = useState<PersonRole>("MEMBER");
+  const [inviteSending, setInviteSending] = useState(false);
+  // The member waiting on an inline "Remove?" answer, and the one being removed.
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const loadPeople = useCallback(async () => {
     if (!me?.shared_household) return;
@@ -120,7 +124,8 @@ export const HouseholdModal: React.FC<HouseholdModalProps> = ({
 
   const handleInviteMember = async (m: HouseholdMember) => {
     const address = memberEmail.trim().toLowerCase();
-    if (!address) return;
+    if (!address || inviteSending) return;
+    setInviteSending(true);
     setError(null);
     setNotice(null);
     try {
@@ -129,8 +134,10 @@ export const HouseholdModal: React.FC<HouseholdModalProps> = ({
       setInvitingMember(null);
       setMemberEmail("");
       peopleChanged();
-    } catch (err: any) {
-      setError(err?.message || "Couldn’t send the invitation");
+    } catch (err) {
+      setError(`Couldn’t send the invitation. ${errorMessage(err)}`);
+    } finally {
+      setInviteSending(false);
     }
   };
 
@@ -141,6 +148,7 @@ export const HouseholdModal: React.FC<HouseholdModalProps> = ({
     setColor(m.color || PRESET_MEMBER_COLORS[0]);
     setNotes(m.notes || "");
     setError(null);
+    setConfirmDeleteId(null);
   };
 
   const handleResetForm = () => {
@@ -157,8 +165,9 @@ export const HouseholdModal: React.FC<HouseholdModalProps> = ({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     if (!name.trim()) {
-      setError("Member name is required");
+      setError("Enter the member’s name.");
       return;
     }
 
@@ -211,69 +220,71 @@ export const HouseholdModal: React.FC<HouseholdModalProps> = ({
       }
       handleResetForm();
       onMembersModified();
-    } catch (err: any) {
-      setError(err?.message || "Couldn’t save member");
+    } catch (err) {
+      setError(`Couldn’t save the member. ${errorMessage(err)}`);
     } finally {
       setIsSubmitting(false);
     }
   };
 
   const handleDelete = async (id: string, memberName: string) => {
-    if (!confirm(`Delete ${memberName}? Their transactions will be unassigned, and accounts they share keep their other owners.`)) {
-      return;
-    }
+    if (deletingId) return;
+    setDeletingId(id);
+    setError(null);
+    setNotice(null);
     try {
       await api.household.deleteMember(id);
+      setConfirmDeleteId(null);
       if (editingMember?.id === id) {
         handleResetForm();
       }
       onMembersModified();
-    } catch (err: any) {
-      setError(err?.message || "Couldn’t delete member");
+    } catch (err) {
+      setError(`Couldn’t remove ${memberName}. ${errorMessage(err)}`);
+    } finally {
+      setDeletingId(null);
     }
   };
 
   return (
-    <div className={modalOverlay}>
-      <div className="relative w-full md:max-w-2xl bg-surface elevation-3 rounded-t-2xl md:rounded-2xl overflow-hidden flex flex-col max-h-[92dvh] md:max-h-[90vh] pb-[env(safe-area-inset-bottom)] animate-in sheet-enter">
-        {/* Header */}
-        <div className="flex items-center justify-between gap-3 px-6 pt-6 pb-2 md:px-8 md:pt-8">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <h2 className="font-display text-xl md:text-2xl font-semibold text-main">Household</h2>
-            <InfoTip
-              label="CRA registered account rules"
-              title="Registered accounts"
-              description="The CRA mandates that registered accounts (TFSA, RRSP, FHSA, RESP) are legally held by an individual person. Joint ownership applies to Chequing, Savings, and Mortgages."
-              href={CRA_URLS.registeredPlans}
-              linkLabel="CRA registered plans (Canada.ca)"
-            />
-          </div>
-          <button
-            onClick={onClose}
-            className={iconButton}
-            aria-label="Close household settings"
-          >
-            <X className="w-5 h-5" strokeWidth={1.75} />
+    <>
+      <Dialog
+        title="Household"
+        size="lg"
+        onClose={onClose}
+        dismissOnBackdrop={false}
+        footer={
+          <button type="button" onClick={onClose} className={secondaryButton}>
+            Done
           </button>
-        </div>
-
+        }
+      >
+        <div className="space-y-10">
         {error && (
-          <div role="alert" className="mx-6 md:mx-8 mt-3 p-3 rounded-lg bg-negative-subtle text-sm text-negative break-words">
+          <div role="alert" className="p-3 rounded-lg bg-negative-subtle text-sm text-negative break-words">
             {error}
           </div>
         )}
         {notice && (
-          <div role="status" className="mx-6 md:mx-8 mt-3 p-3 rounded-lg bg-surface-subtle text-sm text-sub break-words">
+          <div role="status" className="p-3 rounded-lg bg-surface-subtle text-sm text-sub break-words">
             {notice}
           </div>
         )}
 
-        <div className="px-6 py-6 md:px-8 overflow-y-auto space-y-10 flex-1">
           {/* Member List */}
           <div>
-            <h3 className="font-display text-lg font-semibold text-main mb-3">
-              Members <span className="text-base font-normal text-sub">{members.length}</span>
-            </h3>
+            <div className="flex items-center gap-1.5 mb-3">
+              <h3 className="font-display text-lg font-semibold text-main">
+                Members <span className="text-base font-normal text-sub">{members.length}</span>
+              </h3>
+              <InfoTip
+                label="CRA registered account rules"
+                title="Registered accounts"
+                description="The CRA mandates that registered accounts (TFSA, RRSP, FHSA, RESP) are legally held by an individual person. Joint ownership applies to Chequing, Savings, and Mortgages."
+                href={CRA_URLS.registeredPlans}
+                linkLabel="CRA registered plans (Canada.ca)"
+              />
+            </div>
             {members.length === 0 ? (
               <div className={`py-8 text-center ${loneText}`}>
                 No household members yet. Add someone below.
@@ -314,6 +325,7 @@ export const HouseholdModal: React.FC<HouseholdModalProps> = ({
                     <div className="flex items-center gap-1 shrink-0">
                       {canInvite && !signInFor(m.id) && (
                         <button
+                          type="button"
                           onClick={() => {
                             setInvitingMember(invitingMember === m.id ? null : m.id);
                             setMemberEmail("");
@@ -327,6 +339,7 @@ export const HouseholdModal: React.FC<HouseholdModalProps> = ({
                         </button>
                       )}
                       <button
+                        type="button"
                         onClick={() => handleStartEdit(m)}
                         className={iconButton}
                         title="Edit member"
@@ -336,10 +349,11 @@ export const HouseholdModal: React.FC<HouseholdModalProps> = ({
                       </button>
                       {canManageMembers && (
                       <button
-                        onClick={() => handleDelete(m.id, m.name)}
+                        type="button"
+                        onClick={() => setConfirmDeleteId(m.id)}
                         className={dangerIconButton}
-                        title="Delete member"
-                        aria-label={`Delete ${m.name}`}
+                        title="Remove member"
+                        aria-label={`Remove ${m.name}`}
                       >
                         <Trash2 className="w-4 h-4" strokeWidth={1.5} />
                       </button>
@@ -376,13 +390,38 @@ export const HouseholdModal: React.FC<HouseholdModalProps> = ({
                             </option>
                           ))}
                         </select>
-                        <button
-                          type="submit"
-                          className={primaryButton}
-                        >
-                          Send invitation
+                        <button type="submit" disabled={inviteSending} className={primaryButton}>
+                          {inviteSending ? "Sending…" : "Send invitation"}
                         </button>
                       </form>
+                    )}
+                    {confirmDeleteId === m.id && canManageMembers && (
+                      <div
+                        role="group"
+                        aria-label={`Remove ${m.name}?`}
+                        className="basis-full w-full flex flex-wrap items-center gap-2 pt-2"
+                      >
+                        <p className="text-sm text-main break-words min-w-0 flex-1">
+                          Remove {m.name} from the household? Their transactions will be unassigned, and accounts they
+                          share keep their other owners.
+                        </p>
+                        <button
+                          type="button"
+                          className={secondaryButton}
+                          disabled={deletingId === m.id}
+                          onClick={() => void handleDelete(m.id, m.name)}
+                        >
+                          {deletingId === m.id ? "Removing…" : "Yes, remove"}
+                        </button>
+                        <button
+                          type="button"
+                          className={secondaryButton}
+                          disabled={deletingId === m.id}
+                          onClick={() => setConfirmDeleteId(null)}
+                        >
+                          Cancel
+                        </button>
+                      </div>
                     )}
                   </div>
                 ))}
@@ -444,8 +483,8 @@ export const HouseholdModal: React.FC<HouseholdModalProps> = ({
             </div>
 
             <div>
-              <div className="text-sm text-sub mb-2">Colour</div>
-              <div className="flex items-center gap-2 flex-wrap">
+              <div id="household-colour-label" className="text-sm text-sub mb-2">Colour</div>
+              <div role="group" aria-labelledby="household-colour-label" className="flex items-center gap-2 flex-wrap">
                 {PRESET_MEMBER_COLORS.map((c) => (
                   <button
                     key={c}
@@ -541,7 +580,9 @@ export const HouseholdModal: React.FC<HouseholdModalProps> = ({
                 disabled={isSubmitting}
                 className={primaryButton}
               >
-                {editingMember ? (
+                {isSubmitting ? (
+                  <span>Saving…</span>
+                ) : editingMember ? (
                   <>
                     <Check className="w-4 h-4" strokeWidth={1.5} />
                     <span>Save changes</span>
@@ -559,16 +600,7 @@ export const HouseholdModal: React.FC<HouseholdModalProps> = ({
 
           <PeoplePanel me={me} members={members} onChanged={peopleChanged} refreshKey={peopleVersion} />
         </div>
-
-        <div className="px-6 py-4 md:px-8 border-t border-subtle flex justify-end">
-          <button
-            onClick={onClose}
-            className={secondaryButton}
-          >
-            Done
-          </button>
-        </div>
-      </div>
+      </Dialog>
       {sheetMember && (
         <ActionSheet
           open
@@ -593,16 +625,16 @@ export const HouseholdModal: React.FC<HouseholdModalProps> = ({
             ...(canManageMembers
               ? ([
                   {
-                    label: "Delete member",
+                    label: "Remove member",
                     icon: Trash2,
                     destructive: true,
-                    onSelect: () => handleDelete(sheetMember.id, sheetMember.name),
+                    onSelect: () => setConfirmDeleteId(sheetMember.id),
                   },
                 ] satisfies SheetAction[])
               : []),
           ]}
         />
       )}
-    </div>
+    </>
   );
 };

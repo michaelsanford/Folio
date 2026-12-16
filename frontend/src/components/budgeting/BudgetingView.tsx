@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useId } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -20,10 +20,11 @@ import { Money } from "../common/Money";
 import { Stat, Stats } from "../common/Stat";
 import { NumberField } from "../common/NumberField";
 import { useChartTheme } from "../../hooks/useChartTheme";
-import { formatMoney, formatMoneyCompact, getDateLocale, escapeHtml } from "../../utils/format";
+import { formatMoney, formatMoneyCompact, formatDate, formatPercent, getDateLocale, escapeHtml } from "../../utils/format";
 import { CashFlowForecastView } from "./CashFlowForecastView";
 import type { Budget, BudgetItem, Category, Transaction } from "../../types";
-import { api } from "../../services/api";
+import { api, errorMessage, reportError } from "../../services/api";
+import { Dialog } from "../common/Dialog";
 import { useCanEdit } from "../../hooks/useSession";
 import { useIsPhone } from "../../hooks/useMediaQuery";
 import { budgetLineState } from "./budgetLine";
@@ -56,7 +57,6 @@ import {
   segmentTrack,
 
   segmentButton,
-  modalOverlay,
   wrapOnPhone,
 } from "../common/ui";
 
@@ -69,10 +69,6 @@ interface BudgetingViewProps {
 type FilterStatus = "ALL" | "OVER" | "WARNING" | "ON_TRACK" | "UNSPENT";
 type SortField = "NAME" | "PLANNED" | "ACTUAL" | "REMAINING" | "PERCENT";
 type SortDirection = "ASC" | "DESC";
-
-/** Sectioned modal panel: a bottom sheet on phones, a dialog from md up. */
-const sectionedPanel =
-  "w-full flex flex-col max-h-[92dvh] md:max-h-[85vh] overflow-hidden rounded-t-2xl md:rounded-2xl bg-surface elevation-3 pb-[env(safe-area-inset-bottom)] md:pb-0 animate-in sheet-enter";
 
 /** Reads a CSS custom property so ECharts can use theme tokens it has no slot for. */
 const readCssVar = (name: string, fallback: string): string => {
@@ -93,7 +89,8 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
   const [budget, setBudget] = useState<Budget | null>(null);
   const [budgetSubTab, setBudgetSubTab] = useState<"ledger" | "forecast">("ledger");
   const [newCatIsRollover, setNewCatIsRollover] = useState(true);
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // View & Filter States
   const [viewMode, setViewMode] = useState<"table" | "cards">("table");
@@ -106,6 +103,8 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
   // Inline Editing
   const [editingTargetId, setEditingTargetId] = useState<string | null>(null);
   const [targetInput, setTargetInput] = useState<number | null>(null);
+  const [savingTarget, setSavingTarget] = useState(false);
+  const [targetError, setTargetError] = useState<string | null>(null);
 
   // Phone: the budget line whose details and actions are open in a sheet
   const [sheetCategoryId, setSheetCategoryId] = useState<string | null>(null);
@@ -126,6 +125,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
   const [newCatIcon, setNewCatIcon] = useState<CategoryIcon>(DEFAULT_CATEGORY_ICON);
   const [newCatTarget, setNewCatTarget] = useState<number | null>(100);
   const [isSubmittingCat, setIsSubmittingCat] = useState(false);
+  const [addError, setAddError] = useState<string | null>(null);
 
   // Edit Category Dialog
   const [editingCategory, setEditingCategory] = useState<Category | null>(null);
@@ -134,10 +134,41 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
   const [drilldownCategory, setDrilldownCategory] = useState<Category | null>(null);
   const [drilldownTransactions, setDrilldownTransactions] = useState<Transaction[]>([]);
   const [isLoadingTransactions, setIsLoadingTransactions] = useState(false);
+  const [drilldownError, setDrilldownError] = useState<string | null>(null);
+
+  // Remove-a-target confirmation
+  const [pendingRemove, setPendingRemove] = useState<{ categoryId: string; name: string } | null>(null);
+  const [removing, setRemoving] = useState(false);
+  const [removeError, setRemoveError] = useState<string | null>(null);
+
+  const ids = {
+    search: useId(),
+    statusGroup: useId(),
+    chartGroup: useId(),
+    addTabs: useId(),
+    addForm: useId(),
+    existingTarget: useId(),
+    newName: useId(),
+    newRollover: useId(),
+    newTarget: useId(),
+    sheetTarget: useId(),
+  };
+
+  useEffect(() => {
+    const previous = document.title;
+    document.title = "Budget · Folio";
+    return () => {
+      document.title = previous;
+    };
+  }, []);
 
   const year = currentDate.getFullYear();
   const month = currentDate.getMonth() + 1;
   const monthName = currentDate.toLocaleString(getDateLocale(), { month: "long", year: "numeric" });
+  const clearFilters = () => {
+    setSearchQuery("");
+    setStatusFilter("ALL");
+  };
 
   // Compute month progress
   const daysInMonth = new Date(year, month, 0).getDate();
@@ -154,8 +185,11 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
     try {
       const data = await api.getBudget(year, month);
       setBudget(data);
+      setLoadError(null);
     } catch (err) {
-      console.error("Failed to load budget:", err);
+      // Never leave another month's figures on screen under this month's name.
+      setBudget(null);
+      setLoadError(errorMessage(err));
     } finally {
       setIsLoading(false);
     }
@@ -180,13 +214,16 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
       });
       if (onCategoriesModified) onCategoriesModified();
       await loadBudget();
-    } catch (err: any) {
-      alert("Failed to toggle category rollover: " + err?.message);
+    } catch (err) {
+      reportError(err, "Couldn't change the rollover setting.");
     }
   };
 
   // Inline Planned Amount Update
   const handleSavePlannedAmount = async (categoryId: string, plannedAmount: number | null) => {
+    if (savingTarget) return;
+    setSavingTarget(true);
+    setTargetError(null);
     try {
       await api.upsertBudgetItem(year, month, {
         category_id: categoryId,
@@ -194,15 +231,29 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
       });
       setEditingTargetId(null);
       await loadBudget();
-    } catch (err: any) {
-      alert(`Failed to update budget target: ${err.message}`);
+    } catch (err) {
+      setTargetError(`Couldn't save the target. ${errorMessage(err)}`);
+    } finally {
+      setSavingTarget(false);
     }
+  };
+
+  const startEditingTarget = (categoryId: string, planned: number) => {
+    setTargetError(null);
+    setEditingTargetId(categoryId);
+    setTargetInput(planned);
+  };
+
+  const stopEditingTarget = () => {
+    setTargetError(null);
+    setEditingTargetId(null);
   };
 
   // Add existing category to budget
   const handleAddExistingCategory = async () => {
-    if (!selectedExistingCatId) return;
+    if (!selectedExistingCatId || isSubmittingCat) return;
     setIsSubmittingCat(true);
+    setAddError(null);
     try {
       await api.upsertBudgetItem(year, month, {
         category_id: selectedExistingCatId,
@@ -211,8 +262,8 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
       setIsAddModalOpen(false);
       await loadBudget();
       if (onCategoriesModified) onCategoriesModified();
-    } catch (err: any) {
-      alert(`Failed to add category to budget: ${err.message}`);
+    } catch (err) {
+      setAddError(`Couldn't add the category to the budget. ${errorMessage(err)}`);
     } finally {
       setIsSubmittingCat(false);
     }
@@ -220,8 +271,9 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
 
   // Create brand new category and budget it
   const handleCreateNewCategory = async () => {
-    if (!newCatName.trim()) return;
+    if (!newCatName.trim() || isSubmittingCat) return;
     setIsSubmittingCat(true);
+    setAddError(null);
     try {
       const created = await api.createCategory({
         name: newCatName.trim(),
@@ -243,8 +295,8 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
       setNewCatIcon(DEFAULT_CATEGORY_ICON);
       await loadBudget();
       if (onCategoriesModified) onCategoriesModified();
-    } catch (err: any) {
-      alert(`Failed to create category: ${err.message}`);
+    } catch (err) {
+      setAddError(`Couldn't create the category. ${errorMessage(err)}`);
     } finally {
       setIsSubmittingCat(false);
     }
@@ -258,8 +310,16 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
   };
 
   // Delete category from budget
-  const handleRemoveCategoryFromBudget = async (categoryId: string) => {
-    if (!confirm("Remove this target from your monthly budget?")) return;
+  const askRemoveCategory = (categoryId: string, name: string) => {
+    setRemoveError(null);
+    setPendingRemove({ categoryId, name });
+  };
+
+  const handleRemoveCategoryFromBudget = async () => {
+    if (!pendingRemove || removing) return;
+    const { categoryId } = pendingRemove;
+    setRemoving(true);
+    setRemoveError(null);
     try {
       if (budget?.id) {
         await api.deleteBudgetItem(budget.id, categoryId);
@@ -269,15 +329,20 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
           planned_amount: 0,
         });
       }
+      setPendingRemove(null);
       await loadBudget();
-    } catch (err: any) {
-      alert(`Failed to remove category: ${err.message}`);
+    } catch (err) {
+      setRemoveError(`Couldn't remove the budget. ${errorMessage(err)}`);
+    } finally {
+      setRemoving(false);
     }
   };
 
   // Drilldown to transactions
   const handleOpenDrilldown = async (cat: Category) => {
     setDrilldownCategory(cat);
+    setDrilldownError(null);
+    setDrilldownTransactions([]);
     setIsLoadingTransactions(true);
     try {
       const startDate = `${year}-${String(month).padStart(2, "0")}-01`;
@@ -290,7 +355,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
       });
       setDrilldownTransactions(res.items);
     } catch (err) {
-      console.error(err);
+      setDrilldownError(errorMessage(err));
     } finally {
       setIsLoadingTransactions(false);
     }
@@ -425,8 +490,8 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
     };
   }, [totalActualExpenses, totalPlannedExpenses, overallPercentSpent, chartTheme, warningColor]);
 
-  // Category target vs actual comparison bar chart options
-  const categoryBarChartOptions = useMemo(() => {
+  // Categories with a target or spending, biggest spenders first.
+  const chartRows = useMemo(() => {
     const rawItems = (budget?.items || [])
       .map((it) => {
         const cat = categories.find((c) => c.id === it.category_id);
@@ -441,7 +506,30 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
       .filter((it) => it.planned > 0 || it.actual > 0);
 
     rawItems.sort((a, b) => b.actual - a.actual);
-    const displayItems = chartMode === "top8" ? rawItems.slice(0, 8) : rawItems;
+    return rawItems;
+  }, [budget?.items, categories]);
+
+  const gaugeLabel =
+    totalPlannedExpenses > 0
+      ? `Budget spent in ${monthName}: ${formatMoney(totalActualExpenses, { cents: false })} of ${formatMoney(
+          totalPlannedExpenses,
+          { cents: false }
+        )}, ${formatPercent(overallPercentSpent)} used`
+      : `No budget target set for ${monthName}; ${formatMoney(totalActualExpenses, { cents: false })} spent`;
+
+  const barChartLabel = (() => {
+    if (chartRows.length === 0) return `No budget targets or spending for ${monthName}`;
+    const top = chartRows
+      .slice(0, 5)
+      .map((r) => `${r.name} ${formatMoney(r.actual, { cents: false })} of ${formatMoney(r.planned, { cents: false })}`)
+      .join(", ");
+    const more = chartRows.length > 5 ? `, and ${chartRows.length - 5} more` : "";
+    return `Spending against target by category for ${monthName}: ${top}${more}`;
+  })();
+
+  // Category target vs actual comparison bar chart options
+  const categoryBarChartOptions = useMemo(() => {
+    const displayItems = chartMode === "top8" ? chartRows.slice(0, 8) : chartRows;
 
     const names = displayItems.map((i) => i.name).reverse();
     const plannedData = displayItems.map((i) => i.planned).reverse();
@@ -492,10 +580,9 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
           color: chartTheme.textColor,
           fontSize: chartTheme.labelFontSize,
           fontFamily: chartTheme.fontFamily,
-          // A fixed width, so long names end in an ellipsis only when they
-          // really don't fit; the tooltip shows them in full.
+          // A fixed width; long names wrap onto the next line.
           width: isPhone ? 120 : 260,
-          overflow: "truncate",
+          overflow: "break",
         },
         axisLine: { lineStyle: { color: chartTheme.axisLineColor } },
       },
@@ -530,7 +617,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
         },
       ],
     };
-  }, [budget?.items, categories, chartMode, chartTheme, isPhone]);
+  }, [chartRows, chartMode, chartTheme, isPhone]);
 
   // Unbudgeted expense categories available to add
   const unbudgetedCategories = useMemo(() => {
@@ -580,6 +667,8 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
       ? "Unspent"
       : "On track";
 
+  const hasItems = (budget?.items.length ?? 0) > 0;
+
   const sheetItem = sheetCategoryId
     ? filteredAndSortedItems.find((it) => it.category_id === sheetCategoryId) ?? null
     : null;
@@ -592,21 +681,26 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
     extra = ""
   ) => (
     <th
-      className={`h-10 px-2 sm:px-3 font-normal cursor-pointer hover:text-main ${
-        align === "right" ? "text-right" : ""
-      } ${extra}`}
-      onClick={() => {
-        if (sortField === field) setSortDirection((d) => (d === "ASC" ? "DESC" : "ASC"));
-        else {
-          setSortField(field);
-          setSortDirection(defaultDirection);
-        }
-      }}
+      aria-sort={sortField === field ? (sortDirection === "ASC" ? "ascending" : "descending") : "none"}
+      className={`h-10 px-2 sm:px-3 font-normal ${align === "right" ? "text-right" : ""} ${extra}`}
     >
-      <div className={`flex items-center gap-1 ${align === "right" ? "justify-end" : ""}`}>
+      <button
+        type="button"
+        onClick={() => {
+          if (sortField === field) setSortDirection((d) => (d === "ASC" ? "DESC" : "ASC"));
+          else {
+            setSortField(field);
+            setSortDirection(defaultDirection);
+          }
+        }}
+        className={`inline-flex items-center gap-1 cursor-pointer hover:text-main ${
+          align === "right" ? "justify-end" : ""
+        }`}
+      >
         <span>{label}</span>
-        <ArrowUpDown className="w-4 h-4 text-sub" strokeWidth={1.5} />
-      </div>
+        <ArrowUpDown className="w-4 h-4 text-sub" strokeWidth={1.5} aria-hidden="true" />
+        <span className="sr-only">, sort by {label.toLowerCase()}</span>
+      </button>
     </th>
   );
 
@@ -617,14 +711,22 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
     dot?: string
   ) => (
     <button
+      type="button"
       onClick={() => setStatusFilter(status)}
+      aria-pressed={statusFilter === status}
       className={chipTab(statusFilter === status)}
     >
-      {dot && <span className={`w-1.5 h-1.5 rounded-full ${dot}`} />}
+      {dot && <span className={`w-1.5 h-1.5 rounded-full ${dot}`} aria-hidden="true" />}
       <span>{label}</span>
       <span className="tabular-nums text-sub font-normal">{count}</span>
     </button>
   );
+
+  const openAddDialog = () => {
+    setAddError(null);
+    if (unbudgetedCategories.length > 0) setSelectedExistingCatId(unbudgetedCategories[0].id);
+    setIsAddModalOpen(true);
+  };
 
   const overallTone =
     overallPercentSpent > 100 ? "negative" : overallPercentSpent > monthElapsedPercent ? "warning" : "positive";
@@ -632,15 +734,19 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
   return (
     <div className={`max-w-7xl mx-auto pb-12 ${pageStack}`}>
       {/* View switcher: monthly envelopes vs cash flow forecast */}
-      <div className={segmentTrack}>
+      <div role="group" aria-label="Budget view" className={segmentTrack}>
         <button
+          type="button"
           onClick={() => setBudgetSubTab("ledger")}
+          aria-pressed={budgetSubTab === "ledger"}
           className={segmentButton(budgetSubTab === "ledger")}
         >
           Monthly envelopes
         </button>
         <button
+          type="button"
           onClick={() => setBudgetSubTab("forecast")}
+          aria-pressed={budgetSubTab === "forecast"}
           className={segmentButton(budgetSubTab === "forecast")}
         >
           Cash flow forecast
@@ -654,7 +760,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
       {/* Header and month navigator */}
       <header className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl md:text-3xl font-semibold text-main">Monthly budget</h1>
+          <h1 className="text-2xl md:text-3xl font-semibold text-main">Budget</h1>
           <p className="text-sm text-sub mt-1">
             Spending ceilings, burn pace and live category actuals
           </p>
@@ -663,12 +769,8 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
         <div className="flex items-center flex-wrap gap-2">
           {canEdit && (
           <button
-            onClick={() => {
-              setIsAddModalOpen(true);
-              if (unbudgetedCategories.length > 0) {
-                setSelectedExistingCatId(unbudgetedCategories[0].id);
-              }
-            }}
+            type="button"
+            onClick={openAddDialog}
             className={primaryButton}
           >
             <Plus className="w-4 h-4" strokeWidth={1.5} />
@@ -678,12 +780,12 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
 
           {/* Month switcher */}
           <div className="flex items-center gap-1">
-            <button onClick={handlePrevMonth} className={iconButton} title="Previous month">
-              <ChevronLeft className="w-4 h-4" strokeWidth={1.5} />
+            <button type="button" onClick={handlePrevMonth} className={iconButton} aria-label="Previous month" title="Previous month">
+              <ChevronLeft className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
             </button>
-            <span className="text-base font-semibold text-main px-2 min-w-[148px] text-center">{monthName}</span>
-            <button onClick={handleNextMonth} className={iconButton} title="Next month">
-              <ChevronRight className="w-4 h-4" strokeWidth={1.5} />
+            <span className="text-base font-semibold text-main px-2 min-w-[148px] text-center" aria-live="polite">{monthName}</span>
+            <button type="button" onClick={handleNextMonth} className={iconButton} aria-label="Next month" title="Next month">
+              <ChevronRight className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -707,10 +809,10 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
 
             {/* Gauge and central figure */}
             <div className="relative h-44 my-2 flex items-center justify-center">
-              <LazyChart option={overallGaugeOptions} ariaLabel="Share of this month's budget spent" className="h-full" />
+              <LazyChart option={overallGaugeOptions} ariaLabel={gaugeLabel} className="h-full" />
               <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
                 <span className="font-display text-3xl font-medium tabular-nums text-main">
-                  {overallPercentSpent}%
+                  {formatPercent(overallPercentSpent)}
                 </span>
                 <span className="text-sm text-sub">used</span>
               </div>
@@ -721,7 +823,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-x-3">
               <span className="text-sub">Month timeline</span>
               <span className="text-main tabular-nums">
-                Day {currentDay} of {daysInMonth} · {monthElapsedPercent}%
+                Day {currentDay} of {daysInMonth} · {formatPercent(monthElapsedPercent)}
               </span>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-x-3">
@@ -735,11 +837,21 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
         <section className={`${section} lg:col-span-8 flex flex-col`}>
           <div className={`flex flex-wrap items-end justify-between gap-x-4 gap-y-2 ${sectionHeader}`}>
             <h2 className={sectionTitle}>Spending vs target</h2>
-            <div className={segmentTrack}>
-              <button onClick={() => setChartMode("top8")} className={segmentButton(chartMode === "top8")}>
+            <div role="group" aria-label="Categories shown in the chart" className={segmentTrack}>
+              <button
+                type="button"
+                onClick={() => setChartMode("top8")}
+                aria-pressed={chartMode === "top8"}
+                className={segmentButton(chartMode === "top8")}
+              >
                 Top spenders
               </button>
-              <button onClick={() => setChartMode("all")} className={segmentButton(chartMode === "all")}>
+              <button
+                type="button"
+                onClick={() => setChartMode("all")}
+                aria-pressed={chartMode === "all"}
+                className={segmentButton(chartMode === "all")}
+              >
                 All
               </button>
             </div>
@@ -747,10 +859,17 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
 
           <div className="flex-1 min-h-[220px]">
             {budget?.items && budget.items.length > 0 ? (
-              <LazyChart option={categoryBarChartOptions} ariaLabel="Budgeted and spent by category this month" className="h-full" />
+              <LazyChart option={categoryBarChartOptions} ariaLabel={barChartLabel} className="h-full" />
             ) : (
-              <div className={`flex items-center justify-center h-full px-4 text-center ${loneText}`}>
-                No budget targets or spending this month
+              <div
+                role={isLoading ? "status" : undefined}
+                className={`flex items-center justify-center h-full px-4 text-center break-words ${loneText}`}
+              >
+                {isLoading
+                  ? "Loading chart…"
+                  : loadError
+                  ? "The chart needs the budget to load first."
+                  : `No budget targets or spending in ${monthName}`}
               </div>
             )}
           </div>
@@ -763,7 +882,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
         <Stat
           label="Spent so far"
           value={totalActualExpenses}
-          caption={totalPlannedExpenses > 0 ? `${overallPercentSpent}% of planned` : "No target set"}
+          caption={totalPlannedExpenses > 0 ? `${formatPercent(overallPercentSpent)} of planned` : "No target set"}
         />
         <Stat
           label="Remaining"
@@ -773,11 +892,15 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
       </Stats>
 
       {/* Main budget ledger section */}
-      <section className={section}>
+      <section className={section} aria-busy={isLoading} aria-labelledby={ids.statusGroup + "-title"}>
+        <h2 id={ids.statusGroup + "-title"} className="sr-only">
+          Budget by category, {monthName}
+        </h2>
         {/* Controls toolbar: filters, search, view mode */}
+        {hasItems && (
         <div className="pb-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
           {/* Status filters */}
-          <div className="flex items-center flex-wrap gap-1">
+          <div role="group" aria-label="Filter by status" className="flex items-center flex-wrap gap-1">
             {filterButton("ALL", "All", statusCounts.total)}
             {statusCounts.over > 0 && filterButton("OVER", "Over", statusCounts.over, "bg-negative")}
             {statusCounts.warning > 0 &&
@@ -792,9 +915,12 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
               <Search
                 className="w-4 h-4 text-sub absolute left-3 top-1/2 -translate-y-1/2"
                 strokeWidth={1.5}
+                aria-hidden="true"
               />
               <input
+                id={ids.search}
                 type="text"
+                aria-label="Filter categories"
                 placeholder="Filter categories"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
@@ -802,6 +928,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
               />
               {searchQuery && (
                 <button
+                  type="button"
                   onClick={() => setSearchQuery("")}
                   className="absolute right-0 top-1/2 -translate-y-1/2 size-11 md:size-8 inline-flex items-center justify-center text-sub hover:text-main cursor-pointer"
                   aria-label="Clear search"
@@ -812,9 +939,11 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
             </div>
 
             {!isPhone && (
-            <div className="flex items-center gap-1">
+            <div role="group" aria-label="Layout" className="flex items-center gap-1">
               <button
+                type="button"
                 onClick={() => setViewMode("table")}
+                aria-label="Table"
                 aria-pressed={viewMode === "table"}
                 className={`${iconButton} ${viewMode === "table" ? "bg-accent-subtle text-accent-subtle" : ""}`}
                 title="Table"
@@ -822,7 +951,9 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                 <LayoutList className="w-4 h-4" strokeWidth={1.5} />
               </button>
               <button
+                type="button"
                 onClick={() => setViewMode("cards")}
+                aria-label="Cards"
                 aria-pressed={viewMode === "cards"}
                 className={`${iconButton} ${viewMode === "cards" ? "bg-accent-subtle text-accent-subtle" : ""}`}
                 title="Cards"
@@ -833,22 +964,49 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
             )}
           </div>
         </div>
+        )}
+
+        {targetError && !sheetItem && (
+          <p role="alert" className="mb-4 text-base md:text-sm text-negative break-words">
+            {targetError}
+          </p>
+        )}
 
         {/* Content area */}
         {isLoading ? (
           <div role="status" className={`py-20 flex items-center justify-center ${loneText}`}>
-            <div className="animate-spin rounded-full h-5 w-5 border-2 border-subtle border-t-[var(--accent-primary)] mr-3"></div>
+            <div className="animate-spin rounded-full h-5 w-5 border-2 border-subtle border-t-[var(--accent-primary)] mr-3" aria-hidden="true"></div>
             Loading budget…
+          </div>
+        ) : loadError ? (
+          <div role="alert" className="py-12 px-4 text-center">
+            <div className="text-lg font-semibold text-main">Couldn't load the budget for {monthName}.</div>
+            <p className={`mt-1 max-w-md mx-auto break-words ${loneText}`}>{loadError}</p>
+            <button type="button" onClick={loadBudget} className={`${primaryButton} mt-4`}>
+              Retry
+            </button>
+          </div>
+        ) : !hasItems ? (
+          <div className="py-16 text-center px-4">
+            <div className="text-lg font-semibold text-main">No budget set up for {monthName}</div>
+            <p className={`mt-1 max-w-md mx-auto break-words ${loneText}`}>
+              Give each spending category a monthly target and this page will track how much of it you have used.
+            </p>
+            {canEdit && (
+              <button type="button" onClick={openAddDialog} className={`${primaryButton} mt-4`}>
+                <Plus className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
+                Add your first category
+              </button>
+            )}
           </div>
         ) : filteredAndSortedItems.length === 0 ? (
           <div className="py-16 text-center px-4">
-            <div className="text-lg font-semibold text-main">No matching budget categories</div>
-            <p className={`mt-1 max-w-md mx-auto ${loneText}`}>
-              Add a budget target, or clear the search and filters
+            <div className="text-lg font-semibold text-main">No categories match these filters</div>
+            <p className={`mt-1 max-w-md mx-auto break-words ${loneText}`}>
+              {budget?.items.length} {budget?.items.length === 1 ? "category is" : "categories are"} hidden by the search or status filter.
             </p>
-            <button onClick={() => setIsAddModalOpen(true)} className={`${primaryButton} mt-4`}>
-              <Plus className="w-4 h-4" strokeWidth={1.5} />
-              Add category target
+            <button type="button" onClick={clearFilters} className={`${secondaryButton} mt-4`}>
+              Clear filters
             </button>
           </div>
         ) : isPhone ? (
@@ -963,7 +1121,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                       {/* Status chip */}
                       <td className="hidden md:table-cell py-3 px-2 sm:px-3">
                         <span
-                          className={`rounded-md px-1.5 py-0.5 text-sm whitespace-nowrap ${
+                          className={`rounded-md px-1.5 py-0.5 text-sm ${
                             !item.isOver && item.percentUsed < 80 && item.actual_amount === 0
                               ? "bg-surface-subtle text-sub"
                               : chipClass[tone]
@@ -983,49 +1141,55 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                       <td className="py-3 px-2 sm:px-3 text-right">
                         {isEditing ? (
                           <div className="flex items-center justify-end gap-1">
-                            <span className="text-sub tabular-nums">$</span>
+                            <span className="text-sub tabular-nums" aria-hidden="true">$</span>
                             <NumberField
                               step="0.01"
                               value={targetInput}
                               onValueChange={setTargetInput}
+                              aria-label={`Monthly target for ${cat.name}`}
                               onKeyDown={(e) => {
                                 if (e.key === "Enter") handleSavePlannedAmount(item.category_id, targetInput);
-                                if (e.key === "Escape") setEditingTargetId(null);
+                                if (e.key === "Escape") stopEditingTarget();
                               }}
                               autoFocus
                               className="w-20 h-8 px-2 rounded-lg border border-[var(--accent-primary)] bg-input text-sm text-main tabular-nums text-right focus:outline-none"
                             />
                             <button
+                              type="button"
                               onClick={() => handleSavePlannedAmount(item.category_id, targetInput)}
-                              className="h-8 w-8 flex items-center justify-center rounded-lg bg-accent-main hover:bg-accent-main text-accent-contrast transition-colors cursor-pointer shrink-0"
-                              title="Save target"
+                              disabled={savingTarget}
+                              className="h-8 w-8 flex items-center justify-center rounded-lg bg-accent-main hover:bg-accent-main text-accent-contrast transition-colors cursor-pointer shrink-0 disabled:opacity-50"
+                              aria-label={savingTarget ? "Saving…" : `Save the ${cat.name} target`}
+                              title={savingTarget ? "Saving…" : "Save target"}
                             >
-                              <Save className="w-4 h-4" strokeWidth={1.5} />
+                              <Save className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
                             </button>
                             <button
-                              onClick={() => setEditingTargetId(null)}
+                              type="button"
+                              onClick={stopEditingTarget}
                               className={`${iconButton} shrink-0`}
+                              aria-label={`Cancel editing the ${cat.name} target`}
                               title="Cancel"
                             >
-                              <X className="w-4 h-4" strokeWidth={1.5} />
+                              <X className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
                             </button>
                           </div>
                         ) : (
                           <>
-                            <div
-                              onClick={() => {
-                                setEditingTargetId(item.category_id);
-                                setTargetInput(item.planned_amount);
-                              }}
-                              className="cursor-pointer flex items-center justify-end gap-1 group/edit"
+                            <button
+                              type="button"
+                              onClick={() => startEditingTarget(item.category_id, item.planned_amount)}
+                              className="cursor-pointer flex items-center justify-end gap-1 group/edit ml-auto"
+                              aria-label={`Edit the ${cat.name} target, now ${formatMoney(item.planned_amount)}`}
                               title="Click to edit target"
                             >
                               <Edit2
-                                className="w-4 h-4 text-sub opacity-0 group-hover/edit:opacity-100 pointer-coarse:opacity-100 transition-opacity shrink-0"
+                                className="w-4 h-4 text-sub opacity-0 group-hover/edit:opacity-100 group-focus-visible/edit:opacity-100 pointer-coarse:opacity-100 transition-opacity shrink-0"
                                 strokeWidth={1.5}
+                                aria-hidden="true"
                               />
                               <Money value={item.planned_amount} className="text-main" />
-                            </div>
+                            </button>
                             {item.rollover_amount !== undefined && item.rollover_amount !== 0 && (
                               <div className="text-sm text-sub mt-0.5">
                                 <Money value={item.rollover_amount} signed /> rollover
@@ -1041,13 +1205,13 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                       </td>
 
                       {/* Spent */}
-                      <td className="py-3 px-2 sm:px-3 text-right whitespace-nowrap">
+                      <td className="py-3 px-2 sm:px-3 text-right">
                         <Money value={item.actual_amount} className="text-main" />
                         <div className="text-sm text-sub tabular-nums">{item.usedLabel}</div>
                       </td>
 
                       {/* Remaining */}
-                      <td className="hidden sm:table-cell py-3 px-2 sm:px-3 text-right text-main whitespace-nowrap">
+                      <td className="hidden sm:table-cell py-3 px-2 sm:px-3 text-right text-main">
                         <Money value={item.remaining_amount} />
                       </td>
 
@@ -1065,8 +1229,10 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                       <td className="py-3 px-2 sm:px-3">
                         <div className="flex items-center justify-end gap-1">
                           <button
+                            type="button"
                             onClick={() => handleToggleCategoryRollover(cat)}
                             aria-pressed={cat.is_rollover}
+                            aria-label={`Roll over unspent ${cat.name} budget`}
                             className={
                               cat.is_rollover
                                 ? "h-8 w-8 flex items-center justify-center rounded-lg bg-accent-subtle text-accent-subtle transition-colors cursor-pointer"
@@ -1078,25 +1244,30 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                           </button>
                           {canEdit && (
                             <button
+                              type="button"
                               onClick={() => setEditingCategory(cat)}
                               className={iconButton}
                               title="Edit category…"
-                              aria-label="Edit category…"
+                              aria-label={`Edit the ${cat.name} category`}
                             >
                               <Pencil className="w-4 h-4" strokeWidth={1.5} />
                             </button>
                           )}
                           <button
+                            type="button"
                             onClick={() => handleOpenDrilldown(cat)}
                             className={iconButton}
                             title="View category transactions"
+                            aria-label={`View ${cat.name} transactions`}
                           >
                             <ExternalLink className="w-4 h-4" strokeWidth={1.5} />
                           </button>
                           <button
-                            onClick={() => handleRemoveCategoryFromBudget(item.category_id)}
+                            type="button"
+                            onClick={() => askRemoveCategory(item.category_id, cat.name)}
                             className={`${iconButton} hover:text-negative`}
                             title="Remove category target from budget"
+                            aria-label={`Remove the ${cat.name} budget`}
                           >
                             <Trash2 className="w-4 h-4" strokeWidth={1.5} />
                           </button>
@@ -1129,7 +1300,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                         <span
                           className={`mt-1 inline-block rounded-md px-1.5 py-0.5 text-sm ${chipClass[tone]}`}
                         >
-                          {item.isOver ? "Over budget" : `${item.percentUsed}% spent`}
+                          {item.isOver ? "Over budget" : `${formatPercent(item.percentUsed)} spent`}
                         </span>
                       </div>
                     </div>
@@ -1137,25 +1308,30 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                     <div className="flex items-center gap-1 shrink-0">
                       {canEdit && (
                         <button
+                          type="button"
                           onClick={() => setEditingCategory(cat)}
                           className={iconButton}
                           title="Edit category…"
-                          aria-label="Edit category…"
+                          aria-label={`Edit the ${cat.name} category`}
                         >
                           <Pencil className="w-4 h-4" strokeWidth={1.5} />
                         </button>
                       )}
                       <button
+                        type="button"
                         onClick={() => handleOpenDrilldown(cat)}
                         className={iconButton}
                         title="View transactions"
+                        aria-label={`View ${cat.name} transactions`}
                       >
                         <ExternalLink className="w-4 h-4" strokeWidth={1.5} />
                       </button>
                       <button
-                        onClick={() => handleRemoveCategoryFromBudget(item.category_id)}
+                        type="button"
+                        onClick={() => askRemoveCategory(item.category_id, cat.name)}
                         className={`${iconButton} hover:text-negative`}
                         title="Remove category"
+                        aria-label={`Remove the ${cat.name} budget`}
                       >
                         <Trash2 className="w-4 h-4" strokeWidth={1.5} />
                       </button>
@@ -1173,27 +1349,34 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                       <span className="text-sub">Target</span>
                       {isEditing ? (
                         <div className="flex items-center gap-1">
-                          <span className="text-sub tabular-nums">$</span>
+                          <span className="text-sub tabular-nums" aria-hidden="true">$</span>
                           <NumberField
                             step="0.01"
                             value={targetInput}
                             onValueChange={setTargetInput}
+                            aria-label={`Monthly target for ${cat.name}`}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") handleSavePlannedAmount(item.category_id, targetInput);
+                              if (e.key === "Escape") stopEditingTarget();
+                            }}
                             className="w-24 h-9 pointer-coarse:h-10 px-2 rounded-lg border border-[var(--accent-primary)] bg-input text-sm text-main tabular-nums text-right focus:outline-none"
                           />
                           <button
+                            type="button"
                             onClick={() => handleSavePlannedAmount(item.category_id, targetInput)}
-                            className="size-9 pointer-coarse:size-10 flex items-center justify-center rounded-lg bg-accent-main hover:bg-accent-main text-accent-contrast transition-colors cursor-pointer"
-                            title="Save target"
+                            disabled={savingTarget}
+                            className="size-9 pointer-coarse:size-10 flex items-center justify-center rounded-lg bg-accent-main hover:bg-accent-main text-accent-contrast transition-colors cursor-pointer disabled:opacity-50"
+                            aria-label={savingTarget ? "Saving…" : `Save the ${cat.name} target`}
+                            title={savingTarget ? "Saving…" : "Save target"}
                           >
-                            <Save className="w-4 h-4" strokeWidth={1.5} />
+                            <Save className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
                           </button>
                         </div>
                       ) : (
                         <button
-                          onClick={() => {
-                            setEditingTargetId(item.category_id);
-                            setTargetInput(item.planned_amount);
-                          }}
+                          type="button"
+                          onClick={() => startEditingTarget(item.category_id, item.planned_amount)}
+                          aria-label={`Edit the ${cat.name} target, now ${formatMoney(item.planned_amount)}`}
                           className="text-main hover:text-accent-subtle flex items-center gap-1 cursor-pointer transition-colors"
                         >
                           <Edit2 className="w-4 h-4 text-sub" strokeWidth={1.5} />
@@ -1252,10 +1435,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                     label: "Edit target",
                     icon: Edit2,
                     keepOpen: true,
-                    onSelect: () => {
-                      setEditingTargetId(sheetItem.category_id);
-                      setTargetInput(sheetItem.planned_amount);
-                    },
+                    onSelect: () => startEditingTarget(sheetItem.category_id, sheetItem.planned_amount),
                   },
                   {
                     label: "Roll over unspent budget",
@@ -1282,7 +1462,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                     label: "Remove from budget",
                     icon: Trash2,
                     destructive: true,
-                    onSelect: () => handleRemoveCategoryFromBudget(sheetItem.category_id),
+                    onSelect: () => askRemoveCategory(sheetItem.category_id, sheetItem.category!.name),
                   },
                 ]
               : []),
@@ -1290,15 +1470,18 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
         >
           {editingTargetId === sheetItem.category_id ? (
             <form
-              className="flex items-end gap-2"
+              className="flex flex-wrap items-end gap-2"
               onSubmit={(e) => {
                 e.preventDefault();
                 handleSavePlannedAmount(sheetItem.category_id, targetInput);
               }}
             >
-              <label className="flex-1 min-w-0">
-                <span className="block text-sm text-sub mb-1">Monthly target</span>
+              <div className="flex-1 min-w-0">
+                <label htmlFor={ids.sheetTarget} className="block text-sm text-sub mb-1">
+                  Monthly target
+                </label>
                 <NumberField
+                  id={ids.sheetTarget}
                   min="0"
                   step="0.01"
                   value={targetInput}
@@ -1306,14 +1489,19 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                   autoFocus
                   className={`${inputClass} tabular-nums text-right`}
                 />
-              </label>
-              <button type="submit" className={primaryButton}>
-                <Save className="w-4 h-4" strokeWidth={1.5} />
-                Save
+              </div>
+              <button type="submit" disabled={savingTarget} className={primaryButton}>
+                <Save className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
+                {savingTarget ? "Saving…" : "Save"}
               </button>
-              <button type="button" onClick={() => setEditingTargetId(null)} className={iconButton} aria-label="Cancel">
-                <X className="w-5 h-5" strokeWidth={1.5} />
+              <button type="button" onClick={stopEditingTarget} className={iconButton} aria-label="Cancel">
+                <X className="w-5 h-5" strokeWidth={1.5} aria-hidden="true" />
               </button>
+              {targetError && (
+                <p role="alert" className="w-full basis-full text-base text-negative break-words">
+                  {targetError}
+                </p>
+              )}
             </form>
           ) : (
             <DetailList
@@ -1346,158 +1534,21 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
         </ActionSheet>
       )}
 
-      {/* ------------------------------------------------------------- */}
-      {/* ADD / CREATE CATEGORY MODAL                                   */}
-      {/* ------------------------------------------------------------- */}
+      {/* Add or create a category */}
       {isAddModalOpen && (
-        <div className={modalOverlay}>
-          <div className={`${sectionedPanel} md:max-w-lg`}>
-            {/* Modal header */}
-            <div className="p-5 border-b border-subtle flex items-start justify-between gap-4">
-              <div>
-                <h3 className={sectionTitle}>Add category to budget</h3>
-                <p className={sectionSub}>
-                  Set a monthly spending envelope for {monthName}
-                </p>
-              </div>
-              <button
-                onClick={() => setIsAddModalOpen(false)}
-                className={iconButton}
-                aria-label="Close"
-              >
-                <X className="w-4 h-4" strokeWidth={1.5} />
-              </button>
-            </div>
-
-            {/* Tab switcher */}
-            <div className="px-5 pt-4">
-              <div className={segmentTrack}>
-                <button
-                  onClick={() => setAddModalTab("existing")}
-                  className={`flex-1 ${segmentButton(addModalTab === "existing")}`}
-                >
-                  Existing category{" "}
-                  <span className="tabular-nums text-sub font-normal">{unbudgetedCategories.length}</span>
-                </button>
-                <button
-                  onClick={() => setAddModalTab("new")}
-                  className={`flex-1 ${segmentButton(addModalTab === "new")}`}
-                >
-                  New category
-                </button>
-              </div>
-            </div>
-
-            {/* Modal body */}
-            <div className="p-5 space-y-4 flex-1 overflow-y-auto">
-              {addModalTab === "existing" ? (
-                /* Tab 1: pick an existing category */
-                <div className="space-y-4">
-                  {unbudgetedCategories.length === 0 ? (
-                    <div className={`text-center py-6 ${loneText}`}>
-                      All expense categories are already in your budget. Switch to “New category” to
-                      add one.
-                    </div>
-                  ) : (
-                    <>
-                      <Picker
-                        label="Category"
-                        value={selectedExistingCatId}
-                        onChange={setSelectedExistingCatId}
-                        options={unbudgetedCategories.map((c) => ({ value: c.id, category: c }))}
-                      />
-
-                      <div>
-                        <label className={fieldLabel}>Monthly target</label>
-                        <div className="relative">
-                          <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sub text-base md:text-sm tabular-nums">
-                            $
-                          </span>
-                          <NumberField
-                            min="0"
-                            step="0.01"
-                            value={existingCatTarget}
-                            onValueChange={setExistingCatTarget}
-                            className={`${inputClass} pl-7 tabular-nums`}
-                          />
-                        </div>
-                      </div>
-                    </>
-                  )}
-                </div>
-              ) : (
-                /* Tab 2: create a new category */
-                <div className="space-y-4">
-                  <div>
-                    <label htmlFor="newCatName" className={fieldLabel}>
-                      Name
-                    </label>
-                    <input
-                      id="newCatName"
-                      type="text"
-                      placeholder="Pet care"
-                      value={newCatName}
-                      onChange={(e) => setNewCatName(e.target.value)}
-                      className={inputClass}
-                    />
-                  </div>
-
-                  <CategoryStylePicker
-                    name={newCatName}
-                    color={newCatColor}
-                    icon={newCatIcon}
-                    onChange={(style) => {
-                      setNewCatColor(style.color);
-                      setNewCatIcon(style.icon);
-                    }}
-                  />
-
-                  <div className="flex items-start gap-3 py-2">
-                    <input
-                      type="checkbox"
-                      id="newCatIsRollover"
-                      checked={newCatIsRollover}
-                      onChange={(e) => setNewCatIsRollover(e.target.checked)}
-                      className="mt-0.5 size-5 md:size-4 rounded-md border-default text-accent-main focus:ring-accent-main cursor-pointer"
-                    />
-                    <label htmlFor="newCatIsRollover" className="text-base md:text-sm cursor-pointer">
-                      <span className="text-main block">Roll over unspent budget</span>
-                      <span className="text-sub block text-sm mt-1">
-                        Surplus adds to next month's envelope; overspending reduces it
-                      </span>
-                    </label>
-                  </div>
-
-                  <div>
-                    <label className={fieldLabel}>Monthly target</label>
-                    <div className="relative">
-                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sub text-base md:text-sm tabular-nums">
-                        $
-                      </span>
-                      <NumberField
-                        min="0"
-                        step="0.01"
-                        value={newCatTarget}
-                        onValueChange={setNewCatTarget}
-                        className={`${inputClass} pl-7 tabular-nums`}
-                      />
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Modal footer */}
-            <div className="p-5 border-t border-subtle flex items-center justify-end gap-2">
-              <button onClick={() => setIsAddModalOpen(false)} className={secondaryButton}>
+        <Dialog
+          title="Add category to budget"
+          description={`Set a monthly spending envelope for ${monthName}`}
+          onClose={() => setIsAddModalOpen(false)}
+          dismissOnBackdrop={false}
+          footer={
+            <>
+              <button type="button" onClick={() => setIsAddModalOpen(false)} className={secondaryButton}>
                 Cancel
               </button>
               <button
-                onClick={
-                  addModalTab === "existing"
-                    ? handleAddExistingCategory
-                    : handleCreateNewCategory
-                }
+                type="submit"
+                form={ids.addForm}
                 disabled={
                   isSubmittingCat ||
                   (addModalTab === "existing" && !selectedExistingCatId) ||
@@ -1505,86 +1556,255 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                 }
                 className={primaryButton}
               >
-                {isSubmittingCat && (
-                  <div className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin"></div>
-                )}
-                <span>
-                  {addModalTab === "existing" ? "Add to budget" : "Create and add to budget"}
-                </span>
+                {isSubmittingCat
+                  ? "Saving…"
+                  : addModalTab === "existing"
+                  ? "Add to budget"
+                  : "Create and add to budget"}
               </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ------------------------------------------------------------- */}
-      {/* TRANSACTION DRILLDOWN MODAL                                   */}
-      {/* ------------------------------------------------------------- */}
-      {drilldownCategory && (
-        <div className={modalOverlay}>
-          <div className={`${sectionedPanel} md:max-w-2xl`}>
-            {/* Header */}
-            <div className="p-5 border-b border-subtle flex items-start justify-between gap-4">
-              <div className="min-w-0">
-                <h3 className={`${sectionTitle} break-words`}>
-                  <CategoryChip category={drilldownCategory} className="text-base align-middle" />{" "}
-                  transactions
-                </h3>
-                <p className={sectionSub}>Charges in {monthName}</p>
-              </div>
+            </>
+          }
+        >
+          <form
+            id={ids.addForm}
+            className="space-y-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (addModalTab === "existing") handleAddExistingCategory();
+              else handleCreateNewCategory();
+            }}
+          >
+            <div role="group" aria-label="Add an existing or a new category" className={segmentTrack}>
               <button
-                onClick={() => setDrilldownCategory(null)}
-                className={iconButton}
-                aria-label="Close"
+                type="button"
+                onClick={() => setAddModalTab("existing")}
+                aria-pressed={addModalTab === "existing"}
+                className={`flex-1 ${segmentButton(addModalTab === "existing")}`}
               >
-                <X className="w-4 h-4" strokeWidth={1.5} />
+                Existing category{" "}
+                <span className="tabular-nums text-sub font-normal">{unbudgetedCategories.length}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setAddModalTab("new")}
+                aria-pressed={addModalTab === "new"}
+                className={`flex-1 ${segmentButton(addModalTab === "new")}`}
+              >
+                New category
               </button>
             </div>
 
-            {/* Transaction list */}
-            <div className="p-5 flex-1 overflow-y-auto">
-              {isLoadingTransactions ? (
-                <div role="status" className={`py-12 flex items-center justify-center ${loneText}`}>
-                  <div className="animate-spin rounded-full h-5 w-5 border-2 border-subtle border-t-[var(--accent-primary)] mr-3"></div>
-                  Loading transactions…
-                </div>
-              ) : drilldownTransactions.length === 0 ? (
-                <div className={`py-12 px-4 text-center break-words ${loneText}`}>
-                  No {drilldownCategory.name} transactions in {monthName}
+            {addModalTab === "existing" ? (
+              unbudgetedCategories.length === 0 ? (
+                <div className={`text-center py-6 break-words ${loneText}`}>
+                  All expense categories are already in your budget. Switch to “New category” to add one.
                 </div>
               ) : (
-                <div>
-                  <div className="text-sm text-sub mb-2">
-                    <span className="tabular-nums">{drilldownTransactions.length}</span>{" "}
-                    {drilldownTransactions.length === 1 ? "transaction" : "transactions"}
-                  </div>
-                  <ul className="money-stack divide-y divide-subtle">
-                    {drilldownTransactions.map((t) => (
-                      <li key={t.id} className="min-h-14 py-2 flex items-center justify-between gap-4">
-                        <div className="min-w-0">
-                          <div className={`text-base md:text-sm text-main ${wrapOnPhone}`}>
-                            {t.normalized_payee || t.raw_payee}
-                          </div>
-                          <div className={`text-sm text-sub tabular-nums ${wrapOnPhone}`}>
-                            {t.transaction_date} · {t.raw_payee}
-                          </div>
-                        </div>
-                        <Money value={Math.abs(t.amount)} className="text-base md:text-sm text-main shrink-0" />
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </div>
+                <>
+                  <Picker
+                    label="Category"
+                    value={selectedExistingCatId}
+                    onChange={setSelectedExistingCatId}
+                    options={unbudgetedCategories.map((c) => ({ value: c.id, category: c }))}
+                  />
 
-            {/* Footer */}
-            <div className="p-4 border-t border-subtle flex justify-end">
-              <button onClick={() => setDrilldownCategory(null)} className={secondaryButton}>
-                Close
+                  <div>
+                    <label htmlFor={ids.existingTarget} className={fieldLabel}>
+                      Monthly target
+                    </label>
+                    <div className="relative">
+                      <span
+                        className="absolute left-3 top-1/2 -translate-y-1/2 text-sub text-base md:text-sm tabular-nums"
+                        aria-hidden="true"
+                      >
+                        $
+                      </span>
+                      <NumberField
+                        id={ids.existingTarget}
+                        min="0"
+                        step="0.01"
+                        value={existingCatTarget}
+                        onValueChange={setExistingCatTarget}
+                        className={`${inputClass} pl-7 tabular-nums`}
+                      />
+                    </div>
+                  </div>
+                </>
+              )
+            ) : (
+              <>
+                <div>
+                  <label htmlFor={ids.newName} className={fieldLabel}>
+                    Name
+                  </label>
+                  <input
+                    id={ids.newName}
+                    type="text"
+                    placeholder="Pet care"
+                    value={newCatName}
+                    onChange={(e) => setNewCatName(e.target.value)}
+                    className={inputClass}
+                  />
+                </div>
+
+                <CategoryStylePicker
+                  name={newCatName}
+                  color={newCatColor}
+                  icon={newCatIcon}
+                  onChange={(style) => {
+                    setNewCatColor(style.color);
+                    setNewCatIcon(style.icon);
+                  }}
+                />
+
+                <div className="flex items-start gap-3 py-2">
+                  <input
+                    type="checkbox"
+                    id={ids.newRollover}
+                    checked={newCatIsRollover}
+                    onChange={(e) => setNewCatIsRollover(e.target.checked)}
+                    className="mt-0.5 size-5 md:size-4 rounded-md border-default text-accent-main focus:ring-accent-main cursor-pointer"
+                  />
+                  <label htmlFor={ids.newRollover} className="text-base md:text-sm cursor-pointer">
+                    <span className="text-main block">Roll over unspent budget</span>
+                    <span className="text-sub block text-sm mt-1">
+                      Surplus adds to next month's envelope; overspending reduces it
+                    </span>
+                  </label>
+                </div>
+
+                <div>
+                  <label htmlFor={ids.newTarget} className={fieldLabel}>
+                    Monthly target
+                  </label>
+                  <div className="relative">
+                    <span
+                      className="absolute left-3 top-1/2 -translate-y-1/2 text-sub text-base md:text-sm tabular-nums"
+                      aria-hidden="true"
+                    >
+                      $
+                    </span>
+                    <NumberField
+                      id={ids.newTarget}
+                      min="0"
+                      step="0.01"
+                      value={newCatTarget}
+                      onValueChange={setNewCatTarget}
+                      className={`${inputClass} pl-7 tabular-nums`}
+                    />
+                  </div>
+                </div>
+              </>
+            )}
+
+            {addError && (
+              <p role="alert" className="text-base md:text-sm text-negative break-words">
+                {addError}
+              </p>
+            )}
+          </form>
+        </Dialog>
+      )}
+
+      {/* Confirm removing a budget target */}
+      {pendingRemove && (
+        <Dialog
+          size="sm"
+          title={`Remove the ${pendingRemove.name} budget?`}
+          description="The category and its transactions stay; only this month's target goes."
+          onClose={() => setPendingRemove(null)}
+          dismissOnBackdrop={false}
+          footer={
+            <>
+              <button type="button" onClick={() => setPendingRemove(null)} className={secondaryButton}>
+                Keep it
+              </button>
+              <button
+                type="button"
+                onClick={handleRemoveCategoryFromBudget}
+                disabled={removing}
+                className={primaryButton}
+              >
+                {removing ? "Removing…" : "Remove budget"}
+              </button>
+            </>
+          }
+        >
+          {removeError ? (
+            <p role="alert" className="text-base md:text-sm text-negative break-words">
+              {removeError}
+            </p>
+          ) : (
+            <p className="text-base md:text-sm text-sub break-words">
+              {monthName}: {pendingRemove.name} will no longer count towards your monthly total.
+            </p>
+          )}
+        </Dialog>
+      )}
+
+      {/* Transactions behind one category */}
+      {drilldownCategory && (
+        <Dialog
+          size="lg"
+          title={
+            <>
+              <CategoryChip category={drilldownCategory} className="text-base align-middle" /> transactions
+            </>
+          }
+          description={`Charges in ${monthName}`}
+          onClose={() => setDrilldownCategory(null)}
+          footer={
+            <button type="button" onClick={() => setDrilldownCategory(null)} className={secondaryButton}>
+              Close
+            </button>
+          }
+        >
+          {isLoadingTransactions ? (
+            <div role="status" aria-busy="true" className={`py-12 flex items-center justify-center ${loneText}`}>
+              <div className="animate-spin rounded-full h-5 w-5 border-2 border-subtle border-t-[var(--accent-primary)] mr-3" aria-hidden="true"></div>
+              Loading transactions…
+            </div>
+          ) : drilldownError ? (
+            <div role="alert" className="py-8 px-4 text-center">
+              <p className="text-base text-negative break-words">
+                Couldn't load the {drilldownCategory.name} transactions. {drilldownError}
+              </p>
+              <button
+                type="button"
+                onClick={() => handleOpenDrilldown(drilldownCategory)}
+                className={`${primaryButton} mt-4`}
+              >
+                Retry
               </button>
             </div>
-          </div>
-        </div>
+          ) : drilldownTransactions.length === 0 ? (
+            <div className={`py-12 px-4 text-center break-words ${loneText}`}>
+              No {drilldownCategory.name} transactions in {monthName}
+            </div>
+          ) : (
+            <div>
+              <div className="text-sm text-sub mb-2">
+                <span className="tabular-nums">{drilldownTransactions.length}</span>{" "}
+                {drilldownTransactions.length === 1 ? "transaction" : "transactions"}
+              </div>
+              <ul className="money-stack divide-y divide-subtle">
+                {drilldownTransactions.map((t) => (
+                  <li key={t.id} className="min-h-14 py-2 flex items-center justify-between gap-4">
+                    <div className="min-w-0">
+                      <div className={`text-base md:text-sm text-main ${wrapOnPhone}`}>
+                        {t.normalized_payee || t.raw_payee}
+                      </div>
+                      <div className={`text-sm text-sub tabular-nums ${wrapOnPhone}`}>
+                        {formatDate(t.transaction_date, "medium")} · {t.raw_payee}
+                      </div>
+                    </div>
+                    <Money value={Math.abs(t.amount)} className="text-base md:text-sm text-main shrink-0" />
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </Dialog>
       )}
 
       <CategoryDialog

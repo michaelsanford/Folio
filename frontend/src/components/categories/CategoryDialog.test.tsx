@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { CategoryDialog } from "./CategoryDialog";
-import { api } from "../../services/api";
+import { api, ApiError } from "../../services/api";
 import type { Category } from "../../types";
 
 afterEach(() => {
@@ -74,12 +74,17 @@ describe("CategoryDialog", () => {
   });
 
   it("shows the server's error inline and stays open", async () => {
-    vi.spyOn(api, "createCategory").mockRejectedValue(new Error("A category with that name already exists"));
+    const alertSpy = vi.fn();
+    vi.stubGlobal("alert", alertSpy);
+    vi.spyOn(api, "createCategory").mockRejectedValue(new ApiError("A category with that name already exists.", 409));
     const onSaved = vi.fn();
     render(<CategoryDialog open onClose={vi.fn()} onSaved={onSaved} />);
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Pets" } });
     fireEvent.click(screen.getByRole("button", { name: "Add category" }));
-    expect((await screen.findByRole("alert")).textContent).toContain("already exists");
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Couldn’t save the category. A category with that name already exists."
+    );
+    expect(alertSpy).not.toHaveBeenCalled();
     expect(onSaved).not.toHaveBeenCalled();
   });
 
@@ -91,10 +96,24 @@ describe("CategoryDialog", () => {
     expect(create).not.toHaveBeenCalled();
   });
 
+  it("disables Save and says Saving… while the request runs", async () => {
+    vi.spyOn(api, "createCategory").mockReturnValue(new Promise(() => {}));
+    render(<CategoryDialog open onClose={vi.fn()} onSaved={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Pets" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add category" }));
+    const saving = (await screen.findByRole("button", { name: "Saving…" })) as HTMLButtonElement;
+    expect(saving.disabled).toBe(true);
+  });
+
+  it("is a dialog named by its title", () => {
+    render(<CategoryDialog open category={pets} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(screen.getByRole("dialog", { name: "Edit category" })).toBeDefined();
+  });
+
   it("closes on Escape and Cancel", () => {
     const onClose = vi.fn();
     render(<CategoryDialog open onClose={onClose} onSaved={vi.fn()} />);
-    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onClose).toHaveBeenCalledTimes(2);
   });

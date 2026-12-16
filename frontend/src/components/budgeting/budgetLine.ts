@@ -1,3 +1,5 @@
+import { formatPercent } from "../../utils/format";
+
 export type BudgetLineStatus = "OVER" | "WARNING" | "ON_TRACK" | "UNSPENT";
 
 export interface BudgetLineState {
@@ -17,5 +19,5 @@ export function budgetLineState(planned: number, actual: number): BudgetLineStat
   const percentUsed = hasTarget ? Math.round((actual / planned) * 100) : actual > 0 ? 100 : 0;
   const status: BudgetLineStatus =
     actual === 0 ? "UNSPENT" : isOver ? "OVER" : percentUsed >= 80 ? "WARNING" : "ON_TRACK";
-  return { status, isOver, percentUsed, usedLabel: hasTarget ? `${percentUsed}%` : "No target" };
+  return { status, isOver, percentUsed, usedLabel: hasTarget ? formatPercent(percentUsed) : "No target" };
 }

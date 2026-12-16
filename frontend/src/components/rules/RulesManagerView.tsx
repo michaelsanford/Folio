@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useMemo } from "react";
-import { Plus, Trash2, RefreshCw, AlertCircle, X, ChevronRight } from "lucide-react";
+import React, { useState, useEffect, useId, useMemo } from "react";
+import { Plus, Trash2, RefreshCw, AlertCircle, ChevronRight } from "lucide-react";
 import type {
   CategorizationRule,
   Category,
@@ -9,7 +9,8 @@ import type {
   ClassificationStatus,
   ClassificationTier,
 } from "../../types";
-import { api } from "../../services/api";
+import { api, errorMessage } from "../../services/api";
+import { formatPercent } from "../../utils/format";
 import { NumberField } from "../common/NumberField";
 import { useIsPhone } from "../../hooks/useMediaQuery";
 import {
@@ -17,11 +18,9 @@ import {
   chipTab,
   dangerIconButton as deleteButton,
   hairline,
-  iconButton,
   inputClass,
   labelText,
   loneText,
-  modalOverlay,
   pageStack,
   primaryButton,
   secondaryButton,
@@ -34,6 +33,7 @@ import {
 import { ActionSheet, DetailList } from "../common/ActionSheet";
 import { CategoryChip } from "../common/CategoryChip";
 import { Picker } from "../common/Picker";
+import { Dialog } from "../common/Dialog";
 
 const PATTERN_TYPE_LABELS: Record<RulePatternType, string> = {
   CONTAINS: "Contains",
@@ -64,6 +64,18 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
   // Rules list state
   const [rules, setRules] = useState<CategorizationRule[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const uid = useId();
+  const searchId = `${uid}-search`;
+  const formId = `${uid}-new-rule`;
+  const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  // The rule awaiting "Delete for good", and what went wrong deleting it.
+  const [pendingDelete, setPendingDelete] = useState<CategorizationRule | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [testError, setTestError] = useState<string | null>(null);
   // Categories by id, built once rather than searched for every row.
   const categoryById = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
   // Only one layout is mounted: a feed on phones, the table from `md` up.
@@ -72,7 +84,19 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
   // Phones: a rule row opens this sheet with its details and Delete.
   const [sheetRuleId, setSheetRuleId] = useState<string | null>(null);
   const [shownCount, setShownCount] = useState(RULES_PAGE_SIZE);
-  const shownRules = useMemo(() => rules.slice(0, shownCount), [rules, shownCount]);
+  const query = search.trim().toLowerCase();
+  const filteredRules = useMemo(
+    () =>
+      query
+        ? rules.filter((r) =>
+            [r.pattern, r.normalized_payee_override ?? "", categoryById.get(r.category_id)?.name ?? ""].some((t) =>
+              t.toLowerCase().includes(query),
+            ),
+          )
+        : rules,
+    [rules, query, categoryById],
+  );
+  const shownRules = useMemo(() => filteredRules.slice(0, shownCount), [filteredRules, shownCount]);
   const [newRule, setNewRule] = useState<{
     category_id: string;
     pattern: string;
@@ -121,11 +145,13 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
 
   const loadRules = async () => {
     setIsLoading(true);
+    setLoadError(null);
     try {
       const data = await api.getRules();
       setRules(data);
-    } catch (err: any) {
+    } catch (err) {
       console.error(err);
+      setLoadError(errorMessage(err));
     } finally {
       setIsLoading(false);
     }
@@ -156,6 +182,14 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
   };
 
   useEffect(() => {
+    const previous = document.title;
+    document.title = "Rules · Folio";
+    return () => {
+      document.title = previous;
+    };
+  }, []);
+
+  useEffect(() => {
     loadRules();
     loadEngineStatus();
     if (!propAccounts || propAccounts.length === 0) {
@@ -163,8 +197,16 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
     }
   }, []);
 
+  const closeModal = () => {
+    setIsModalOpen(false);
+    setSaveError(null);
+  };
+
   const handleCreateRule = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSaving) return;
+    setIsSaving(true);
+    setSaveError(null);
     try {
       await api.createRule({ ...newRule, priority: newRule.priority ?? 10 });
       setIsModalOpen(false);
@@ -177,32 +219,45 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
       });
       loadRules();
       loadEngineStatus();
-    } catch (err: any) {
-      alert(`Create rule failed: ${err.message}`);
+    } catch (err) {
+      setSaveError(`Couldn't save the rule. ${errorMessage(err)}`);
+    } finally {
+      setIsSaving(false);
     }
   };
 
-  const handleDeleteRule = async (id: string) => {
-    if (!confirm("Are you sure you want to delete this rule?")) return;
+  const askDeleteRule = (rule: CategorizationRule) => {
+    setDeleteError(null);
+    setPendingDelete(rule);
+  };
+
+  const handleDeleteRule = async () => {
+    if (!pendingDelete || isDeleting) return;
+    setIsDeleting(true);
+    setDeleteError(null);
     try {
-      await api.deleteRule(id);
+      await api.deleteRule(pendingDelete.id);
+      setPendingDelete(null);
       loadRules();
       loadEngineStatus();
-    } catch (err: any) {
-      alert(`Delete failed: ${err.message}`);
+    } catch (err) {
+      setDeleteError(`Couldn't delete the rule. ${errorMessage(err)}`);
+    } finally {
+      setIsDeleting(false);
     }
   };
 
   const handleTestMatch = async () => {
     if (!testPayee) return;
+    setTestError(null);
     try {
       const res = await api.testRule({
         raw_payee: testPayee,
         amount: testAmount ?? 0,
       });
       setTestResult(res);
-    } catch (err: any) {
-      alert(`Test error: ${err.message}`);
+    } catch (err) {
+      setTestError(`Couldn't test the rule. ${errorMessage(err)}`);
     }
   };
 
@@ -221,8 +276,8 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
         enable_bedrock: sandboxEnableBedrock,
       });
       setClassificationResult(res);
-    } catch (err: any) {
-      setClassificationError(err.message || "Failed to evaluate transaction");
+    } catch (err) {
+      setClassificationError(`Couldn't classify that. ${errorMessage(err)}`);
     } finally {
       setIsClassifying(false);
     }
@@ -245,8 +300,8 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
       if (onDataModified) {
         onDataModified();
       }
-    } catch (err: any) {
-      setBatchError(err.message || "Batch auto-classification failed");
+    } catch (err) {
+      setBatchError(`Couldn't classify the transactions. ${errorMessage(err)}`);
     } finally {
       setIsBatchRunning(false);
     }
@@ -327,7 +382,7 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
         </div>
 
         {/* Tab Switcher */}
-        <div className={`${segmentTrack} self-start sm:self-auto`}>
+        <div role="group" aria-label="Rules view" className={`${segmentTrack} self-start sm:self-auto`}>
           <button
             type="button"
             aria-pressed={activeTab === "rules"}
@@ -360,8 +415,8 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
             <div className="min-w-0 flex-1 basis-60 text-base text-sub">
               Rules run in priority order, starting from 1, when statements are imported
             </div>
-            <button onClick={() => setIsModalOpen(true)} className={`${primaryButton} shrink-0`}>
-              <Plus className="w-4 h-4" strokeWidth={1.5} /> New rule
+            <button type="button" onClick={() => setIsModalOpen(true)} className={`${primaryButton} shrink-0`}>
+              <Plus className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" /> New rule
             </button>
           </div>
 
@@ -392,11 +447,17 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
                   onValueChange={setTestAmount}
                   className={`${inputClass} w-28 tabular-nums`}
                 />
-                <button onClick={handleTestMatch} className={`${secondaryButton} flex-1 sm:flex-none`}>
+                <button type="button" onClick={handleTestMatch} className={`${secondaryButton} flex-1 sm:flex-none`}>
                   Test match
                 </button>
               </div>
             </div>
+
+            {testError && (
+              <p role="alert" className="mt-4 text-base text-negative break-words">
+                {testError}
+              </p>
+            )}
 
             {testResult && (
               <div className={`mt-6 pt-4 ${hairline} text-base`}>
@@ -427,16 +488,59 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
           </section>
 
           {/* Rules Container */}
-          <section className={section}>
-            {/* Phone rules feed (< md): read-only; a tap opens the rule's sheet */}
-            {isPhone ? (
-            <div className="border-y border-subtle divide-y divide-[var(--border-subtle)]">
-              {isLoading ? (
-                <div role="status" className={`px-4 py-12 text-center ${loneText}`}>Loading rules…</div>
-              ) : rules.length === 0 ? (
-                <div className={`px-4 py-12 text-center ${loneText}`}>No rules yet</div>
-              ) : (
-                shownRules.map((rule) => {
+          <section className={section} aria-busy={isLoading}>
+            {!isLoading && !loadError && rules.length > 0 && (
+              <div className="mb-4">
+                <label htmlFor={searchId} className="sr-only">
+                  Search rules
+                </label>
+                <input
+                  id={searchId}
+                  type="search"
+                  placeholder="Search by pattern, payee or category"
+                  value={search}
+                  onChange={(e) => {
+                    setSearch(e.target.value);
+                    setShownCount(RULES_PAGE_SIZE);
+                  }}
+                  className={`${inputClass} sm:max-w-md`}
+                />
+              </div>
+            )}
+
+            {isLoading ? (
+              <div role="status" className={`px-4 py-12 text-center ${loneText}`}>
+                Loading rules…
+              </div>
+            ) : loadError ? (
+              <div role="alert" className="px-4 py-12 text-center space-y-4">
+                <p className={`${loneText} break-words`}>Couldn't load your rules. {loadError}</p>
+                <button type="button" onClick={loadRules} className={secondaryButton}>
+                  Retry
+                </button>
+              </div>
+            ) : rules.length === 0 ? (
+              <div className="px-4 py-12 text-center space-y-4">
+                <p className={loneText}>No rules yet</p>
+                <p className="text-sm text-sub max-w-md mx-auto">
+                  A rule files matching statements under a category as they are imported. Make one here, or
+                  categorise a transaction in the ledger and choose to remember it.
+                </p>
+                <button type="button" onClick={() => setIsModalOpen(true)} className={primaryButton}>
+                  <Plus className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" /> Make your first rule
+                </button>
+              </div>
+            ) : filteredRules.length === 0 ? (
+              <div role="status" className="px-4 py-12 text-center space-y-4">
+                <p className={`${loneText} break-words`}>No rules match "{search.trim()}".</p>
+                <button type="button" onClick={() => setSearch("")} className={secondaryButton}>
+                  Clear search
+                </button>
+              </div>
+            ) : isPhone ? (
+              /* Phone rules feed (< md): read-only; a tap opens the rule's sheet */
+              <div className="border-y border-subtle divide-y divide-[var(--border-subtle)]">
+                {shownRules.map((rule) => {
                   const cat = categoryById.get(rule.category_id);
                   return (
                     <button
@@ -467,46 +571,32 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
                     </button>
                   );
                 })
-              )}
-            </div>
-
+}
+              </div>
             ) : (
-            /* Rules table (tablet and desktop, >= md) */
-            <div className="border-b border-subtle">
-              <table className="w-full table-fixed text-left text-sm">
-                <thead className="border-y border-subtle">
-                  <tr className="h-10 text-sm text-sub">
-                    <th className="px-3 font-normal w-20">Priority</th>
-                    <th className="px-3 font-normal w-28">Match type</th>
-                    <th className="px-3 font-normal">Pattern</th>
-                    <th className="px-3 font-normal w-[22%]">Category</th>
-                    <th className="hidden xl:table-cell px-3 font-normal w-[18%]">Payee override</th>
-                    <th className="px-3 font-normal w-14 pointer-coarse:w-16">
-                      <span className="sr-only">Actions</span>
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--border-subtle)]">
-                  {isLoading ? (
-                    <tr>
-                      <td colSpan={6} role="status" className={`text-center px-4 py-12 ${loneText}`}>
-                        Loading rules…
-                      </td>
+              /* Rules table (tablet and desktop, >= md) */
+              <div className="border-b border-subtle">
+                <table className="w-full table-fixed text-left text-sm">
+                  <thead className="border-y border-subtle">
+                    <tr className="h-10 text-sm text-sub">
+                      <th className="px-3 font-normal w-20">Priority</th>
+                      <th className="px-3 font-normal w-28">Match type</th>
+                      <th className="px-3 font-normal">Pattern</th>
+                      <th className="px-3 font-normal w-[22%]">Category</th>
+                      <th className="hidden xl:table-cell px-3 font-normal w-[18%]">Payee override</th>
+                      <th className="px-3 font-normal w-14 pointer-coarse:w-16">
+                        <span className="sr-only">Actions</span>
+                      </th>
                     </tr>
-                  ) : rules.length === 0 ? (
-                    <tr>
-                      <td colSpan={6} className={`text-center px-4 py-12 ${loneText}`}>
-                        No rules yet
-                      </td>
-                    </tr>
-                  ) : (
-                    shownRules.map((rule) => {
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-subtle)]">
+                    {shownRules.map((rule) => {
                       const cat = categoryById.get(rule.category_id);
                       return (
                         <tr key={rule.id} className="h-12 text-main bg-surface-hover transition-colors align-middle">
                           <td className="px-3 tabular-nums text-sub">#{rule.priority}</td>
                           <td className="px-3">
-                            <span className="rounded-md px-1.5 py-0.5 text-sm bg-surface-subtle text-sub whitespace-nowrap">
+                            <span className="rounded-md px-1.5 py-0.5 text-sm bg-surface-subtle text-sub break-words">
                               {PATTERN_TYPE_LABELS[rule.pattern_type] ?? rule.pattern_type}
                             </span>
                           </td>
@@ -530,26 +620,27 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
                           </td>
                           <td className="px-3 text-right">
                             <button
-                              onClick={() => handleDeleteRule(rule.id)}
-                              aria-label="Delete rule"
+                              type="button"
+                              onClick={() => askDeleteRule(rule)}
+                              aria-label={`Delete rule ${rule.pattern}`}
                               title="Delete rule"
                               className={`${deleteButton} ml-auto`}
                             >
-                              <Trash2 className="w-4 h-4" strokeWidth={1.5} />
+                              <Trash2 className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
                             </button>
                           </td>
                         </tr>
                       );
                     })
-                  )}
-                </tbody>
-              </table>
-            </div>
+}
+                  </tbody>
+                </table>
+              </div>
             )}
-            {!isLoading && rules.length > shownCount && (
+            {!isLoading && filteredRules.length > shownCount && (
               <div className="flex flex-wrap items-center justify-between gap-3 px-1 py-4">
                 <p role="status" className="text-sm text-sub">
-                  Showing {shownCount} of {rules.length} rules
+                  Showing {shownCount} of {filteredRules.length} rules
                 </p>
                 <button
                   type="button"
@@ -709,8 +800,8 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
             </form>
 
             {classificationError && (
-              <div className="mt-4 p-4 rounded-lg bg-negative-subtle text-base text-negative flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0" strokeWidth={1.5} />
+              <div role="alert" className="mt-4 p-4 rounded-lg bg-negative-subtle text-base text-negative flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" strokeWidth={1.5} aria-hidden="true" />
                 <span className="min-w-0 break-words">{classificationError}</span>
               </div>
             )}
@@ -748,7 +839,7 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
                   <div className="w-full sm:w-56 space-y-2">
                     <div className="flex items-center justify-between text-sm">
                       <span className="tabular-nums text-main">
-                        {Math.round(classificationResult.confidence * 100)}%
+                        {formatPercent(classificationResult.confidence * 100)}
                       </span>
                       <span className="text-sub">
                         {getConfidenceLabel(classificationResult.confidence)}
@@ -819,7 +910,7 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
                 <div className="flex items-center justify-between gap-3">
                   <label htmlFor="minConfidenceSlider" className="text-main">Minimum confidence</label>
                   <span className="tabular-nums text-main">
-                    {Math.round(minConfidence * 100)}%
+                    {formatPercent(minConfidence * 100)}
                   </span>
                 </div>
                 <input
@@ -833,7 +924,7 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
                   className="w-full accent-[var(--accent-primary)] cursor-pointer"
                 />
                 <p className="text-sm text-sub">
-                  Transactions scoring below {Math.round(minConfidence * 100)}% stay uncategorized for manual review
+                  Transactions scoring below {formatPercent(minConfidence * 100)} stay uncategorized for manual review
                 </p>
               </div>
 
@@ -871,8 +962,8 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
             </div>
 
             {batchError && (
-              <div className="mt-4 p-4 rounded-lg bg-negative-subtle text-base text-negative flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0" strokeWidth={1.5} />
+              <div role="alert" className="mt-4 p-4 rounded-lg bg-negative-subtle text-base text-negative flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" strokeWidth={1.5} aria-hidden="true" />
                 <span className="min-w-0 break-words">{batchError}</span>
               </div>
             )}
@@ -902,7 +993,7 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
             title={rule.pattern}
             subtitle={`Rule #${rule.priority}`}
             actions={[
-              { label: "Delete rule", icon: Trash2, destructive: true, onSelect: () => void handleDeleteRule(rule.id) },
+              { label: "Delete rule", icon: Trash2, destructive: true, onSelect: () => askDeleteRule(rule) },
             ]}
           >
             <DetailList
@@ -918,110 +1009,141 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
         );
       })()}
 
-      {/* Create Rule Modal */}
+      {/* Create rule */}
       {isModalOpen && (
-        <div className={modalOverlay}>
-          <form
-            onSubmit={handleCreateRule}
-            className="w-full md:max-w-md max-h-[92dvh] md:max-h-[90vh] overflow-y-auto rounded-t-2xl md:rounded-2xl bg-surface elevation-3 pb-[env(safe-area-inset-bottom)] md:pb-0 animate-in sheet-enter"
-          >
-            <div className="flex items-center justify-between gap-4 px-6 pt-6 pb-2">
-              <h3 className={sectionTitle}>New rule</h3>
-              <button
-                type="button"
-                onClick={() => setIsModalOpen(false)}
-                aria-label="Close"
-                className={iconButton}
-              >
-                <X className="w-4 h-4" strokeWidth={1.5} />
-              </button>
-            </div>
-
-            <div className="px-6 py-4 space-y-4 text-base md:text-sm">
-              <div>
-                <label htmlFor="rulePattern" className={fieldLabel}>Pattern (keyword or regex)</label>
-                <input
-                  id="rulePattern"
-                  type="text"
-                  placeholder="NETFLIX"
-                  value={newRule.pattern}
-                  onChange={(e) => setNewRule({ ...newRule, pattern: e.target.value })}
-                  className={`${inputClass} font-mono`}
-                  required
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label htmlFor="ruleMatchType" className={fieldLabel}>Match type</label>
-                  <select
-                    id="ruleMatchType"
-                    value={newRule.pattern_type}
-                    onChange={(e) =>
-                      setNewRule({ ...newRule, pattern_type: e.target.value as RulePatternType })
-                    }
-                    className={inputClass}
-                  >
-                    <option value="CONTAINS">{PATTERN_TYPE_LABELS.CONTAINS}</option>
-                    <option value="EXACT">{PATTERN_TYPE_LABELS.EXACT}</option>
-                    <option value="STARTS_WITH">{PATTERN_TYPE_LABELS.STARTS_WITH}</option>
-                    <option value="REGEX">{PATTERN_TYPE_LABELS.REGEX}</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label htmlFor="rulePriority" className={fieldLabel}>Priority (1 is highest)</label>
-                  <NumberField
-                    id="rulePriority"
-                    integer
-                    min="1"
-                    placeholder="10"
-                    value={newRule.priority}
-                    onValueChange={(v) => setNewRule({ ...newRule, priority: v })}
-                    className={`${inputClass} tabular-nums`}
-                  />
-                </div>
-              </div>
-
-              <Picker
-                id="ruleCategory"
-                variant="field"
-                label="Category"
-                value={newRule.category_id}
-                onChange={(v) => setNewRule({ ...newRule, category_id: v })}
-                options={categories.map((c) => ({ value: c.id, category: c }))}
-              />
-
-              <div>
-                <label htmlFor="rulePayeeOverride" className={fieldLabel}>Payee override (optional)</label>
-                <input
-                  id="rulePayeeOverride"
-                  type="text"
-                  placeholder="Netflix"
-                  value={newRule.normalized_payee_override}
-                  onChange={(e) =>
-                    setNewRule({ ...newRule, normalized_payee_override: e.target.value })
-                  }
-                  className={inputClass}
-                />
-              </div>
-            </div>
-
-            <div className="flex justify-end gap-2 px-6 pt-2 pb-6">
-
-              <button
-                type="button"
-                onClick={() => setIsModalOpen(false)}
-                className={secondaryButton}
-              >
+        <Dialog
+          title="New rule"
+          size="md"
+          onClose={closeModal}
+          dismissOnBackdrop={false}
+          footer={
+            <>
+              <button type="button" onClick={closeModal} className={secondaryButton}>
                 Cancel
               </button>
-              <button type="submit" className={primaryButton}>
-                Save rule
+              <button
+                type="submit"
+                form={formId}
+                disabled={isSaving}
+                className={`${primaryButton} disabled:opacity-50 disabled:cursor-not-allowed`}
+              >
+                {isSaving ? "Saving…" : "Save rule"}
               </button>
+            </>
+          }
+        >
+          <form id={formId} onSubmit={handleCreateRule} className="space-y-4">
+        <div className="space-y-4 text-base md:text-sm">
+          <div>
+            <label htmlFor={`${uid}-pattern`} className={fieldLabel}>Pattern (keyword or regex)</label>
+            <input
+              id={`${uid}-pattern`}
+              type="text"
+              placeholder="NETFLIX"
+              value={newRule.pattern}
+              onChange={(e) => setNewRule({ ...newRule, pattern: e.target.value })}
+              className={`${inputClass} font-mono`}
+              required
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label htmlFor={`${uid}-type`} className={fieldLabel}>Match type</label>
+              <select
+                id={`${uid}-type`}
+                value={newRule.pattern_type}
+                onChange={(e) =>
+                  setNewRule({ ...newRule, pattern_type: e.target.value as RulePatternType })
+                }
+                className={inputClass}
+              >
+                <option value="CONTAINS">{PATTERN_TYPE_LABELS.CONTAINS}</option>
+                <option value="EXACT">{PATTERN_TYPE_LABELS.EXACT}</option>
+                <option value="STARTS_WITH">{PATTERN_TYPE_LABELS.STARTS_WITH}</option>
+                <option value="REGEX">{PATTERN_TYPE_LABELS.REGEX}</option>
+              </select>
             </div>
-          </form>
+
+            <div>
+              <label htmlFor={`${uid}-priority`} className={fieldLabel}>Priority (1 is highest)</label>
+              <NumberField
+                id={`${uid}-priority`}
+                integer
+                min="1"
+                placeholder="10"
+                value={newRule.priority}
+                onValueChange={(v) => setNewRule({ ...newRule, priority: v })}
+                className={`${inputClass} tabular-nums`}
+              />
+            </div>
+          </div>
+
+          <Picker
+            id={`${uid}-category`}
+            variant="field"
+            label="Category"
+            value={newRule.category_id}
+            onChange={(v) => setNewRule({ ...newRule, category_id: v })}
+            options={categories.map((c) => ({ value: c.id, category: c }))}
+          />
+
+          <div>
+            <label htmlFor={`${uid}-payee`} className={fieldLabel}>Payee override (optional)</label>
+            <input
+              id={`${uid}-payee`}
+              type="text"
+              placeholder="Netflix"
+              value={newRule.normalized_payee_override}
+              onChange={(e) =>
+                setNewRule({ ...newRule, normalized_payee_override: e.target.value })
+              }
+              className={inputClass}
+            />
+          </div>
         </div>
+
+            {saveError && (
+              <p role="alert" className="text-base text-negative break-words">
+                {saveError}
+              </p>
+            )}
+          </form>
+        </Dialog>
+      )}
+
+      {/* Delete confirmation */}
+      {pendingDelete && (
+        <Dialog
+          title={`Delete the rule for ${pendingDelete.pattern}?`}
+          size="sm"
+          onClose={() => setPendingDelete(null)}
+          footer={
+            <>
+              <button type="button" onClick={() => setPendingDelete(null)} className={secondaryButton}>
+                Keep it
+              </button>
+              <button
+                type="button"
+                onClick={handleDeleteRule}
+                disabled={isDeleting}
+                className={`${primaryButton} disabled:opacity-50 disabled:cursor-not-allowed`}
+              >
+                {isDeleting ? "Deleting…" : "Delete for good"}
+              </button>
+            </>
+          }
+        >
+          <p className="text-base text-sub">
+            Statements matching it will no longer be filed under a category automatically. Transactions already
+            categorised stay as they are.
+          </p>
+          {deleteError && (
+            <p role="alert" className="mt-4 text-base text-negative break-words">
+              {deleteError}
+            </p>
+          )}
+        </Dialog>
       )}
     </div>
   );

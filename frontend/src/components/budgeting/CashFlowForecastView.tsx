@@ -1,19 +1,20 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef, useId } from "react";
 import { AlertTriangle, RefreshCw } from "lucide-react";
 import { LazyChart } from "../common/LazyChart";
 import { Money } from "../common/Money";
 import { Stat, Stats } from "../common/Stat";
 import { NumberField } from "../common/NumberField";
 import { useChartTheme } from "../../hooks/useChartTheme";
-import { formatMoney, formatMoneyCompact, escapeHtml, localIsoDate } from "../../utils/format";
+import { formatMoney, formatMoneyCompact, formatDate, escapeHtml, localIsoDate } from "../../utils/format";
 import type { CashFlowForecastResponse } from "../../types";
-import { api } from "../../services/api";
+import { api, errorMessage } from "../../services/api";
 import {
   fieldLabel,
   inputClass as baseInput,
   labelText,
   loneText,
   pageStack,
+  secondaryButton,
   section,
   sectionHeader,
   sectionSub,
@@ -23,6 +24,12 @@ import {
 } from "../common/ui";
 
 const inputClass = `${baseInput} disabled:opacity-50`;
+
+type Forecast = CashFlowForecastResponse;
+
+/** "USD", "USD and EUR", "USD, EUR and GBP". */
+const joinNaturally = (items: string[]): string =>
+  items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
 
 const EVENT_LABELS: Record<string, string> = {
   INCOME: "Income",
@@ -38,7 +45,8 @@ export const CashFlowForecastView: React.FC = () => {
   const [paySchedule, setPaySchedule] = useState<"BI_WEEKLY" | "SEMI_MONTHLY" | "MONTHLY" | "NONE">(
     "BI_WEEKLY"
   );
-  const [expectedPaycheck, setExpectedPaycheck] = useState<number | null>(3000);
+  // Starts empty: a made-up paycheck would make the forecast look like the person's own.
+  const [expectedPaycheck, setExpectedPaycheck] = useState<number | null>(null);
   const [nextPayDate, setNextPayDate] = useState<string>(() => {
     // Default next pay date to upcoming Friday
     const d = new Date();
@@ -48,33 +56,80 @@ export const CashFlowForecastView: React.FC = () => {
     return localIsoDate(d);
   });
 
-  const [forecast, setForecast] = useState<CashFlowForecastResponse | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
+  const [forecast, setForecast] = useState<Forecast | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const loadForecast = async () => {
+  const scheduleId = useId();
+  const paycheckId = useId();
+  const payDateId = useId();
+  const windowLabelId = useId();
+
+  useEffect(() => {
+    const previous = document.title;
+    document.title = "Cash flow · Folio";
+    return () => {
+      document.title = previous;
+    };
+  }, []);
+
+  const hasPaycheck = paySchedule !== "NONE";
+  // What the forecast still needs from the person before it can run.
+  const missingInput = !hasPaycheck
+    ? null
+    : expectedPaycheck === null
+    ? "Enter your expected paycheck to see the forecast."
+    : !nextPayDate
+    ? "Choose your next paycheck date to see the forecast."
+    : null;
+
+  const latestRequest = useRef(0);
+  const loadForecast = useCallback(async () => {
+    const request = ++latestRequest.current;
     setIsLoading(true);
     try {
       const data = await api.getCashFlowForecast({
         days,
         pay_cycle: paySchedule,
-        pay_amount: paySchedule !== "NONE" ? expectedPaycheck ?? 0 : 0,
-        next_pay_date: paySchedule !== "NONE" ? nextPayDate : undefined,
+        pay_amount: hasPaycheck ? expectedPaycheck ?? 0 : 0,
+        next_pay_date: hasPaycheck ? nextPayDate : undefined,
       });
+      if (request !== latestRequest.current) return;
       setForecast(data);
       setError(null);
-    } catch (err: any) {
-      setError(err?.message || "Could not generate the cash flow forecast.");
+    } catch (err) {
+      if (request !== latestRequest.current) return;
+      setError(errorMessage(err));
     } finally {
-      setIsLoading(false);
+      if (request === latestRequest.current) setIsLoading(false);
     }
-  };
+  }, [days, paySchedule, hasPaycheck, expectedPaycheck, nextPayDate]);
 
   useEffect(() => {
+    if (missingInput) {
+      // Wait for the missing value; drop any answer still on its way.
+      latestRequest.current++;
+      setForecast(null);
+      setError(null);
+      setIsLoading(false);
+      return;
+    }
     loadForecast();
-  }, [days, paySchedule, expectedPaycheck, nextPayDate]);
+  }, [loadForecast, missingInput]);
 
   const endingCash = forecast?.points.at(-1)?.projected_balance ?? forecast?.starting_balance ?? 0;
+
+  // What the chart says, for people who can't see it.
+  const chartLabel = useMemo(() => {
+    if (!forecast || forecast.points.length === 0) return "Projected cash balance over the forecast";
+    const first = forecast.points[0].date;
+    const last = forecast.points[forecast.points.length - 1].date;
+    return `Projected balance from ${formatDate(first, "month")} to ${formatDate(last, "month")}, lowest ${formatMoney(
+      forecast.lowest_projected_balance,
+      { cents: false }
+    )} on ${formatDate(forecast.lowest_balance_date, "month")}`;
+  }, [forecast]);
+  const unconverted = forecast?.unconverted_currencies ?? [];
 
   // ECharts line chart configuration
   const chartOptions = useMemo(() => {
@@ -100,7 +155,7 @@ export const CashFlowForecastView: React.FC = () => {
           if (!params || params.length === 0) return "";
           const idx = params[0].dataIndex;
           const pt = forecast.points[idx];
-          let html = `<div style="color:${chartTheme.subtleTextColor}">${pt.date}</div>`;
+          let html = `<div style="color:${chartTheme.subtleTextColor}">${formatDate(pt.date, "medium")}</div>`;
           html += `<div style="margin-top:4px">Balance <span style="font-family:${chartTheme.figureFontFamily};color:${
             pt.projected_balance >= 0 ? chartTheme.tooltipText : chartTheme.negativeColor
           }">${formatMoney(pt.projected_balance)}</span></div>`;
@@ -127,10 +182,7 @@ export const CashFlowForecastView: React.FC = () => {
           fontSize: chartTheme.axisFontSize,
           fontFamily: chartTheme.figureFontFamily,
           margin: 12,
-          formatter: (val: string) => {
-            const parts = val.split("-");
-            return `${parts[1]}/${parts[2]}`;
-          },
+          formatter: (val: string) => formatDate(val, "month"),
         },
       },
       yAxis: {
@@ -182,19 +234,23 @@ export const CashFlowForecastView: React.FC = () => {
       <section className={section}>
         <div className={`flex flex-col sm:flex-row sm:items-end justify-between gap-4 ${sectionHeader}`}>
           <div className="min-w-0">
-            <h2 className={sectionTitle}>Cash flow forecast</h2>
+            <h1 className={sectionTitle}>Cash flow</h1>
             <p className={sectionSub}>
               Projected cash from your pay schedule and scheduled loan payments
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span className={labelText}>Forecast window</span>
-            <div className={segmentTrack}>
+            <span id={windowLabelId} className={labelText}>
+              Forecast window
+            </span>
+            <div role="group" aria-labelledby={windowLabelId} className={segmentTrack}>
               {[30, 60, 90].map((d) => (
                 <button
                   key={d}
+                  type="button"
                   onClick={() => setDays(d)}
+                  aria-pressed={days === d}
                   className={segmentButton(days === d)}
                 >
                   {d} days
@@ -207,8 +263,11 @@ export const CashFlowForecastView: React.FC = () => {
         {/* Inputs grid */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-x-6 gap-y-5">
           <div className="min-w-0">
-            <label className={fieldLabel}>Pay schedule</label>
+            <label htmlFor={scheduleId} className={fieldLabel}>
+              Pay schedule
+            </label>
             <select
+              id={scheduleId}
               value={paySchedule}
               onChange={(e) =>
                 setPaySchedule(
@@ -225,8 +284,11 @@ export const CashFlowForecastView: React.FC = () => {
           </div>
 
           <div className="min-w-0">
-            <label className={fieldLabel}>Expected net paycheck</label>
+            <label htmlFor={paycheckId} className={fieldLabel}>
+              Expected net paycheck
+            </label>
             <NumberField
+              id={paycheckId}
               step="50"
               min="0"
               value={expectedPaycheck}
@@ -237,8 +299,11 @@ export const CashFlowForecastView: React.FC = () => {
           </div>
 
           <div className="min-w-0">
-            <label className={fieldLabel}>Next paycheck date</label>
+            <label htmlFor={payDateId} className={fieldLabel}>
+              Next paycheck date
+            </label>
             <input
+              id={payDateId}
               type="date"
               value={nextPayDate}
               disabled={paySchedule === "NONE"}
@@ -250,7 +315,23 @@ export const CashFlowForecastView: React.FC = () => {
       </section>
 
       {error && (
-        <div className="p-4 rounded-lg bg-negative-subtle text-base text-negative break-words">{error}</div>
+        <div
+          role="alert"
+          className="p-4 rounded-lg bg-negative-subtle text-base text-negative break-words flex flex-wrap items-center justify-between gap-3"
+        >
+          <p className="min-w-0 break-words">
+            Couldn't build the forecast.{error ? ` ${error}` : ""}
+          </p>
+          <button type="button" onClick={loadForecast} disabled={isLoading} className={secondaryButton}>
+            Retry
+          </button>
+        </div>
+      )}
+
+      {unconverted.length > 0 && (
+        <p role="status" className="text-sm text-sub break-words">
+          Not included: balances in {joinNaturally(unconverted)} (no exchange rate yet).
+        </p>
       )}
 
       {/* Key figures, set straight on the page */}
@@ -271,7 +352,7 @@ export const CashFlowForecastView: React.FC = () => {
             value={forecast.lowest_projected_balance}
             caption={
               <>
-                On <span className="tabular-nums">{forecast.lowest_balance_date}</span>
+                On <span className="tabular-nums">{formatDate(forecast.lowest_balance_date, "medium")}</span>
               </>
             }
           />
@@ -287,7 +368,7 @@ export const CashFlowForecastView: React.FC = () => {
             <p className="mt-1">
               Your projected cash drops to{" "}
               <Money value={forecast.lowest_projected_balance} /> on{" "}
-              <span className="tabular-nums">{forecast.lowest_balance_date}</span>. To avoid overdraft
+              <span className="tabular-nums">{formatDate(forecast.lowest_balance_date, "medium")}</span>. To avoid overdraft
               fees or missed loan and mortgage payments, move funds from an emergency HISA or cut
               discretionary spending before that date.
             </p>
@@ -296,23 +377,37 @@ export const CashFlowForecastView: React.FC = () => {
       )}
 
       {/* Daily cash curve chart */}
-      <section className={section}>
+      <section className={section} aria-busy={isLoading}>
         <div className={`flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 ${sectionHeader}`}>
-          <h3 className={sectionTitle}>Projected cash, {days} days</h3>
-          {isLoading && (
-            <div className="flex items-center gap-2 text-sm text-sub">
-              <RefreshCw className="w-4 h-4 animate-spin" strokeWidth={1.5} />
+          <h2 className={sectionTitle}>Projected cash, {days} days</h2>
+          {isLoading && forecast && (
+            <div role="status" className="flex items-center gap-2 text-sm text-sub">
+              <RefreshCw className="w-4 h-4 animate-spin" strokeWidth={1.5} aria-hidden="true" />
               <span>Calculating…</span>
             </div>
           )}
         </div>
 
-        <div className="h-72 w-full">
+        <div className="min-h-72 w-full">
           {forecast && forecast.points.length > 0 ? (
-            <LazyChart option={chartOptions} ariaLabel="Projected cash balance over the forecast" className="h-full" />
-          ) : (
-            <div className={`flex items-center justify-center h-full px-4 text-center ${loneText}`}>
-              No cash data to forecast yet
+            <div className="h-72">
+              <LazyChart option={chartOptions} ariaLabel={chartLabel} className="h-full" />
+            </div>
+          ) : isLoading ? (
+            <div role="status" className={`flex items-center justify-center h-72 px-4 text-center ${loneText}`}>
+              Loading forecast…
+            </div>
+          ) : forecast ? (
+            <div className={`flex flex-col items-center justify-center h-72 px-4 text-center gap-1 ${loneText}`}>
+              <p className="font-semibold text-main">No cash to forecast yet</p>
+              <p className="max-w-md break-words">
+                The forecast starts from your chequing and savings balances. Add one of those accounts on the
+                Accounts page and it will appear here.
+              </p>
+            </div>
+          ) : error ? null : (
+            <div role="status" className={`flex items-center justify-center h-72 px-4 text-center break-words ${loneText}`}>
+              {missingInput ?? "No forecast yet"}
             </div>
           )}
         </div>
@@ -322,10 +417,10 @@ export const CashFlowForecastView: React.FC = () => {
       {forecast && forecast.events.length > 0 && (
         <section className={section}>
           <div className={sectionHeader}>
-            <h3 className={sectionTitle}>
+            <h2 className={sectionTitle}>
               Upcoming scheduled events{" "}
               <span className="tabular-nums text-base font-normal text-sub">{forecast.events.length}</span>
-            </h3>
+            </h2>
             <p className={sectionSub}>Loan payments and paydays</p>
           </div>
 
@@ -340,7 +435,7 @@ export const CashFlowForecastView: React.FC = () => {
                       {ev.description}
                     </div>
                     <div className="flex flex-wrap items-center gap-2 text-sm text-sub">
-                      <span className="tabular-nums">{ev.date}</span>
+                      <span className="tabular-nums">{formatDate(ev.date, "medium")}</span>
                       <span>·</span>
                       <span
                         className={`rounded-md px-1.5 py-0.5 text-sm ${
@@ -385,10 +480,10 @@ export const CashFlowForecastView: React.FC = () => {
                   const isIncome = ev.event_type === "INCOME";
                   return (
                     <tr key={idx} className="bg-surface-hover transition-colors">
-                      <td className="pr-3 py-3 tabular-nums text-sub whitespace-nowrap">{ev.date}</td>
+                      <td className="pr-3 py-3 tabular-nums text-sub break-words">{formatDate(ev.date, "medium")}</td>
                       <td className="px-3">
                         <span
-                          className={`rounded-md px-1.5 py-0.5 text-sm whitespace-nowrap ${
+                          className={`rounded-md px-1.5 py-0.5 text-sm ${
                             isIncome ? "bg-positive-subtle text-positive" : "bg-surface-subtle text-sub"
                           }`}
                         >
@@ -410,7 +505,7 @@ export const CashFlowForecastView: React.FC = () => {
                           {ev.account_name || "—"}
                         </div>
                       </td>
-                      <td className="pl-3 text-right whitespace-nowrap">
+                      <td className="pl-3 text-right">
                         <Money
                           value={isIncome ? ev.amount : -ev.amount}
                           signed

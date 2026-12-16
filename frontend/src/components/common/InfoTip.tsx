@@ -170,6 +170,7 @@ export const InfoTip: React.FC<InfoTipProps> = ({
         type="button"
         aria-label={label}
         aria-expanded={open}
+        aria-haspopup="dialog"
         aria-controls={open ? panelId : undefined}
         onClick={handleTriggerClick}
         onMouseEnter={() => {
@@ -215,7 +216,8 @@ export const InfoTip: React.FC<InfoTipProps> = ({
               </a>
             )}
           </div>,
-          document.body
+          // Inside an open modal <dialog> everything outside it is inert.
+          triggerRef.current?.closest("dialog") ?? document.body
         )}
     </>
   );

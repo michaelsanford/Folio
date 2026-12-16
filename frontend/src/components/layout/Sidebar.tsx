@@ -170,7 +170,7 @@ export function Sidebar<Id extends string>({
 
       {/* Navigation */}
       <nav
-        className={`flex-1 flex flex-col gap-1 overflow-y-auto overflow-x-hidden ${collapsed ? "px-2 items-center" : "px-3"}`}
+        className={`flex-1 flex flex-col gap-1 overflow-y-auto ${collapsed ? "px-2 items-center" : "px-3"}`}
         aria-label="Main"
       >
         {items.map((item) => {

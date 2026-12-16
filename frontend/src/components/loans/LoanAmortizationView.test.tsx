@@ -6,18 +6,20 @@ import { ThemeProvider } from "../../context/ThemeContext";
 import type { Account, AmortizationScheduleResponse } from "../../types";
 import { api } from "../../services/api";
 import { setSession } from "../../utils/session";
+import { formatDate } from "../../utils/format";
 import { addMonthsIso, todayIsoDate } from "../../utils/loanMath";
 
 const capturedBarOptions: any[] = [];
 
 vi.mock("../common/LazyChart", () => ({
-  LazyChart: ({ option }: { option: any }) => {
+  LazyChart: ({ option, ariaLabel }: { option: any; ariaLabel: string }) => {
     capturedBarOptions.push(option);
-    return <div data-testid="lazy-chart" />;
+    return <div data-testid="lazy-chart" aria-label={ariaLabel} />;
   },
 }));
 
-vi.mock("../../services/api", () => ({
+vi.mock("../../services/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../services/api")>()),
   api: {
     getAmortizationSchedule: vi.fn(),
     getLoanRenewalDraft: vi.fn(),
@@ -174,6 +176,7 @@ describe("LoanAmortizationView", () => {
   beforeEach(() => {
     capturedBarOptions.length = 0;
     vi.clearAllMocks();
+    window.alert = vi.fn();
     setSession(
       {
         user_key: "u1",
@@ -217,14 +220,14 @@ describe("LoanAmortizationView", () => {
 
     await waitFor(() => expect(screen.getByText("Balance today")).toBeDefined());
     expect(screen.getByText("Bi-weekly payment")).toBeDefined();
-    expect(screen.getByText(/renews 2029-01-01/)).toBeDefined();
+    expect(screen.getByText(new RegExp(`renews ${formatDate("2029-01-01")}`))).toBeDefined();
     expect(screen.getByText(/Saves \$8,400/)).toBeDefined();
     expect(screen.getAllByText(/Year-end bonus/).length).toBeGreaterThan(0);
 
     // Past 2024 row is hidden under Upcoming default, then revealed under Full term.
-    expect(screen.queryByText("2024-06-01")).toBeNull();
-    fireEvent.click(screen.getByRole("tab", { name: "Full term" }));
-    expect(screen.getAllByText("2024-06-01").length).toBeGreaterThan(0);
+    expect(screen.queryByText(formatDate("2024-06-01"))).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Full term" }));
+    expect(screen.getAllByText(formatDate("2024-06-01")).length).toBeGreaterThan(0);
 
     // Chart buckets upcoming rows by calendar month (2 distinct months, <= 12 bars).
     const chartOpt = capturedBarOptions.at(-1);
@@ -252,7 +255,7 @@ describe("LoanAmortizationView", () => {
     fireEvent.click(screen.getByRole("button", { name: "Renew term" }));
     await waitFor(() => expect(api.getLoanRenewalDraft).toHaveBeenCalledWith("mort-1"));
     await waitFor(() => expect(screen.getByRole("button", { name: "Save new term" })).toBeDefined());
-    fireEvent.submit(screen.getByRole("button", { name: "Save new term" }).closest("form")!);
+    fireEvent.submit(document.querySelector("dialog form")!);
     await waitFor(() =>
       expect(api.createLoanTerm).toHaveBeenCalledWith(
         "mort-1",
@@ -274,5 +277,140 @@ describe("LoanAmortizationView", () => {
         expect.objectContaining({ type: "LUMP_SUM", amount: 2500, note: "Spring extra" }),
       ),
     );
+  });
+
+  const carLoan: Account = {
+    ...mortgageAccount,
+    id: "car-1",
+    name: "Car Loan",
+    type: "VEHICLE_LOAN" as Account["type"],
+    current_term: null,
+  };
+  const carSchedule: AmortizationScheduleResponse = {
+    ...sampleSchedule,
+    account_id: "car-1",
+    account_name: "Car Loan",
+    payoff_date: "2031-03-01",
+    prepayments: [],
+  };
+
+  const renderTwo = () =>
+    render(
+      <ThemeProvider>
+        <LoanAmortizationView accounts={[mortgageAccount, carLoan]} onDataModified={vi.fn()} />
+      </ThemeProvider>,
+    );
+
+  const deferred = <T,>() => {
+    let resolve!: (v: T) => void;
+    let reject!: (e: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  };
+
+  it("clears the old schedule when switching loans and ignores a late answer for the old loan", async () => {
+    const slowMortgage = deferred<AmortizationScheduleResponse>();
+    const car = deferred<AmortizationScheduleResponse>();
+    vi.mocked(api.getAmortizationSchedule).mockImplementation((id: string) =>
+      id === "mort-1" ? slowMortgage.promise : car.promise,
+    );
+    renderTwo();
+    fireEvent.click(screen.getByRole("button", { name: "Car Loan" }));
+    expect(screen.queryByText("Balance today")).toBeNull();
+
+    car.resolve(carSchedule);
+    await waitFor(() => expect(screen.getByText("Balance today")).toBeDefined());
+    expect(screen.getByText(formatDate("2031-03-01"))).toBeDefined();
+
+    // The mortgage answer arrives late and must not replace the car loan's schedule.
+    slowMortgage.resolve(sampleSchedule);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByText(formatDate("2031-03-01"))).toBeDefined();
+    expect(screen.queryByText(formatDate("2044-06-01"))).toBeNull();
+  });
+
+  it("shows a load error with Retry that fetches again", async () => {
+    vi.mocked(api.getAmortizationSchedule).mockRejectedValueOnce(new Error("boom"));
+    renderView();
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Couldn\u2019t load the schedule.");
+    vi.mocked(api.getAmortizationSchedule).mockResolvedValue(sampleSchedule);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.getByText("Balance today")).toBeDefined());
+    expect(api.getAmortizationSchedule).toHaveBeenCalledTimes(2);
+  });
+
+  it("confirms a prepayment delete inline, by name, without window.confirm", async () => {
+    vi.mocked(api.deleteLoanPrepayment).mockResolvedValue(undefined as never);
+    const confirmSpy = vi.fn();
+    window.confirm = confirmSpy;
+    renderView();
+    const label = `Delete the $5,000 prepayment on ${formatDate(nextMonth)}`;
+    await waitFor(() => expect(screen.getByRole("button", { name: label })).toBeDefined());
+
+    fireEvent.click(screen.getByRole("button", { name: label }));
+    expect(screen.getByText(`${label}?`)).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByText("Delete for good")).toBeNull();
+    expect(api.deleteLoanPrepayment).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: label }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete for good" }));
+    await waitFor(() => expect(api.deleteLoanPrepayment).toHaveBeenCalledWith("mort-1", "prep-1"));
+    expect(confirmSpy).not.toHaveBeenCalled();
+  });
+
+  it("requires the interest rate and the payment when renewing a term", async () => {
+    vi.mocked(api.getLoanRenewalDraft).mockResolvedValue({
+      start_date: "2029-01-01",
+      balance_as_of_date: "2029-01-01",
+      balance_as_of: 325000,
+      next_payment_date: null,
+      interest_rate: null as never,
+      compounding: "SEMI_ANNUAL",
+      payment_frequency: "MONTHLY",
+      payment: null as never,
+      escrow: 0,
+      term_months: 60,
+      amortization_months: null as never,
+    });
+    renderView();
+    fireEvent.click(await screen.findByRole("button", { name: "Renew term" }));
+    const save = await screen.findByRole("button", { name: "Save new term" });
+    fireEvent.submit(document.querySelector("dialog form")!);
+
+    const rate = screen.getByLabelText("Interest rate (APR %)");
+    expect(screen.getByText("Enter the interest rate.")).toBeDefined();
+    expect(rate.getAttribute("aria-invalid")).toBe("true");
+    expect(rate.getAttribute("aria-describedby")).toBeTruthy();
+    expect(screen.getByText("Enter the payment amount.")).toBeDefined();
+    expect(api.createLoanTerm).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Save new term" }).hasAttribute("disabled")).toBe(false);
+  });
+
+  it("describes the chart with its data", async () => {
+    renderView();
+    await waitFor(() => expect(screen.getByText("Balance today")).toBeDefined());
+    const label = screen.getByTestId("lazy-chart").getAttribute("aria-label") ?? "";
+    expect(label).toMatch(/^Principal and interest paid each month, .+ to .+: interest falls from \$600 to \$590$/);
+  });
+
+  it("shows Saving\u2026 and sets the document title", async () => {
+    const pending = deferred<never>();
+    vi.mocked(api.updateLoanTerm).mockReturnValue(pending.promise as never);
+    document.title = "Before";
+    const { unmount } = renderView();
+    expect(document.title).toBe("Loans \u00b7 Folio");
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Loans");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Update balance" }));
+    fireEvent.submit(screen.getByLabelText("Amount owing").closest("form")!);
+    const saving = await screen.findByRole("button", { name: "Saving\u2026" });
+    expect(saving.hasAttribute("disabled")).toBe(true);
+    unmount();
+    expect(document.title).toBe("Before");
   });
 });

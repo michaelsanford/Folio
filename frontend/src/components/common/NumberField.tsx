@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useId } from "react";
 
 type NativeInputProps = Omit<
   React.InputHTMLAttributes<HTMLInputElement>,
@@ -11,6 +11,8 @@ export interface NumberFieldProps extends NativeInputProps {
   onValueChange: (value: number | null) => void;
   /** Parse as a whole number (terms, priorities) instead of a decimal. */
   integer?: boolean;
+  /** Marks the field invalid and links this message to it (shown by the caller, or by `errorId`). */
+  error?: string;
 }
 
 /** Parses a number input's text; an empty or unparsable field is `null`, never 0. */
@@ -31,13 +33,32 @@ export const NumberField: React.FC<NumberFieldProps> = ({
   onValueChange,
   integer = false,
   inputMode,
+  error,
+  id,
+  "aria-describedby": describedBy,
   ...rest
-}) => (
-  <input
-    {...rest}
-    type="number"
-    inputMode={inputMode ?? (integer ? "numeric" : "decimal")}
-    value={value ?? ""}
-    onChange={(e) => onValueChange(parseNumberInput(e.target.value, integer))}
-  />
-);
+}) => {
+  const autoId = useId();
+  const fieldId = id ?? autoId;
+  const errorId = `${fieldId}-error`;
+  const described = [describedBy, error ? errorId : null].filter(Boolean).join(" ") || undefined;
+  return (
+    <>
+      <input
+        {...rest}
+        id={fieldId}
+        type="number"
+        inputMode={inputMode ?? (integer ? "numeric" : "decimal")}
+        value={value ?? ""}
+        aria-invalid={error ? true : rest["aria-invalid"]}
+        aria-describedby={described}
+        onChange={(e) => onValueChange(parseNumberInput(e.target.value, integer))}
+      />
+      {error ? (
+        <span id={errorId} className="block mt-1 text-sm text-danger break-words">
+          {error}
+        </span>
+      ) : null}
+    </>
+  );
+};

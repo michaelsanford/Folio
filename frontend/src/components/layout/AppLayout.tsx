@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   LayoutDashboard,
   ReceiptText,
@@ -109,6 +109,39 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
 }) => {
   const canEdit = useCanEdit();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
+  const firstView = useRef(true);
+
+  // A new view: land at the top of its content, on its heading if it has one.
+  useEffect(() => {
+    if (firstView.current) {
+      firstView.current = false;
+      return;
+    }
+    const main = mainRef.current;
+    if (!main) return;
+    const heading = main.querySelector<HTMLElement>("h1");
+    if (heading) {
+      if (!heading.hasAttribute("tabindex")) heading.setAttribute("tabindex", "-1");
+      heading.focus({ preventScroll: true });
+      heading.scrollIntoView?.({ block: "start" });
+    } else {
+      main.focus({ preventScroll: true });
+    }
+  }, [activeTab]);
+
+  // Escape closes the mobile menu and hands focus back to its button.
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      setMobileMenuOpen(false);
+      menuButtonRef.current?.focus();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [mobileMenuOpen]);
   const [isThemeModalOpen, setIsThemeModalOpen] = useState(false);
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const avatar = useMyAvatar();
@@ -152,6 +185,16 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
 
   return (
     <div className="flex h-screen bg-canvas text-main overflow-hidden">
+      <a
+        href="#main-content"
+        onClick={(e) => {
+          e.preventDefault();
+          mainRef.current?.focus();
+        }}
+        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 focus:rounded-lg focus:bg-surface focus:px-4 focus:py-2 focus:text-main focus:shadow-lg"
+      >
+        Skip to content
+      </a>
       <Sidebar
         items={navItems}
         active={activeTab}
@@ -194,17 +237,20 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
             <button type="button" onClick={() => setIsProfileModalOpen(true)} className={iconButton} aria-label="Your profile">
               <Avatar choice={avatar} size={32} />
             </button>
-            <button onClick={() => setIsThemeModalOpen(true)} className={iconButton} aria-label="Appearance">
+            <button type="button" onClick={() => setIsThemeModalOpen(true)} className={iconButton} aria-label="Appearance">
               <Palette className="w-5 h-5" strokeWidth={1.75} />
             </button>
-            <button onClick={toggleMode} className={iconButton} aria-label="Toggle colour mode">
+            <button type="button" onClick={toggleMode} className={iconButton} aria-label="Toggle colour mode">
               <ModeIcon className="w-5 h-5" strokeWidth={1.75} />
             </button>
             <button
+              ref={menuButtonRef}
+              type="button"
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
               className={iconButton}
               aria-label="Toggle navigation menu"
               aria-expanded={mobileMenuOpen}
+              aria-controls="mobile-menu"
             >
               {mobileMenuOpen ? (
                 <X className="w-5 h-5" strokeWidth={1.75} />
@@ -217,7 +263,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
 
         {/* Mobile menu */}
         {mobileMenuOpen && (
-          <div className="md:hidden relative z-30 p-3 bg-sidebar elevation-2 flex flex-col gap-0.5 animate-in fade-in slide-in-from-top-1">
+          <div id="mobile-menu" className="md:hidden relative z-30 p-3 bg-sidebar elevation-2 flex flex-col gap-0.5 animate-in fade-in slide-in-from-top-1">
             {updateReady && (
               <div className="mb-2">
                 <UpdateItem
@@ -235,19 +281,22 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
               return (
                 <button
                   key={item.id}
+                  type="button"
                   onClick={() => {
                     onTabChange(item.id);
                     setMobileMenuOpen(false);
                   }}
-                  className={`w-full h-12 flex items-center gap-3 px-3 rounded-lg text-base transition-colors ${
+                  aria-current={isActive ? "page" : undefined}
+                  className={`w-full min-h-12 py-2 flex items-center gap-3 px-3 rounded-lg text-base transition-colors ${
                     isActive ? "bg-surface-subtle text-main font-medium" : "text-sub bg-surface-hover"
                   }`}
                 >
                   <Icon
-                    className={`w-[22px] h-[22px] ${isActive ? "text-accent-main" : "text-sub"}`}
+                    className={`w-[22px] h-[22px] shrink-0 ${isActive ? "text-accent-main" : "text-sub"}`}
                     strokeWidth={1.75}
+                    aria-hidden="true"
                   />
-                  {item.label}
+                  <span className="min-w-0 break-words text-left">{item.label}</span>
                 </button>
               );
             })}
@@ -257,7 +306,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                 setMobileMenuOpen(false);
                 setIsProfileModalOpen(true);
               }}
-              className="w-full h-12 mt-2 flex items-center gap-3 px-3 rounded-lg text-base text-sub bg-surface-hover transition-colors"
+              className="w-full min-h-12 py-2 mt-2 flex items-center gap-3 px-3 rounded-lg text-base text-sub bg-surface-hover transition-colors"
             >
               <Avatar choice={avatar} size={24} />
               Your profile
@@ -269,9 +318,9 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                   setMobileMenuOpen(false);
                   onSignOut();
                 }}
-                className="w-full h-12 mt-2 flex items-center gap-3 px-3 rounded-lg text-base text-sub bg-surface-hover transition-colors"
+                className="w-full min-h-12 py-2 mt-2 flex items-center gap-3 px-3 rounded-lg text-base text-sub bg-surface-hover transition-colors"
               >
-                <LogOut className="w-[22px] h-[22px] text-sub" strokeWidth={1.75} />
+                <LogOut className="w-[22px] h-[22px] text-sub" strokeWidth={1.75} aria-hidden="true" />
                 Sign out
               </button>
             )}
@@ -279,29 +328,36 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
         )}
 
         {/* Main Body */}
-        <main className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain px-5 pt-6 pb-[calc(7rem+env(safe-area-inset-bottom))] sm:px-8 md:px-10 md:py-10 max-w-full">
+        <main
+          ref={mainRef}
+          id="main-content"
+          tabIndex={-1}
+          className="flex-1 min-w-0 overflow-y-auto overscroll-y-contain outline-none px-5 pt-6 pb-[calc(7rem+env(safe-area-inset-bottom))] sm:px-8 md:px-10 md:py-10 max-w-full"
+        >
           <React.Fragment key={formatKey}>{children}</React.Fragment>
         </main>
 
         {/* Mobile Bottom Navigation */}
-        <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 flex items-center justify-around h-[calc(4.5rem+env(safe-area-inset-bottom))] pb-[env(safe-area-inset-bottom)] px-1 bg-sidebar elevation-2">
+        <nav aria-label="Primary" className="md:hidden fixed bottom-0 left-0 right-0 z-40 flex items-stretch justify-around min-h-[calc(4.5rem+env(safe-area-inset-bottom))] pb-[env(safe-area-inset-bottom)] px-1 bg-sidebar elevation-2">
           {navItems.slice(0, 5).map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
             return (
               <button
                 key={item.id}
+                type="button"
                 onClick={() => onTabChange(item.id)}
                 aria-current={isActive ? "page" : undefined}
-                className={`flex-1 min-w-0 min-h-12 flex flex-col items-center justify-center gap-1 px-1 py-1 transition-colors ${
+                className={`flex-1 min-w-0 min-h-12 flex flex-col items-center justify-center gap-1 px-0.5 py-2 transition-colors ${
                   isActive ? "text-main font-semibold" : "text-sub"
                 }`}
               >
                 <Icon
                   className={`w-[22px] h-[22px] ${isActive ? "text-accent-main" : "text-sub"}`}
                   strokeWidth={1.75}
+                  aria-hidden="true"
                 />
-                <span className="max-w-full text-center leading-tight text-[0.875rem] whitespace-nowrap">{item.label}</span>
+                <span className="max-w-full text-center leading-tight text-[0.875rem] [overflow-wrap:anywhere]">{item.label}</span>
               </button>
             );
           })}
