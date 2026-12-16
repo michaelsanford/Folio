@@ -281,7 +281,7 @@ def _build_splits(
 
 def _learn_from(db: Session, txn: Transaction) -> None:
     """Remember the category given to this payee (flush-only)."""
-    from app.api.rules import auto_learn_rule
+    from app.services.categorization.rule_learning import auto_learn_rule
 
     first = txn.splits[0] if txn.splits else None
     if first is not None and first.category_id:

@@ -1,10 +1,9 @@
 """Things one household member does must not leak private data to the others."""
-from contextlib import contextmanager
 from datetime import datetime
 
 import pytest
 
-from app.api.rules import auto_learn_rule, auto_learn_rules_bulk
+from app.services.categorization.rule_learning import auto_learn_rule, auto_learn_rules_bulk
 from app.models.account import Account, AccountType
 from app.models.app_user import AppUser
 from app.models.category import Category

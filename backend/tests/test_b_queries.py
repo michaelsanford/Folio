@@ -1,5 +1,6 @@
 """Query-shape regressions: transfer linking, sorting, N+1s and read-only GETs."""
-from datetime import date, datetime, timedelta
+from app.core.clock import today as household_today
+from datetime import datetime, timedelta
 
 from app.models.account import Account, AccountType
 from app.models.budget import Budget, BudgetItem
@@ -176,7 +177,7 @@ def test_auto_classify_scopes_to_uncategorized(client, db_session):
 
 def test_net_worth_series_is_one_query_per_call(db_session):
     accounts = [_account(db_session, f"A{i}") for i in range(6)]
-    today = date.today()
+    today = household_today()
     for acc in accounts:
         for m in range(14):
             db_session.add(AccountBalanceSnapshot(
@@ -195,7 +196,7 @@ def test_net_worth_series_is_one_query_per_call(db_session):
 
 def test_net_worth_carries_last_balance_forward(db_session):
     acc = _account(db_session, "Savings", AccountType.SAVINGS)
-    today = date.today()
+    today = household_today()
     first_of_month = today.replace(day=1)
     two_months_back = (first_of_month - timedelta(days=40)).replace(day=5)
     db_session.add(AccountBalanceSnapshot(account_id=acc.id, as_of_date=two_months_back, balance_cents=12345))

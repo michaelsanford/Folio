@@ -1,5 +1,6 @@
 """Liability balances are the positive amount owed, whatever the transaction signs."""
-from datetime import datetime, timedelta
+from app.core.clock import now_local_naive as household_now
+from datetime import timedelta
 
 import pytest
 
@@ -57,7 +58,7 @@ def test_overpaying_a_card_leaves_a_credit(client, db_session, card):
 
 
 def test_backfilled_history_of_a_card_stays_positive(client, db_session, card):
-    now = datetime.now()
+    now = household_now()
     _post(client, card, -300.00, when=(now - timedelta(days=45)).isoformat(timespec="seconds"))
     _post(client, card, -200.00, when=(now - timedelta(days=2)).isoformat(timespec="seconds"))
     db_session.refresh(card)

@@ -1,5 +1,6 @@
 """Dashboard figures can leave chosen accounts out entirely."""
-from datetime import date, datetime
+from app.core.clock import now_local_naive as household_now, today as household_today
+from datetime import datetime
 
 import pytest
 
@@ -13,13 +14,13 @@ def _account(db, name, type_, balance):
     db.add(account)
     db.commit()
     db.refresh(account)
-    record_snapshot(db, account.id, account.current_balance_cents, date.today())
+    record_snapshot(db, account.id, account.current_balance_cents, household_today())
     db.commit()
     return account
 
 
 def _txn(db, account, amount, payee):
-    now = datetime.now()
+    now = household_now()
     txn = Transaction(
         account_id=account.id,
         transaction_date=datetime(now.year, now.month, 1, 12),

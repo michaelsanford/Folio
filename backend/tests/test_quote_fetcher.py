@@ -1,3 +1,4 @@
+from app.core.clock import now_local_naive as household_now
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 from app.models.account import Account, AccountType
@@ -19,7 +20,7 @@ def test_automated_quote_fetching(client: TestClient, db_session: Session, monke
     db_session.add(holding)
     db_session.flush()
 
-    lot = Lot(holding_id=holding.id, trade_date=datetime.now().date(), quantity=100, cost_basis_cents=280000)
+    lot = Lot(holding_id=holding.id, trade_date=household_now().date(), quantity=100, cost_basis_cents=280000)
     db_session.add(lot)
     db_session.commit()
 
@@ -57,7 +58,6 @@ def test_automated_quote_fetching(client: TestClient, db_session: Session, monke
     assert acc_check.status_code == 200
     # 100 shares * $32.50 = $3,250.00
     assert acc_check.json()["current_balance"] == 3250.0
-from datetime import datetime
 
 
 

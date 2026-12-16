@@ -1,5 +1,6 @@
 """Ledger writes keep their invariants: the closed-year lock, splits that add
 up to the amount, one commit per request, and consistent transfer pairs."""
+from app.core.clock import today as household_today
 from datetime import date, datetime
 
 import pytest
@@ -8,8 +9,8 @@ from app.models.account import Account, AccountType
 from app.models.period_closure import PeriodClosure
 from app.models.transaction import Transaction, TransactionSplit
 
-PAST = date.today().year - 1
-CURRENT = date.today().year
+PAST = household_today().year - 1
+CURRENT = household_today().year
 WHEN = f"{CURRENT}-01-15T12:00:00"
 
 
@@ -253,7 +254,8 @@ def test_update_and_delete_commit_once(client, db_session, sample_checking_accou
     assert res.status_code == 200
     assert commits["n"] == 1
     commits["n"] = 0
-    assert client.delete(f"/api/transactions/{txn.id}").status_code == 204
+    res = client.delete(f"/api/transactions/{txn.id}")
+    assert res.status_code == 204
     assert commits["n"] == 1
     db_session.expire_all()
     assert db_session.get(Account, sample_checking_account.id).current_balance == 0
@@ -323,7 +325,8 @@ def test_unlink_clears_both_sides(client, db_session, sample_checking_account, s
     assert res.status_code == 200
     assert res.json()["transfer_transaction_id"] is None
     assert _partner(db_session, a) is None and _partner(db_session, b) is None
-    assert client.delete("/api/transactions/nope/transfer-link").status_code == 404
+    missing = client.delete("/api/transactions/nope/transfer-link")
+    assert missing.status_code == 404
 
 
 def test_link_in_a_closed_year_is_refused(client, db_session, sample_checking_account, savings):
@@ -367,6 +370,7 @@ def test_deleting_one_side_of_a_transfer_unlinks_the_other(client, db_session, s
     assert client.post("/api/transactions/link-transfer", json={
         "source_transaction_id": out["id"], "target_transaction_id": inn["id"],
     }).status_code == 200
-    assert client.delete(f"/api/transactions/{out['id']}").status_code == 204
+    deleted = client.delete(f"/api/transactions/{out['id']}")
+    assert deleted.status_code == 204
     db_session.expire_all()
     assert db_session.get(Transaction, inn["id"]).transfer_transaction_id is None

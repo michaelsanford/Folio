@@ -227,7 +227,7 @@ def test_two_concurrent_edits_to_one_account_are_both_kept(scratch_db):
         def other_writer():
             try:
                 retry_on_conflict(second, edit)
-            except BaseException as exc:  # pragma: no cover - surfaced below
+            except Exception as exc:  # pragma: no cover - surfaced below
                 errors.append(exc)
             finally:
                 done.set()

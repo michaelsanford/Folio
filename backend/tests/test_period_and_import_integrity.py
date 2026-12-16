@@ -1,6 +1,7 @@
 """Rollover refunds, reopening closed years in order, and partial imports."""
+from app.core.clock import today as household_today
 import io
-from datetime import date, datetime
+from datetime import datetime
 
 import pytest
 
@@ -11,7 +12,7 @@ from app.models.period_closure import PeriodClosure
 from app.models.statement_file import StatementFile
 from app.models.transaction import Transaction, TransactionSplit
 
-THIS_YEAR = date.today().year
+THIS_YEAR = household_today().year
 
 
 @pytest.fixture(autouse=True)

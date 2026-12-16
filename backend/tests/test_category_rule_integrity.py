@@ -1,25 +1,26 @@
 """Deleting a used category, and one rule per pattern / one budget per month."""
+from app.core.clock import today as household_today
 from datetime import date, datetime
 
 import pytest
 from alembic import command
 from sqlalchemy import text
 
-from app.api import rules as rules_api
+from app.services.categorization import rule_learning as rules_api
 from app.api.budgets import budget_id_for
-from app.api.rules import auto_learn_rule, auto_learn_rules_bulk
+from app.services.categorization.rule_learning import auto_learn_rule, auto_learn_rules_bulk
 from app.core import migrations
 from app.models.budget import Budget, BudgetItem
 from app.models.category import Category
 from app.models.goal import Goal
 from app.models.period_closure import PeriodClosure
-from app.models.rule import CategorizationRule, RulePatternType
+from app.models.rule import CategorizationRule
 from app.models.transaction import Transaction, TransactionSplit
 from tests.test_people_and_roles import as_person  # noqa: F401 - fixture
 from tests.test_privacy_leaks import world  # noqa: F401 - fixture
 
-PAST = date.today().year - 1
-CURRENT = date.today().year
+PAST = household_today().year - 1
+CURRENT = household_today().year
 
 
 def _category(db, slug="doomed") -> Category:

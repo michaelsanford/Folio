@@ -5,6 +5,7 @@ INCOME nor the EXPENSE branch, so classification fell through to the sign of the
 amount -- making every credit-card payment an expense on the chequing account and
 income on the card.
 """
+from app.core.clock import now_local_naive as household_now
 from datetime import datetime
 
 import pytest
@@ -53,7 +54,7 @@ def credit_card_account(db_session):
 
 @pytest.fixture
 def month(db_session):
-    now = datetime.now()
+    now = household_now()
     return datetime(now.year, now.month, 15)
 
 

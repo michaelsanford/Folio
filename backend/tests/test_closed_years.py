@@ -1,16 +1,17 @@
 """Closing a year: the lock, bulk paths that skip it, imports, and the archive."""
+from app.core.clock import today as household_today
 import hashlib
 import sqlite3
 from compression import zstd
-from datetime import date, datetime
+from datetime import datetime
 
 import pytest
 
 from app.core.config import settings
 from app.models.transaction import Transaction, TransactionSplit
 
-PAST = date.today().year - 1
-CURRENT = date.today().year
+PAST = household_today().year - 1
+CURRENT = household_today().year
 
 
 @pytest.fixture(autouse=True)

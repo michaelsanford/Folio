@@ -1,9 +1,10 @@
 """An account's entered balance is pinned to a day; transactions after it move it."""
+from app.core.clock import today as household_today
 from datetime import date, timedelta
 
 import pytest
 
-TODAY = date.today()
+TODAY = household_today()
 YESTERDAY = TODAY - timedelta(days=1)
 TOMORROW = TODAY + timedelta(days=1)
 

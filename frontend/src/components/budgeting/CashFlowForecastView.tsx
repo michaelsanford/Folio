@@ -320,7 +320,7 @@ export const CashFlowForecastView: React.FC = () => {
           className="p-4 rounded-lg bg-negative-subtle text-base text-negative break-words flex flex-wrap items-center justify-between gap-3"
         >
           <p className="min-w-0 break-words">
-            Couldn't build the forecast.{error ? ` ${error}` : ""}
+            Couldn't build the forecast. {error}
           </p>
           <button type="button" onClick={loadForecast} disabled={isLoading} className={secondaryButton}>
             Retry

@@ -15,8 +15,9 @@ from sqlalchemy.orm import Session
 from app.core import clock
 from app.api.accounts import default_owners
 from app.api.categories import seed_default_categories
-from app.api.rules import auto_learn_rules_bulk, seed_default_rules
-from app.api.transactions import recalculate_account_balances
+from app.api.rules import seed_default_rules
+from app.services.categorization.rule_learning import auto_learn_rules_bulk
+from app.services.ledger.transactions import recalculate_account_balances
 from app.core.actor import Actor, authorize
 from app.core.config import settings
 from app.core.database import get_db

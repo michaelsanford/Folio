@@ -20,11 +20,7 @@ from app.schemas.transaction import (
     TransferLinkRequest,
 )
 from app.services.ledger import transactions as ledger
-from app.services.ledger.transactions import (  # noqa: F401 - re-exported for ingestion and the demo seeder
-    LedgerError,
-    recalculate_account_balance,
-    recalculate_account_balances,
-)
+from app.services.ledger.transactions import LedgerError
 
 router = APIRouter(prefix="/transactions", tags=["Transactions"])
 
@@ -180,7 +176,7 @@ def batch_categorize(req: BatchCategorizeRequest, db: Session = Depends(get_db))
     Applies category and optional payee override to multiple transactions in one batch.
     Optionally creates a new categorization rule for future imports.
     """
-    from app.api.rules import auto_learn_rules_bulk
+    from app.services.categorization.rule_learning import auto_learn_rules_bulk
 
     category = db.query(Category).filter(Category.id == req.category_id).first()
     if not category:

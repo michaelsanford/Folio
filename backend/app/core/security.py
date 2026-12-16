@@ -1,4 +1,5 @@
 import hashlib
+import hmac
 import secrets
 import logging
 from datetime import datetime, timedelta, timezone
@@ -86,8 +87,13 @@ def credential_version() -> str:
     Local session tokens carry it as ``ver``; changing the passphrase changes
     it, which signs out every existing session.
     """
+    # Keyed with the server secret: the token's payload is readable, so a
+    # plain digest of the passphrase would let anyone holding a token test
+    # guesses offline.
     secret = settings.FOLIO_MASTER_PASSWORD_HASH or settings.FOLIO_MASTER_PASSWORD or ""
-    return hashlib.sha256(secret.encode("utf-8")).hexdigest()[:16]
+    return hmac.new(
+        settings.SECRET_KEY.encode("utf-8"), secret.encode("utf-8"), hashlib.sha256
+    ).hexdigest()[:16]
 
 
 # A local session is renewed (sliding expiry) once it is this old.
