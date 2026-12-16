@@ -513,7 +513,7 @@ export const HouseholdModal: React.FC<HouseholdModalProps> = ({
                   ] as const).map(([value, label, hint]) => (
                     <label
                       key={value}
-                      className={`flex items-start gap-3 p-3 rounded-lg cursor-pointer transition-colors ${
+                      className={`grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 p-3 rounded-lg cursor-pointer transition-colors ${
                         access === value ? "bg-accent-subtle" : "bg-surface-hover"
                       }`}
                     >
@@ -523,12 +523,10 @@ export const HouseholdModal: React.FC<HouseholdModalProps> = ({
                         value={value}
                         checked={access === value}
                         onChange={() => setAccess(value)}
-                        className="mt-1"
+                        className="mt-1 row-span-2"
                       />
-                      <span className="min-w-0">
-                        <span className="block text-base md:text-sm font-medium text-main break-words">{label}</span>
-                        <span className="block text-sm text-sub break-words">{hint}</span>
-                      </span>
+                      <span className="block text-base md:text-sm font-medium text-main break-words">{label}</span>
+                      <span className="block text-sm text-sub break-words">{hint}</span>
                     </label>
                   ))}
                 </div>

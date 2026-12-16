@@ -66,7 +66,7 @@ const StatusChip: React.FC<{ position: HoldingsPositionPreview }> = ({ position 
     const was = position.current_quantity != null ? ` · was ${quantityText(position.current_quantity)} units` : "";
     return <span className={`${chip} bg-warning-subtle text-warning`}>Changed{was}</span>;
   }
-  return <span className={`${chip} bg-accent-subtle text-accent-main`}>New</span>;
+  return <span className={`${chip} bg-accent-subtle text-accent-subtle`}>New</span>;
 };
 
 /**
@@ -134,6 +134,7 @@ export const HoldingsImportReview: React.FC<HoldingsImportReviewProps> = ({
     return () => {
       cancelled = true;
     };
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- re-compare only when the destination changes, not on every draft edit
   }, [destinationKey]);
 
   const currency = comparison.account_currency || "CAD";
@@ -263,7 +264,7 @@ export const HoldingsImportReview: React.FC<HoldingsImportReviewProps> = ({
             )}
             <span
               className={`${chip} ${
-                draft.mode === "existing" ? "bg-positive-subtle text-positive" : "bg-accent-subtle text-accent-main"
+                draft.mode === "existing" ? "bg-positive-subtle text-positive" : "bg-accent-subtle text-accent-subtle"
               }`}
             >
               {draft.mode === "existing" ? "Existing" : "New account"}

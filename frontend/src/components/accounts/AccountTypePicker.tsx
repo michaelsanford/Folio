@@ -173,7 +173,7 @@ export const AccountTypePicker: React.FC<AccountTypePickerProps> = ({
       {isOpen &&
         popoverStyle &&
         createPortal(
-          <div onKeyDown={onPopoverKeyDown}>
+          <div role="presentation" onKeyDown={onPopoverKeyDown}>
             {/* Dropdown Panel */}
             <div
               ref={popoverRef}

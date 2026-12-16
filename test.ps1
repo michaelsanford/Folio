@@ -9,7 +9,7 @@ $RootPath = $PSScriptRoot
 $BackendPath = Join-Path $RootPath "backend"
 $FrontendPath = Join-Path $RootPath "frontend"
 # 1. Backend Pytest Suite
-Write-Host "`n[1/3] Running Backend Pytest Suite..." -ForegroundColor Yellow
+Write-Host "`n[1/4] Running Backend Pytest Suite..." -ForegroundColor Yellow
 if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
     throw "uv is not installed. Install via: winget install astral-sh.uv"
 }
@@ -27,7 +27,7 @@ try {
 }
 
 # 2. Frontend Vitest Suite
-Write-Host "`n[2/3] Running Frontend Vitest Suite..." -ForegroundColor Yellow
+Write-Host "`n[2/4] Running Frontend Vitest Suite..." -ForegroundColor Yellow
 Push-Location $FrontendPath
 try {
     & npm.cmd test
@@ -36,8 +36,18 @@ try {
     Pop-Location
 }
 
-# 3. Frontend TypeScript & Production Build Verification
-Write-Host "`n[3/3] Running Frontend Typecheck & Production Build..." -ForegroundColor Yellow
+# 3. Frontend Lint (accessibility and React rules, see frontend/.oxlintrc.json)
+Write-Host "`n[3/4] Running Frontend Lint..." -ForegroundColor Yellow
+Push-Location $FrontendPath
+try {
+    & npm.cmd run lint
+    if ($LASTEXITCODE -ne 0) { throw "Frontend lint failed." }
+} finally {
+    Pop-Location
+}
+
+# 4. Frontend TypeScript & Production Build Verification
+Write-Host "`n[4/4] Running Frontend Typecheck & Production Build..." -ForegroundColor Yellow
 Push-Location $FrontendPath
 try {
     & npm.cmd run build

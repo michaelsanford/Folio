@@ -26,9 +26,10 @@ export const Avatar: React.FC<AvatarProps> = ({ choice, size, label, className =
   const clip = `avatar-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const seed = choice.seed ?? emailSeed;
 
+  const style = choice.style;
   const markup = useMemo(
-    () => (choice.style === "glyph" ? "" : GENERATORS[choice.style](P, rngFor(choice.style, seed))),
-    [choice.style, seed, P]
+    () => (style === "glyph" ? "" : GENERATORS[style](P, rngFor(style, seed))),
+    [style, seed, P]
   );
 
   const a11y = label ? { role: "img", "aria-label": label } : { "aria-hidden": true as const };

@@ -85,7 +85,7 @@ export const Picker: React.FC<PickerProps> = ({
   const [active, setActive] = useState(0);
   const [placement, setPlacement] = useState<{ up: boolean; right: boolean }>({ up: false, right: false });
   const buttonRef = useRef<HTMLButtonElement>(null);
-  const listRef = useRef<HTMLUListElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const typeahead = useRef({ text: "", at: 0 });
 
@@ -230,7 +230,6 @@ export const Picker: React.FC<PickerProps> = ({
         aria-label={isInline ? ariaLabel : undefined}
         aria-labelledby={!isInline && label ? `${labelId} ${baseId}` : undefined}
         aria-describedby={describedBy}
-        aria-invalid={error ? true : undefined}
         className={buttonClass}
         onClick={() => (open ? close(false) : openList())}
         onKeyDown={onButtonKeyDown}
@@ -253,7 +252,7 @@ export const Picker: React.FC<PickerProps> = ({
         </span>
       ) : null}
       {open ? (
-        <ul
+        <div
           ref={listRef}
           id={listId}
           role="listbox"
@@ -269,14 +268,23 @@ export const Picker: React.FC<PickerProps> = ({
           {options.map((option, i) => {
             const isSelected = i === selectedIndex;
             return (
-              <li
+              <div
                 key={option.value}
                 id={`${baseId}-opt-${i}`}
                 data-index={i}
                 role="option"
+                tabIndex={-1}
                 aria-selected={isSelected}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => choose(i)}
+                onKeyDown={(e) => {
+                  // Focus stays on the list (aria-activedescendant); this covers an option that is focused directly.
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    choose(i);
+                  }
+                }}
                 onMouseEnter={() => setActive(i)}
                 className={`flex min-h-11 md:min-h-9 cursor-pointer items-center gap-2 px-3 py-1 text-base md:text-sm text-main ${
                   i === active ? "bg-[var(--bg-surface-hover)]" : ""
@@ -291,10 +299,10 @@ export const Picker: React.FC<PickerProps> = ({
                   aria-hidden="true"
                   className={`shrink-0 text-accent-subtle ${isSelected ? "" : "invisible"}`}
                 />
-              </li>
+              </div>
             );
           })}
-        </ul>
+        </div>
       ) : null}
     </div>
   );

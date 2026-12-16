@@ -350,7 +350,8 @@ function AppContent() {
         confirmed: true,
       }));
     });
-    checkAuth();
+    void checkAuth();
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- mount-only startup auth check; checkAuth is re-run explicitly via retry/unlock
   }, []);
 
   // A save lost a race with another session; bring every dataset up to date.

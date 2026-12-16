@@ -130,6 +130,19 @@ export const InfoTip: React.FC<InfoTipProps> = ({
     };
   }, [open, closeAll]);
 
+  // Hovering the panel keeps it open. Attached here: the panel is a dialog,
+  // and pointer hover is only a convenience (focus and Escape work without it).
+  useEffect(() => {
+    const panel = panelRef.current;
+    if (!open || !panel) return;
+    panel.addEventListener("mouseenter", clearCloseTimer);
+    panel.addEventListener("mouseleave", scheduleClose);
+    return () => {
+      panel.removeEventListener("mouseenter", clearCloseTimer);
+      panel.removeEventListener("mouseleave", scheduleClose);
+    };
+  }, [open, clearCloseTimer, scheduleClose]);
+
   const handleTriggerClick = () => {
     clearCloseTimer();
     if (open && pinned) {
@@ -191,8 +204,6 @@ export const InfoTip: React.FC<InfoTipProps> = ({
             id={panelId}
             role="dialog"
             aria-label={title ?? label}
-            onMouseEnter={clearCloseTimer}
-            onMouseLeave={scheduleClose}
             style={{ top: `${coords.top}px`, left: `${coords.left}px` }}
             className="fixed z-[130] w-80 max-w-[calc(100vw-1.5rem)] rounded-lg bg-surface elevation-2 border border-subtle p-3.5 text-left text-sm text-sub leading-relaxed animate-in fade-in"
           >

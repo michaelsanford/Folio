@@ -78,9 +78,9 @@ export const InstitutionAutocomplete: React.FC<InstitutionAutocompleteProps> = (
   // Keep the arrowed-to option in view.
   useEffect(() => {
     if (isOpen && highlightedIndex >= 0) {
-      document.getElementById(optionId(highlightedIndex))?.scrollIntoView?.({ block: "nearest" });
+      document.getElementById(`${listId}-opt-${highlightedIndex}`)?.scrollIntoView?.({ block: "nearest" });
     }
-  }, [highlightedIndex, isOpen]);
+  }, [highlightedIndex, isOpen, listId]);
 
   const handleSelect = (inst: CanadianInstitution) => {
     onChange(inst.shortName);
@@ -217,6 +217,7 @@ export const InstitutionAutocomplete: React.FC<InstitutionAutocompleteProps> = (
                       key={inst.id}
                       id={optionId(index)}
                       role="option"
+                      tabIndex={-1}
                       aria-selected={isHighlighted}
                       onMouseDown={(e) => {
                         e.preventDefault();
