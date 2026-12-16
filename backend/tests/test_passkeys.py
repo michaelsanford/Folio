@@ -352,3 +352,49 @@ def test_cli_configure_passkeys_is_idempotent_when_webauthn_already_enabled():
     mock_client.set_user_pool_mfa_config.assert_called_once()
     mock_client.update_user_pool.assert_not_called()
 
+
+
+def test_cli_suspend_passkey_sign_in_drops_webauthn_and_keeps_the_pool():
+    from app.cli import suspend_passkey_sign_in
+
+    mock_client = MagicMock()
+    mock_client.get_user_pool_mfa_config.return_value = {
+        "MfaConfiguration": "ON",
+        "WebAuthnConfiguration": {
+            "RelyingPartyId": "d111111abcdef8.cloudfront.net",
+            "FactorConfiguration": "MULTI_FACTOR_WITH_USER_VERIFICATION",
+        },
+    }
+    mock_client.describe_user_pool.return_value = {
+        "UserPool": {
+            "Policies": {
+                "PasswordPolicy": {"MinimumLength": 20},
+                "SignInPolicy": {"AllowedFirstAuthFactors": ["PASSWORD", "WEB_AUTHN"]},
+            },
+            "DeletionProtection": "ACTIVE",
+            "UserPoolTier": "PLUS",
+        }
+    }
+
+    rp_id = suspend_passkey_sign_in("ca-central-1_pool", "ca-central-1", client=mock_client)
+
+    assert rp_id == "d111111abcdef8.cloudfront.net"
+    upd = mock_client.update_user_pool.call_args.kwargs
+    assert upd["Policies"]["SignInPolicy"]["AllowedFirstAuthFactors"] == ["PASSWORD"]
+    assert upd["Policies"]["PasswordPolicy"] == {"MinimumLength": 20}
+    assert upd["DeletionProtection"] == "ACTIVE"
+    assert upd["UserPoolTier"] == "PLUS"
+    mock_client.set_user_pool_mfa_config.assert_not_called()
+
+
+def test_cli_suspend_passkey_sign_in_is_a_no_op_without_webauthn():
+    from app.cli import suspend_passkey_sign_in
+
+    mock_client = MagicMock()
+    mock_client.get_user_pool_mfa_config.return_value = {"MfaConfiguration": "ON"}
+    mock_client.describe_user_pool.return_value = {
+        "UserPool": {"Policies": {"SignInPolicy": {"AllowedFirstAuthFactors": ["PASSWORD"]}}}
+    }
+
+    assert suspend_passkey_sign_in("ca-central-1_pool", "ca-central-1", client=mock_client) is None
+    mock_client.update_user_pool.assert_not_called()

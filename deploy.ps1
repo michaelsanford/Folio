@@ -611,6 +611,9 @@ function Invoke-DatabaseMigration {
 $PrevAttestations = $env:BUILDX_NO_DEFAULT_ATTESTATIONS
 $PrevSamConfig = if (Test-Path $SamConfigPath) { [System.IO.File]::ReadAllText($SamConfigPath) } else { $null }
 $DeploySucceeded = $false
+$SuspendedPoolId = $null
+$SuspendedRpId = $null
+$PasskeysRestored = $false
 Push-Location $PSScriptRoot
 
 try {
@@ -655,6 +658,25 @@ try {
         }
         Show-ChangeSetPreview -Name $StackName -AwsRegion $Region -StackExistedBefore $StackExisted
         return
+    }
+
+    # CloudFormation cannot express passkeys as MFA (MULTI_FACTOR_WITH_USER_VERIFICATION),
+    # so any update or rollback of the user pool tries to reset it and Cognito refuses
+    # while passkeys are a first sign-in factor, leaving the stack in UPDATE_ROLLBACK_FAILED.
+    # Pause passkey sign-in for the update; step 5 turns it back on (and the finally block
+    # does if the deploy fails). Password + authenticator sign-in keeps working throughout.
+    aws cloudformation describe-stacks --stack-name "$StackName" --region "$Region" --output json 2>$null | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        $ExistingPoolId = (Get-StackOutputMap -Name $StackName -AwsRegion $Region)["CognitoUserPoolId"]
+        if ($ExistingPoolId -and $ExistingPoolId -ne "None" -and
+            $PSCmdlet.ShouldProcess("Cognito user pool '$ExistingPoolId'", "Pause passkey sign-in for the stack update")) {
+            $SuspendedRpId = (& uv run --directory (Join-Path $PSScriptRoot "backend") --quiet python -m app.cli suspend-passkey-sign-in `
+                --user-pool-id "$ExistingPoolId" --region "$Region" | Select-Object -Last 1)
+            if ($LASTEXITCODE -ne 0) {
+                throw "Could not pause passkey sign-in on '$ExistingPoolId' before the stack update."
+            }
+            $SuspendedPoolId = $ExistingPoolId
+        }
     }
 
     sam deploy `
@@ -752,6 +774,7 @@ try {
             if ($LASTEXITCODE -ne 0) {
                 throw "Failed to configure WebAuthn passkeys on Cognito User Pool '$UserPoolId'."
             }
+            $PasskeysRestored = $true
         }
         Write-Host "Cognito User Pool ID:         $UserPoolId" -ForegroundColor Yellow
         Write-Host "Cognito App Client ID:        $ClientId" -ForegroundColor Yellow
@@ -807,6 +830,16 @@ try {
     }
     Write-Host "========================================================" -ForegroundColor Green
 } finally {
+    if ($SuspendedPoolId -and -not $PasskeysRestored) {
+        if ($SuspendedRpId) {
+            Write-Warning "Turning passkey sign-in back on for '$SuspendedPoolId' after the failed deploy..."
+            & uv run --directory (Join-Path $PSScriptRoot "backend") --quiet python -m app.cli configure-passkeys `
+                --user-pool-id "$SuspendedPoolId" --relying-party-id "$SuspendedRpId" --region "$Region"
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning "Passkey sign-in is still paused. Rerun the deploy, or: uv run python -m app.cli configure-passkeys --user-pool-id $SuspendedPoolId --relying-party-id $SuspendedRpId --region $Region"
+            }
+        }
+    }
     if (-not $DeploySucceeded) {
         # Do not persist settings from a failed deploy.
         if ($null -ne $PrevSamConfig) {
