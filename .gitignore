@@ -70,3 +70,6 @@ samconfig.toml
 # Vault backups (pre-migration copies and teardown downloads) contain financial data
 *.pre-migrate-*.bak
 folio-vault-backup-*.db
+
+# Local database exports (python -m app.cli export)
+backups/
