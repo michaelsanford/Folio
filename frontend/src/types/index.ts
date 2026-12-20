@@ -328,6 +328,7 @@ export interface DetectedAccountPreview {
   transaction_count: number;
   new_count: number;
   duplicates_count: number;
+  possible_duplicates_count?: number;
 }
 
 export interface ParsedTransactionItem {
@@ -340,6 +341,8 @@ export interface ParsedTransactionItem {
   suggested_category_name?: string | null;
   suggested_category_color?: string | null;
   is_duplicate: boolean;
+  is_possible_duplicate?: boolean;
+  possible_duplicate_payee?: string | null;
   /** Dated in a closed year: the import skips it. */
   in_closed_period?: boolean;
   import_hash: string;
@@ -347,6 +350,8 @@ export interface ParsedTransactionItem {
   source_account_key?: string | null;
   account_id?: string | null;
   account_label?: string | null;
+  statement_file_id?: string | null;
+  source_filename?: string | null;
   potential_transfer_account_id?: string | null;
   potential_transfer_account_name?: string | null;
   confidence_score: number;
@@ -445,6 +450,7 @@ export interface IngestionPreviewResponse {
   detected_accounts?: DetectedAccountPreview[];
   total_parsed: number;
   duplicates_count: number;
+  possible_duplicates_count?: number;
   new_count: number;
   items: ParsedTransactionItem[];
   /** Rows skipped because a value (usually the date) could not be read. */
@@ -456,6 +462,7 @@ export interface ParsedRowError {
   field: string;
   value?: string | null;
   message: string;
+  source_filename?: string | null;
 }
 
 export interface IngestionAccountResolution {
@@ -475,6 +482,7 @@ export interface CommittedAccountSummary {
   created: boolean;
   committed_count: number;
   new_account_balance: number;
+  source_account_key?: string | null;
 }
 
 export interface IngestionCommitResponse {

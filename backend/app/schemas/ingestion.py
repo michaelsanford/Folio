@@ -37,6 +37,7 @@ class DetectedAccountPreview(BaseModel):
     transaction_count: int = 0
     new_count: int = 0
     duplicates_count: int = 0
+    possible_duplicates_count: int = 0
 
 
 class ParsedTransactionItem(BaseModel):
@@ -49,6 +50,8 @@ class ParsedTransactionItem(BaseModel):
     suggested_category_name: str | None = None
     suggested_category_color: str | None = None
     is_duplicate: bool = False
+    is_possible_duplicate: bool = False
+    possible_duplicate_payee: str | None = None
     # Dated in a closed year: the import skips it.
     in_closed_period: bool = False
     import_hash: str
@@ -143,6 +146,7 @@ class IngestionPreviewResponse(BaseModel):
     detected_accounts: list[DetectedAccountPreview] = Field(default_factory=list)
     total_parsed: int
     duplicates_count: int
+    possible_duplicates_count: int = 0
     new_count: int
     items: list[ParsedTransactionItem]
     # Rows skipped because a value (usually the date) could not be parsed. The
@@ -173,6 +177,7 @@ class IngestionCommitItem(BaseModel):
     source_account_key: str | None = None
     account_id: str | None = None
     transfer_account_id: str | None = None
+    statement_file_id: str | None = None
 
 
 class IngestionCommitRequest(BaseModel):
@@ -190,6 +195,7 @@ class CommittedAccountSummary(BaseModel):
     created: bool
     committed_count: int
     new_account_balance: float
+    source_account_key: str | None = None
 
 
 class IngestionCommitResponse(BaseModel):

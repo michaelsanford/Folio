@@ -180,7 +180,7 @@ describe("IngestionWorkspace Auto-Account Creation", () => {
     fireEvent.change(fileInput, { target: { files: [csvFile] } });
 
     await waitFor(() => {
-      expect(mockedPreview).toHaveBeenCalledWith(null, csvFile);
+      expect(mockedPreview).toHaveBeenCalledWith(null, csvFile, expect.any(AbortSignal));
     });
 
     // Review UI shows both detected accounts and Description 2 notes
@@ -603,7 +603,7 @@ describe("IngestionWorkspace import flow", () => {
     render(<IngestionWorkspace accounts={[]} categories={mockCategories} onCommitSuccess={vi.fn()} />);
   const upload = async () => {
     vi.mocked(api.uploadStatementPreview).mockResolvedValue(mockMultiAccountPreview);
-    fireEvent.change(screen.getByLabelText(/Drop a statement here/), { target: { files: [csv()] } });
+    fireEvent.change(screen.getByLabelText(/Drop statements here/), { target: { files: [csv()] } });
     await screen.findByText("rbc_multi.csv");
   };
 
@@ -618,14 +618,15 @@ describe("IngestionWorkspace import flow", () => {
 
   it("offers a labelled file input that starts the upload", async () => {
     renderIt();
-    const input = screen.getByLabelText(/Drop a statement here/) as HTMLInputElement;
+    const input = screen.getByLabelText(/Drop statements here/) as HTMLInputElement;
     expect(input.type).toBe("file");
+    expect(input.multiple).toBe(true);
     expect(input.className).toContain("sr-only");
     await upload();
     expect(api.uploadStatementPreview).toHaveBeenCalledTimes(1);
   });
 
-  it("says Choose a statement on a touch screen", () => {
+  it("says Choose statements on a touch screen", () => {
     vi.stubGlobal(
       "matchMedia",
       vi.fn((query: string) => ({
@@ -636,14 +637,14 @@ describe("IngestionWorkspace import flow", () => {
       }))
     );
     renderIt();
-    expect(screen.getByLabelText("Choose a statement")).toBeDefined();
-    expect(screen.queryByText(/Drop a statement here/)).toBeNull();
+    expect(screen.getByLabelText("Choose statements")).toBeDefined();
+    expect(screen.queryByText(/Drop statements here/)).toBeNull();
   });
 
   it("shows a plain alert when the upload fails", async () => {
     vi.mocked(api.uploadStatementPreview).mockRejectedValue(new ApiError("That file isn't a statement.", 400));
     renderIt();
-    fireEvent.change(screen.getByLabelText(/Drop a statement here/), { target: { files: [csv()] } });
+    fireEvent.change(screen.getByLabelText(/Drop statements here/), { target: { files: [csv()] } });
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("Couldn't read the statement. That file isn't a statement.");
     expect(alert.textContent).not.toMatch(/Ingestion failed/);
@@ -680,5 +681,257 @@ describe("IngestionWorkspace import flow", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Import \d/ }));
     const busy = await screen.findByRole("button", { name: /Importing…/ });
     expect((busy as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+describe("IngestionWorkspace multi-file, possible duplicates, pagination and chunked commit", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("uploads multiple files, keeps working when one fails, and shows a file summary", async () => {
+    vi.mocked(api.uploadStatementPreview)
+      .mockResolvedValueOnce({
+        file_id: "f-1",
+        filename: "jan.pdf",
+        file_type: "PDF",
+        total_parsed: 1,
+        duplicates_count: 0,
+        new_count: 1,
+        detected_accounts: [
+          {
+            source_account_key: "acct_v1",
+            suggested_name: "RBC Visa (*1880)",
+            suggested_type: "CREDIT_CARD",
+            account_number_mask: "*1880",
+            currency: "CAD",
+            transaction_count: 1,
+            new_count: 1,
+            duplicates_count: 0,
+          },
+        ],
+        items: [
+          {
+            transaction_date: "2026-01-10",
+            raw_payee: "CAFE A",
+            normalized_payee: "Cafe A",
+            amount: -5.0,
+            currency: "CAD",
+            is_duplicate: false,
+            import_hash: "h-1",
+            source_account_key: "acct_v1",
+            confidence_score: 0.9,
+          },
+        ],
+      })
+      .mockRejectedValueOnce(new ApiError("Corrupt PDF", 400))
+      .mockResolvedValueOnce({
+        file_id: "f-2",
+        filename: "feb.pdf",
+        file_type: "PDF",
+        total_parsed: 1,
+        duplicates_count: 0,
+        new_count: 1,
+        detected_accounts: [
+          {
+            source_account_key: "acct_v2",
+            suggested_name: "RBC Visa (*1880)",
+            suggested_type: "CREDIT_CARD",
+            account_number_mask: "*1880",
+            currency: "CAD",
+            transaction_count: 1,
+            new_count: 1,
+            duplicates_count: 0,
+          },
+        ],
+        items: [
+          {
+            transaction_date: "2026-02-10",
+            raw_payee: "CAFE B",
+            normalized_payee: "Cafe B",
+            amount: -7.5,
+            currency: "CAD",
+            is_duplicate: false,
+            import_hash: "h-2",
+            source_account_key: "acct_v2",
+            confidence_score: 0.9,
+          },
+        ],
+      });
+
+    const { container } = render(
+      <IngestionWorkspace accounts={[]} categories={mockCategories} onCommitSuccess={vi.fn()} />
+    );
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, {
+      target: {
+        files: [
+          new File(["a"], "jan.pdf", { type: "application/pdf" }),
+          new File(["b"], "bad.pdf", { type: "application/pdf" }),
+          new File(["c"], "feb.pdf", { type: "application/pdf" }),
+        ],
+      },
+    });
+
+    await screen.findByText(/3 files · 2 with activity · 1 failed/);
+    expect(screen.getByRole("button", { name: /Import 2/ })).toBeDefined();
+    expect(screen.getByText(/bad\.pdf/)).toBeDefined();
+    expect(screen.getByText("Corrupt PDF")).toBeDefined();
+  });
+
+  it("deselects possible duplicates by default and allows filtering them", async () => {
+    vi.mocked(api.uploadStatementPreview).mockResolvedValueOnce({
+      file_id: "f-dup",
+      filename: "overlap.pdf",
+      file_type: "PDF",
+      total_parsed: 2,
+      duplicates_count: 0,
+      possible_duplicates_count: 1,
+      new_count: 2,
+      detected_accounts: [],
+      items: [
+        {
+          transaction_date: "2026-11-10",
+          raw_payee: "AMAZON WWW.AMAZON.CA",
+          normalized_payee: "Amazon",
+          amount: -45.8,
+          currency: "CAD",
+          is_duplicate: false,
+          is_possible_duplicate: true,
+          possible_duplicate_payee: "Amazon",
+          import_hash: "h-poss",
+          confidence_score: 0.9,
+        },
+        {
+          transaction_date: "2026-11-11",
+          raw_payee: "GROCERY",
+          normalized_payee: "Grocery",
+          amount: -20.0,
+          currency: "CAD",
+          is_duplicate: false,
+          import_hash: "h-new",
+          confidence_score: 0.9,
+        },
+      ],
+    });
+
+    const { container } = render(
+      <IngestionWorkspace accounts={[]} categories={mockCategories} onCommitSuccess={vi.fn()} />
+    );
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, {
+      target: { files: [new File(["x"], "overlap.pdf", { type: "application/pdf" })] },
+    });
+
+    await screen.findByText("overlap.pdf");
+    expect(screen.getByRole("button", { name: /Import 1/ })).toBeDefined();
+    expect(screen.getAllByText("Possible duplicate").length).toBeGreaterThan(0);
+
+    fireEvent.click(screen.getByRole("button", { name: /Possible duplicates \(1\)/ }));
+    const desktopReview = container.querySelector('[data-testid="ingestion-desktop-review"]') as HTMLElement;
+    expect(within(desktopReview).getByText("Amazon")).toBeDefined();
+    expect(within(desktopReview).queryByText("Grocery")).toBeNull();
+  });
+
+  it("paginates previews above 100 rows and commits >500 items in chunks reusing created account IDs", async () => {
+    const items = Array.from({ length: 550 }, (_, i) => ({
+      transaction_date: `2026-01-${String((i % 28) + 1).padStart(2, "0")}`,
+      raw_payee: `MERCHANT ${i}`,
+      normalized_payee: `Merchant ${i}`,
+      amount: -(i + 1),
+      currency: "CAD",
+      is_duplicate: false,
+      import_hash: `h-${i}`,
+      source_account_key: "acct_big",
+      confidence_score: 0.8,
+    }));
+
+    vi.mocked(api.uploadStatementPreview).mockResolvedValueOnce({
+      file_id: "f-big",
+      filename: "big.pdf",
+      file_type: "PDF",
+      total_parsed: 550,
+      duplicates_count: 0,
+      new_count: 550,
+      detected_accounts: [
+        {
+          source_account_key: "acct_big",
+          suggested_name: "RBC Chequing (*8908)",
+          suggested_type: "CHECKING",
+          account_number_mask: "*8908",
+          currency: "CAD",
+          transaction_count: 550,
+          new_count: 550,
+          duplicates_count: 0,
+        },
+      ],
+      items,
+    });
+
+    vi.mocked(api.commitIngestionBatch)
+      .mockResolvedValueOnce({
+        committed_count: 500,
+        account_id: "created-8908",
+        new_account_balance: -125250,
+        accounts_created_count: 1,
+        accounts: [
+          {
+            account_id: "created-8908",
+            account_name: "RBC Chequing (*8908)",
+            account_type: "CHECKING",
+            created: true,
+            committed_count: 500,
+            new_account_balance: -125250,
+            source_account_key: "acct_big",
+          },
+        ],
+        transfers_linked_count: 2,
+      })
+      .mockResolvedValueOnce({
+        committed_count: 50,
+        account_id: "created-8908",
+        new_account_balance: -151525,
+        accounts_created_count: 0,
+        accounts: [
+          {
+            account_id: "created-8908",
+            account_name: "RBC Chequing (*8908)",
+            account_type: "CHECKING",
+            created: false,
+            committed_count: 50,
+            new_account_balance: -151525,
+            source_account_key: "acct_big",
+          },
+        ],
+        transfers_linked_count: 1,
+      });
+
+    const onCommitSuccess = vi.fn();
+    const { container } = render(
+      <IngestionWorkspace accounts={[]} categories={mockCategories} onCommitSuccess={onCommitSuccess} />
+    );
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, {
+      target: { files: [new File(["x"], "big.pdf", { type: "application/pdf" })] },
+    });
+
+    await screen.findByText("Showing 1–100 of 550");
+    fireEvent.click(screen.getByRole("button", { name: /Next/ }));
+    await screen.findByText("Showing 101–200 of 550");
+
+    fireEvent.click(screen.getByRole("button", { name: /Import 550/ }));
+
+    await waitFor(() => {
+      expect(api.commitIngestionBatch).toHaveBeenCalledTimes(2);
+    });
+    const firstCall = vi.mocked(api.commitIngestionBatch).mock.calls[0][0];
+    const secondCall = vi.mocked(api.commitIngestionBatch).mock.calls[1][0];
+    expect(firstCall.items).toHaveLength(500);
+    expect(secondCall.items).toHaveLength(50);
+    expect(secondCall.accounts?.[0]?.existing_account_id).toBe("created-8908");
+    await waitFor(() => {
+      expect(onCommitSuccess).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getByText(/Imported 550 transactions.*3 transfers paired/)).toBeDefined();
   });
 });

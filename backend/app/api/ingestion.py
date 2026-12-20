@@ -408,11 +408,25 @@ def commit_ingestion_batch(
         if not top_level_account:
             raise HTTPException(status_code=404, detail="Account not found")
 
-    stmt_file_id = req.statement_file_id if req.statement_file_id and req.statement_file_id.strip() else None
+    stmt_file_id = req.statement_file_id.strip() if req.statement_file_id and req.statement_file_id.strip() else None
+    requested_file_ids: set[str] = set()
     if stmt_file_id:
-        stmt_file = db.query(StatementFile).filter(StatementFile.id == stmt_file_id).first()
-        if not stmt_file:
-            stmt_file_id = None
+        requested_file_ids.add(stmt_file_id)
+    for item in req.items:
+        if item.statement_file_id and item.statement_file_id.strip():
+            requested_file_ids.add(item.statement_file_id.strip())
+    valid_file_ids: set[str] = (
+        {
+            row[0]
+            for row in db.query(StatementFile.id)
+            .filter(StatementFile.id.in_(list(requested_file_ids)))
+            .all()
+        }
+        if requested_file_ids
+        else set()
+    )
+    if stmt_file_id and stmt_file_id not in valid_file_ids:
+        stmt_file_id = None
 
     # Validate every date up front: a malformed date is the caller's error (400)
     # and must not be replaced with "today".
@@ -451,6 +465,9 @@ def commit_ingestion_batch(
     learned: dict[tuple[str, str | None], tuple[str, str | None, str | None]] = {}
     committed_count = 0
     saved_count = 0  # rows already committed by earlier batches
+    committed_per_file: dict[str, int] = {}
+    saved_per_file: dict[str, int] = {}
+    accounts_per_file: dict[str, set[str]] = {}
 
     def _partial_note() -> str:
         if not saved_count:
@@ -466,12 +483,17 @@ def commit_ingestion_batch(
             return
         try:
             def _count() -> None:
-                sf = db.query(StatementFile).filter(StatementFile.id == stmt_file_id).first()
-                if sf:
-                    sf.transaction_count = (sf.transaction_count or 0) + saved_count
+                if saved_per_file:
+                    sfs = (
+                        db.query(StatementFile)
+                        .filter(StatementFile.id.in_(list(saved_per_file.keys())))
+                        .all()
+                    )
+                    for sf in sfs:
+                        sf.transaction_count = (sf.transaction_count or 0) + saved_per_file.get(sf.id, 0)
                 db.commit()
 
-            if stmt_file_id:
+            if saved_per_file:
                 retry_on_conflict(db, _count)
             retry_on_conflict(db, lambda: recalculate_account_balances(db, list(touched_account_order)))
         except Exception:
@@ -585,11 +607,16 @@ def commit_ingestion_batch(
                 .strip()
                 .upper()
             )
+            item_stmt_file_id = (
+                item.statement_file_id.strip()
+                if item.statement_file_id and item.statement_file_id.strip() in valid_file_ids
+                else stmt_file_id
+            )
             txn_id = str(uuid.uuid4())
             txn = Transaction(
                 id=txn_id,
                 account_id=target_account.id,
-                statement_file_id=stmt_file_id,
+                statement_file_id=item_stmt_file_id,
                 transaction_date=parsed_dates[idx],
                 raw_payee=raw_name,
                 normalized_payee=norm_name,
@@ -611,11 +638,15 @@ def commit_ingestion_batch(
             new_transaction_ids.append(txn_id)
             committed_count += 1
             committed_per_account[target_account.id] += 1
+            if item_stmt_file_id:
+                committed_per_file[item_stmt_file_id] = committed_per_file.get(item_stmt_file_id, 0) + 1
+                accounts_per_file.setdefault(item_stmt_file_id, set()).add(target_account.id)
             if committed_count % IMPORT_BATCH_ROWS == 0:
                 # A large statement lands in batches. If a later batch fails,
                 # importing the file again skips the rows already saved.
                 db.commit()
                 saved_count = committed_count
+                saved_per_file = dict(committed_per_file)
 
             if cat_id:
                 note_key = (item.notes or "").strip() or None
@@ -625,14 +656,20 @@ def commit_ingestion_batch(
             # Keep the learned rules out of a transaction that is already full.
             db.commit()
             saved_count = committed_count
+            saved_per_file = dict(committed_per_file)
         auto_learn_rules_bulk(db, learned)
 
-        if stmt_file_id:
-            stmt_file = db.query(StatementFile).filter(StatementFile.id == stmt_file_id).first()
-            if stmt_file:
-                stmt_file.transaction_count = (stmt_file.transaction_count or 0) + committed_count
-                if stmt_file.account_id is None and len(touched_account_order) == 1:
-                    stmt_file.account_id = touched_account_order[0]
+        if committed_per_file:
+            stmt_files = (
+                db.query(StatementFile)
+                .filter(StatementFile.id.in_(list(committed_per_file.keys())))
+                .all()
+            )
+            for stmt_file in stmt_files:
+                stmt_file.transaction_count = (stmt_file.transaction_count or 0) + committed_per_file.get(stmt_file.id, 0)
+                file_accounts = accounts_per_file.get(stmt_file.id, set())
+                if stmt_file.account_id is None and len(file_accounts) == 1:
+                    stmt_file.account_id = next(iter(file_accounts))
 
         db.commit()
     except HTTPException:
@@ -677,6 +714,10 @@ def commit_ingestion_batch(
     accounts_by_id = {
         a.id: a for a in db.query(Account).filter(Account.id.in_(touched_account_order)).all()
     } if touched_account_order else {}
+    key_by_account_id: dict[str, str] = {}
+    for key, acc in resolved_by_key.items():
+        key_by_account_id.setdefault(acc.id, key)
+
     for acc_id in touched_account_order:
         acc_obj = accounts_by_id.get(acc_id)
         if acc_obj:
@@ -688,6 +729,7 @@ def commit_ingestion_batch(
                     created=acc_obj.id in created_account_ids,
                     committed_count=committed_per_account.get(acc_obj.id, 0),
                     new_account_balance=float(balances.get(acc_obj.id, acc_obj.current_balance)),
+                    source_account_key=key_by_account_id.get(acc_obj.id),
                 )
             )
 

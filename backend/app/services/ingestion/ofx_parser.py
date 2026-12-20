@@ -19,7 +19,10 @@ from app.services.ingestion.account_detector import (
     match_existing_account,
     suggest_account_name,
 )
-from app.services.ingestion.deduplication import check_existing_duplicates
+from app.services.ingestion.deduplication import (
+    apply_possible_duplicates,
+    check_existing_duplicates,
+)
 from app.services.ingestion.preview_common import HashSequencer, classify_preview_items, row_error
 from app.services.categorization.normalizer import normalize_payee
 from app.services.categorization.transfer_matcher import (
@@ -252,6 +255,12 @@ def _build_single_account_ofx_preview(
             item.is_duplicate = True
             duplicates_count += 1
 
+    possible_duplicates_count = apply_possible_duplicates(
+        db,
+        parsed_items,
+        {account_id: existing_hashes},
+    )
+
     return IngestionPreviewResponse(
         filename=filename,
         file_type="OFX",
@@ -260,6 +269,7 @@ def _build_single_account_ofx_preview(
         detected_accounts=[],
         total_parsed=len(parsed_items),
         duplicates_count=duplicates_count,
+        possible_duplicates_count=possible_duplicates_count,
         new_count=len(parsed_items) - duplicates_count,
         items=parsed_items,
     )
@@ -374,6 +384,16 @@ def _build_auto_detected_ofx_preview(
         else:
             acc_preview.new_count += 1
 
+    possible_duplicates_count = apply_possible_duplicates(
+        db,
+        parsed_items,
+        existing_hashes_by_account,
+    )
+    for item in parsed_items:
+        if item.is_possible_duplicate:
+            acc_preview = detected_map[item.source_account_key or make_source_account_key(None, None)]
+            acc_preview.possible_duplicates_count += 1
+
     detected_accounts = list(detected_map.values())
     if len(detected_accounts) > 1:
         annotate_in_batch_transfers(parsed_items, account_labels)
@@ -392,6 +412,7 @@ def _build_auto_detected_ofx_preview(
         detected_accounts=detected_accounts,
         total_parsed=len(parsed_items),
         duplicates_count=duplicates_count,
+        possible_duplicates_count=possible_duplicates_count,
         new_count=len(parsed_items) - duplicates_count,
         items=parsed_items,
     )

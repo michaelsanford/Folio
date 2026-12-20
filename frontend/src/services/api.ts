@@ -847,7 +847,7 @@ export const api = {
   },
 
   // Statement Ingestion
-  uploadStatementPreview: async (accountId: string | null, file: File) => {
+  uploadStatementPreview: async (accountId: string | null, file: File, signal?: AbortSignal) => {
     const formData = new FormData();
     formData.append("file", file);
     if (accountId && accountId.trim()) {
@@ -858,6 +858,7 @@ export const api = {
     const res = await send("/ingestion/upload-preview", {
       method: "POST",
       body: formData,
+      signal,
     });
     return res.json() as Promise<IngestionPreviewResponse>;
   },

@@ -6,10 +6,14 @@ import {
   ArrowRight,
   RefreshCw,
   AlertCircle,
+  Plus,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
 import type {
   Account,
   Category,
+  CommittedAccountSummary,
   IngestionAccountResolution,
   IngestionPreviewResponse,
   ParsedTransactionItem,
@@ -25,6 +29,11 @@ import {
   DiscardPrompt,
   NewAccountFields,
 } from "./AccountDraftFields";
+import {
+  mergePreviewResults,
+  type FilePreviewOutcome,
+  type UploadedFileSummary,
+} from "./mergePreviews";
 import {
   checkboxClass,
   chipTab,
@@ -51,6 +60,11 @@ interface IngestionWorkspaceProps {
 
 /** Backend default when the server has not reported its limit. */
 export const DEFAULT_MAX_UPLOAD_MB = 25;
+const UPLOAD_CONCURRENCY = 3;
+const COMMIT_CHUNK_SIZE = 500;
+const PAGE_SIZE = 100;
+
+type StatusFilter = "ALL" | "NEW" | "POSSIBLE_DUPLICATE" | "DUPLICATE" | "CLOSED";
 
 const formatMegabytes = (bytes: number) => {
   const mb = bytes / (1024 * 1024);
@@ -218,18 +232,33 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
   const [isDragging, setIsDragging] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isCommitting, setIsCommitting] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<{
+    done: number;
+    total: number;
+    currentFile: string;
+  } | null>(null);
+  const [commitProgress, setCommitProgress] = useState<{
+    done: number;
+    total: number;
+  } | null>(null);
   const [preview, setPreview] = useState<IngestionPreviewResponse | null>(null);
+  const [uploadedFiles, setUploadedFiles] = useState<UploadedFileSummary[]>([]);
+  const [holdingsQueue, setHoldingsQueue] = useState<IngestionPreviewResponse[]>([]);
   const [selectedRowKeys, setSelectedRowKeys] = useState<Set<string>>(new Set());
   const [rowCategories, setRowCategories] = useState<Record<string, string>>({});
   const [accountResolutions, setAccountResolutions] = useState<
     Record<string, AccountResolutionDraft>
   >({});
   const [activeAccountFilter, setActiveAccountFilter] = useState<string>("ALL");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("ALL");
+  const [page, setPage] = useState<number>(1);
   const [autoDetectTransfers, setAutoDetectTransfers] = useState<boolean>(true);
   const [propagationNote, setPropagationNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const addFilesInputRef = useRef<HTMLInputElement>(null);
+  const uploadAbortRef = useRef<AbortController | null>(null);
   const inputId = useId();
   const dropTitleId = useId();
   const dropHelpId = useId();
@@ -243,13 +272,18 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
     document.title = "Import · Folio";
     return () => {
       document.title = previous;
+      uploadAbortRef.current?.abort();
     };
   }, []);
 
   const closeReview = () => {
     setPreview(null);
+    setUploadedFiles([]);
+    setHoldingsQueue([]);
     setError(null);
     setPropagationNote(null);
+    setStatusFilter("ALL");
+    setPage(1);
     setIsEdited(false);
     setAskDiscard(false);
   };
@@ -267,12 +301,53 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
     }));
   }, [preview]);
 
+  const statusCounts = useMemo(() => {
+    let newCount = 0;
+    let possibleDupCount = 0;
+    let dupCount = 0;
+    let closedCount = 0;
+    for (const { item } of indexedItems) {
+      if (item.in_closed_period) {
+        closedCount += 1;
+      } else if (item.is_duplicate) {
+        dupCount += 1;
+      } else if (item.is_possible_duplicate) {
+        possibleDupCount += 1;
+      } else {
+        newCount += 1;
+      }
+    }
+    return { newCount, possibleDupCount, dupCount, closedCount };
+  }, [indexedItems]);
+
   const visibleItems = useMemo(() => {
-    if (activeAccountFilter === "ALL") return indexedItems;
-    return indexedItems.filter(
-      ({ item }) => item.source_account_key === activeAccountFilter
-    );
-  }, [indexedItems, activeAccountFilter]);
+    return indexedItems.filter(({ item }) => {
+      if (activeAccountFilter !== "ALL" && item.source_account_key !== activeAccountFilter) {
+        return false;
+      }
+      if (statusFilter === "NEW") {
+        return !item.in_closed_period && !item.is_duplicate && !item.is_possible_duplicate;
+      }
+      if (statusFilter === "POSSIBLE_DUPLICATE") {
+        return !item.in_closed_period && !item.is_duplicate && Boolean(item.is_possible_duplicate);
+      }
+      if (statusFilter === "DUPLICATE") {
+        return !item.in_closed_period && item.is_duplicate;
+      }
+      if (statusFilter === "CLOSED") {
+        return Boolean(item.in_closed_period);
+      }
+      return true;
+    });
+  }, [indexedItems, activeAccountFilter, statusFilter]);
+
+  const totalPages = Math.max(1, Math.ceil(visibleItems.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pagedItems = useMemo(() => {
+    if (visibleItems.length <= PAGE_SIZE) return visibleItems;
+    const start = (safePage - 1) * PAGE_SIZE;
+    return visibleItems.slice(start, start + PAGE_SIZE);
+  }, [visibleItems, safePage]);
 
   const getResolvedAccountLabel = (item: ParsedTransactionItem): string => {
     if (item.source_account_key && accountResolutions[item.source_account_key]) {
@@ -286,33 +361,160 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
     return item.account_label || activeAccount?.name || "Imported Account";
   };
 
-  const handleFileUpload = async (file: File) => {
+  const handleFilesUpload = async (fileList: File[], append = false) => {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+
     setSuccessMessage(null);
     setError(null);
     setPropagationNote(null);
-    // Check the size before sending: an oversized body is rejected by the
-    // gateway after the whole file has been uploaded.
-    if (file.size > maxUploadMb * 1024 * 1024) {
-      setError(fileTooLargeMessage(file.name, maxUploadMb, file.size));
-      if (fileInputRef.current) {
-        fileInputRef.current.value = "";
-      }
+
+    const maxBytes = maxUploadMb * 1024 * 1024;
+    const isSingle = files.length === 1 && !append;
+
+    if (isSingle && files[0].size > maxBytes) {
+      setError(fileTooLargeMessage(files[0].name, maxUploadMb, files[0].size));
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      if (addFilesInputRef.current) addFilesInputRef.current.value = "";
       return;
     }
+
+    uploadAbortRef.current?.abort();
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
+
     setIsLoading(true);
+    const total = files.length;
+    let done = 0;
+    const outcomes: FilePreviewOutcome[] = new Array(total);
+    let singleError: unknown = null;
+    let singleErrorFilename = "";
+
+    const validIndices: number[] = [];
+    files.forEach((file, idx) => {
+      if (file.size > maxBytes) {
+        outcomes[idx] = {
+          filename: file.name,
+          ok: false,
+          error: fileTooLargeMessage(file.name, maxUploadMb, file.size),
+        };
+        done += 1;
+      } else {
+        validIndices.push(idx);
+      }
+    });
+
+    if (total > 1) {
+      setUploadProgress({ done, total, currentFile: files[validIndices[0] ?? 0]?.name || "" });
+    }
+
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < validIndices.length && !controller.signal.aborted) {
+        const idx = validIndices[cursor++];
+        const file = files[idx];
+        if (total > 1) {
+          setUploadProgress({ done, total, currentFile: file.name });
+        }
+        try {
+          const resp = await api.uploadStatementPreview(
+            selectedAccountId || null,
+            file,
+            controller.signal
+          );
+          outcomes[idx] = { filename: file.name, ok: true, preview: resp };
+        } catch (err: unknown) {
+          if (err instanceof DOMException && err.name === "AbortError") {
+            return;
+          }
+          const status = (err as { status?: number })?.status;
+          if (isSingle) {
+            singleError = err;
+            singleErrorFilename = file.name;
+          }
+          outcomes[idx] = {
+            filename: file.name,
+            ok: false,
+            error:
+              status === 413
+                ? fileTooLargeMessage(file.name, maxUploadMb)
+                : errorMessage(err, "Couldn't read this statement."),
+          };
+        } finally {
+          done += 1;
+          if (total > 1 && !controller.signal.aborted) {
+            setUploadProgress({ done, total, currentFile: file.name });
+          }
+        }
+      }
+    };
+
     try {
-      const resp = await api.uploadStatementPreview(selectedAccountId || null, file);
-      setPreview(resp);
-      setIsEdited(false);
-      setAskDiscard(false);
-      setActiveAccountFilter("ALL");
+      const workerCount = Math.min(UPLOAD_CONCURRENCY, validIndices.length);
+      await Promise.all(Array.from({ length: workerCount }, () => worker()));
+
+      if (controller.signal.aborted) {
+        return;
+      }
+
+      if (isSingle && !outcomes[0]?.ok) {
+        const status = (singleError as { status?: number })?.status;
+        if (status === 413) {
+          setError(fileTooLargeMessage(singleErrorFilename, maxUploadMb));
+        } else {
+          setError(failure("Couldn't read the statement.", singleError));
+        }
+        return;
+      }
+
+      const combinedOutcomes: FilePreviewOutcome[] = append && preview
+        ? [
+            { filename: preview.filename, ok: true, preview },
+            ...outcomes.filter((o): o is FilePreviewOutcome => Boolean(o)),
+          ]
+        : outcomes.filter((o): o is FilePreviewOutcome => Boolean(o));
+
+      const merged = mergePreviewResults(combinedOutcomes);
+      const nextFiles = append
+        ? [...uploadedFiles, ...merged.files.slice(1)]
+        : merged.files;
+      const nextHoldings = append
+        ? [...holdingsQueue, ...merged.holdingsQueue]
+        : merged.holdingsQueue;
+
+      if (!merged.preview) {
+        if (nextHoldings.length > 0) {
+          setHoldingsQueue(nextHoldings.slice(1));
+          setPreview(nextHoldings[0]);
+          setUploadedFiles(nextFiles);
+          return;
+        }
+        const firstErr = outcomes.find((o) => o && !o.ok);
+        setError(
+          firstErr && !firstErr.ok
+            ? `Couldn't read any of the selected files. ${firstErr.error}`
+            : "Couldn't read any of the selected files."
+        );
+        return;
+      }
+
+      setPreview(merged.preview);
+      setUploadedFiles(nextFiles);
+      setHoldingsQueue(nextHoldings);
+      if (!append) {
+        setIsEdited(false);
+        setAskDiscard(false);
+        setActiveAccountFilter("ALL");
+        setStatusFilter("ALL");
+        setPage(1);
+      }
 
       const initialSelected = new Set<string>();
       const initialCats: Record<string, string> = {};
 
-      resp.items.forEach((item, idx) => {
+      merged.preview.items.forEach((item, idx) => {
         const rk = makeRowKey(item, idx);
-        if (!item.is_duplicate && !item.in_closed_period) {
+        if (!item.is_duplicate && !item.in_closed_period && !item.is_possible_duplicate) {
           initialSelected.add(rk);
         }
         const resolvedCatId = resolveCategoryId(
@@ -325,10 +527,14 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
         }
       });
 
-      const initialResolutions: Record<string, AccountResolutionDraft> = {};
-      (resp.detected_accounts || []).forEach((det) => {
+      const nextResolutions: Record<string, AccountResolutionDraft> = {};
+      (merged.preview.detected_accounts || []).forEach((det) => {
+        if (append && accountResolutions[det.source_account_key]) {
+          nextResolutions[det.source_account_key] = accountResolutions[det.source_account_key];
+          return;
+        }
         const matched = Boolean(det.matched_account_id);
-        initialResolutions[det.source_account_key] = {
+        nextResolutions[det.source_account_key] = {
           mode: matched ? "existing" : "create",
           existing_account_id: det.matched_account_id || "",
           name: det.suggested_name,
@@ -341,19 +547,27 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
 
       setSelectedRowKeys(initialSelected);
       setRowCategories(initialCats);
-      setAccountResolutions(initialResolutions);
-    } catch (err: any) {
-      if (err?.status === 413) {
-        setError(fileTooLargeMessage(file.name, maxUploadMb));
-      } else {
-        setError(failure("Couldn't read the statement.", err));
-      }
+      setAccountResolutions(nextResolutions);
     } finally {
+      if (uploadAbortRef.current === controller) {
+        uploadAbortRef.current = null;
+      }
       setIsLoading(false);
+      setUploadProgress(null);
       if (fileInputRef.current) {
         fileInputRef.current.value = "";
       }
+      if (addFilesInputRef.current) {
+        addFilesInputRef.current.value = "";
+      }
     }
+  };
+
+  const handleCancelUpload = () => {
+    uploadAbortRef.current?.abort();
+    uploadAbortRef.current = null;
+    setIsLoading(false);
+    setUploadProgress(null);
   };
 
   const handleDragOver = (e: React.DragEvent) => {
@@ -368,8 +582,8 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragging(false);
-    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-      handleFileUpload(e.dataTransfer.files[0]);
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      handleFilesUpload(Array.from(e.dataTransfer.files));
     }
   };
 
@@ -413,8 +627,10 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
     if (anySelected) {
       accountItems.forEach(({ rowKey }) => next.delete(rowKey));
     } else {
-      const nonDuplicates = accountItems.filter(({ item }) => !item.is_duplicate);
-      const targets = nonDuplicates.length > 0 ? nonDuplicates : accountItems;
+      const cleanNew = accountItems.filter(
+        ({ item }) => !item.is_duplicate && !item.is_possible_duplicate && !item.in_closed_period
+      );
+      const targets = cleanNew.length > 0 ? cleanNew : accountItems;
       targets.forEach(({ rowKey }) => next.add(rowKey));
     }
     setSelectedRowKeys(next);
@@ -541,6 +757,7 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
     }
 
     setIsCommitting(true);
+    let totalCommitted = 0;
     try {
       const itemsToCommit = chosenEntries.map(({ item, rowKey }) => {
         const effectiveCatId = getEffectiveCategory(
@@ -568,60 +785,158 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
           account_id: hasDetectedAccounts
             ? undefined
             : item.account_id || selectedAccountId || undefined,
+          statement_file_id: item.statement_file_id || undefined,
         };
       });
 
-      const res = await api.commitIngestionBatch({
-        account_id: hasDetectedAccounts
-          ? undefined
-          : preview.account_id || selectedAccountId || undefined,
-        statement_file_id: preview.file_id ?? undefined,
-        accounts: accountsPayload,
-        auto_detect_transfers: autoDetectTransfers,
-        items: itemsToCommit,
-      });
+      let accountsCreatedCount = 0;
+      let transfersLinkedCount = 0;
+      let skippedClosedCount = 0;
+      let lastBalance = 0;
+      const latestSummaries = new Map<string, CommittedAccountSummary>();
 
-      const parts: string[] = [`Imported ${res.committed_count} transactions`];
-      if (res.accounts && res.accounts.length > 1) {
+      if (itemsToCommit.length <= COMMIT_CHUNK_SIZE) {
+        const res = await api.commitIngestionBatch({
+          account_id: hasDetectedAccounts
+            ? undefined
+            : preview.account_id || selectedAccountId || undefined,
+          statement_file_id: preview.file_id ?? undefined,
+          accounts: accountsPayload,
+          auto_detect_transfers: autoDetectTransfers,
+          items: itemsToCommit,
+        });
+        totalCommitted = res.committed_count;
+        accountsCreatedCount = res.accounts_created_count;
+        transfersLinkedCount = res.transfers_linked_count;
+        skippedClosedCount = res.skipped_closed_count ?? 0;
+        lastBalance = res.new_account_balance;
+        for (const acc of res.accounts || []) {
+          latestSummaries.set(acc.account_id, acc);
+        }
+      } else {
+        const resolvedAccountIds = new Map<string, string>();
+        const payloadByKey = new Map<string, IngestionAccountResolution>();
+        for (const acc of accountsPayload || []) {
+          payloadByKey.set(acc.source_account_key, acc);
+        }
+        setCommitProgress({ done: 0, total: itemsToCommit.length });
+
+        for (let offset = 0; offset < itemsToCommit.length; offset += COMMIT_CHUNK_SIZE) {
+          const chunk = itemsToCommit.slice(offset, offset + COMMIT_CHUNK_SIZE);
+          const chunkKeys = new Set(
+            chunk
+              .map((it) => it.source_account_key)
+              .filter((k): k is string => Boolean(k))
+          );
+
+          const chunkAccounts: IngestionAccountResolution[] | undefined = hasDetectedAccounts
+            ? Array.from(chunkKeys)
+                .map((key) => {
+                  const base = payloadByKey.get(key);
+                  if (!base) return null;
+                  const alreadyCreatedId = resolvedAccountIds.get(key);
+                  if (alreadyCreatedId && !base.existing_account_id) {
+                    return {
+                      source_account_key: key,
+                      existing_account_id: alreadyCreatedId,
+                      type: base.type,
+                      currency: base.currency,
+                    };
+                  }
+                  return base;
+                })
+                .filter((entry): entry is IngestionAccountResolution => entry !== null)
+            : undefined;
+
+          const res = await api.commitIngestionBatch({
+            account_id: hasDetectedAccounts
+              ? undefined
+              : preview.account_id || selectedAccountId || undefined,
+            statement_file_id: preview.file_id ?? undefined,
+            accounts: chunkAccounts,
+            auto_detect_transfers: autoDetectTransfers,
+            items: chunk,
+          });
+
+          totalCommitted += res.committed_count;
+          accountsCreatedCount += res.accounts_created_count;
+          transfersLinkedCount += res.transfers_linked_count;
+          skippedClosedCount += res.skipped_closed_count ?? 0;
+          lastBalance = res.new_account_balance;
+
+          for (const acc of res.accounts || []) {
+            latestSummaries.set(acc.account_id, acc);
+            if (acc.source_account_key) {
+              resolvedAccountIds.set(acc.source_account_key, acc.account_id);
+            }
+          }
+          setCommitProgress({
+            done: Math.min(offset + chunk.length, itemsToCommit.length),
+            total: itemsToCommit.length,
+          });
+        }
+      }
+
+      const finalAccounts = Array.from(latestSummaries.values());
+      const parts: string[] = [`Imported ${totalCommitted} transactions`];
+      if (finalAccounts.length > 1) {
         const createdNote =
-          res.accounts_created_count > 0
-            ? ` (${res.accounts_created_count} created)`
-            : "";
-        parts.push(`across ${res.accounts.length} accounts${createdNote}`);
-      } else if (res.accounts && res.accounts.length === 1) {
-        const acc = res.accounts[0];
+          accountsCreatedCount > 0 ? ` (${accountsCreatedCount} created)` : "";
+        parts.push(`across ${finalAccounts.length} accounts${createdNote}`);
+      } else if (finalAccounts.length === 1) {
+        const acc = finalAccounts[0];
         const createdNote = acc.created ? " (new account)" : "";
         parts.push(
           `to ${acc.account_name}${createdNote} · new balance ${formatMoney(acc.new_account_balance)}`
         );
       } else if (activeAccount) {
         parts.push(
-          `to ${activeAccount.name} · new balance ${formatMoney(res.new_account_balance)}`
+          `to ${activeAccount.name} · new balance ${formatMoney(lastBalance)}`
         );
       }
 
-      if (res.transfers_linked_count > 0) {
-        const label = res.transfers_linked_count === 1 ? "transfer" : "transfers";
-        parts.push(`· ${res.transfers_linked_count} ${label} paired`);
+      if (transfersLinkedCount > 0) {
+        const label = transfersLinkedCount === 1 ? "transfer" : "transfers";
+        parts.push(`· ${transfersLinkedCount} ${label} paired`);
       }
-      if (res.skipped_closed_count) {
-        parts.push(`· ${res.skipped_closed_count} skipped (closed year)`);
+      if (skippedClosedCount) {
+        parts.push(`· ${skippedClosedCount} skipped (closed year)`);
       }
 
       setSuccessMessage(parts.join(" "));
-      setPreview(null);
+      if (holdingsQueue.length > 0) {
+        const [nextHoldings, ...remainingHoldings] = holdingsQueue;
+        setPreview(nextHoldings);
+        setHoldingsQueue(remainingHoldings);
+      } else {
+        setPreview(null);
+        setUploadedFiles([]);
+      }
       setIsEdited(false);
       setAskDiscard(false);
       setSelectedRowKeys(new Set());
       setRowCategories({});
       setAccountResolutions({});
       setActiveAccountFilter("ALL");
+      setStatusFilter("ALL");
+      setPage(1);
       setPropagationNote(null);
       onCommitSuccess();
-    } catch (err: any) {
-      setError(failure("Couldn't import the transactions.", err));
+    } catch (err: unknown) {
+      if (totalCommitted > 0) {
+        setError(
+          failure(
+            `Saved ${totalCommitted} transactions before stopping; re-upload or retry to add the rest.`,
+            err
+          )
+        );
+        onCommitSuccess();
+      } else {
+        setError(failure("Couldn't import the transactions.", err));
+      }
     } finally {
       setIsCommitting(false);
+      setCommitProgress(null);
     }
   };
 
@@ -719,13 +1034,14 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
             type="file"
             ref={fileInputRef}
             className="sr-only"
+            multiple
             accept=".csv,.pdf,.ofx,.qfx,.qbo,.txt"
             disabled={isLoading}
             aria-labelledby={dropTitleId}
             aria-describedby={dropHelpId}
             onChange={(e) => {
-              if (e.target.files && e.target.files[0]) {
-                handleFileUpload(e.target.files[0]);
+              if (e.target.files && e.target.files.length > 0) {
+                handleFilesUpload(Array.from(e.target.files));
               }
             }}
           />
@@ -739,14 +1055,46 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
 
             <div className="space-y-1">
               <p id={dropTitleId} className="text-lg font-medium text-main">
-                {isLoading ? "Reading statement…" : isTouch ? "Choose a statement" : "Drop a statement here, or browse"}
+                {isLoading
+                  ? uploadProgress
+                    ? `Reading ${uploadProgress.done} of ${uploadProgress.total} statements…`
+                    : "Reading statement…"
+                  : isTouch
+                    ? "Choose statements"
+                    : "Drop statements here, or browse"}
               </p>
               <p id={dropHelpId} className="text-base text-sub">
-                Single or multi-account CSV exports, PDF statements, and OFX, QFX or QBO files,
+                Select one or many CSV exports, PDF statements, and OFX, QFX or QBO files,
                 or a broker holdings export (CSV) to load an investment account
               </p>
               <p className="text-sm text-sub">Up to {maxUploadMb} MB per file</p>
             </div>
+
+            {isLoading && uploadProgress && (
+              <div className="w-full max-w-sm space-y-2">
+                <div className="h-1.5 w-full rounded-full bg-surface-subtle overflow-hidden">
+                  <div
+                    className="h-full bg-[var(--accent-primary)] transition-all duration-150"
+                    style={{
+                      width: `${Math.round((uploadProgress.done / Math.max(1, uploadProgress.total)) * 100)}%`,
+                    }}
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-2 text-xs text-sub">
+                  <span className="min-w-0 break-all">{uploadProgress.currentFile}</span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      handleCancelUpload();
+                    }}
+                    className="shrink-0 text-main hover:underline cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
 
             <p className="text-sm text-sub">
               Missing accounts are detected for review, duplicates are flagged, and transfers can be paired automatically
@@ -768,7 +1116,14 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
           onCommitted={(message) => {
             setError(null);
             setSuccessMessage(message);
-            setPreview(null);
+            if (holdingsQueue.length > 0) {
+              const [next, ...rest] = holdingsQueue;
+              setPreview(next);
+              setHoldingsQueue(rest);
+            } else {
+              setPreview(null);
+              setUploadedFiles([]);
+            }
             onCommitSuccess();
           }}
         />
@@ -798,6 +1153,14 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
                 <span>
                   <span className="tabular-nums text-main">{preview.new_count}</span> new
                 </span>
+                {statusCounts.possibleDupCount > 0 && (
+                  <>
+                    <span>·</span>
+                    <span className="text-warning">
+                      <span className="tabular-nums">{statusCounts.possibleDupCount}</span> possible duplicates
+                    </span>
+                  </>
+                )}
                 {preview.duplicates_count > 0 && (
                   <>
                     <span>·</span>
@@ -817,10 +1180,33 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+            <div className="flex items-center gap-2 w-full sm:w-auto justify-end flex-wrap">
+              <input
+                type="file"
+                ref={addFilesInputRef}
+                className="sr-only"
+                multiple
+                accept=".csv,.pdf,.ofx,.qfx,.qbo,.txt"
+                disabled={isLoading || isCommitting}
+                aria-label="Add more statements"
+                onChange={(e) => {
+                  if (e.target.files && e.target.files.length > 0) {
+                    handleFilesUpload(Array.from(e.target.files), true);
+                  }
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => addFilesInputRef.current?.click()}
+                disabled={isLoading || isCommitting}
+                className={`flex-1 sm:flex-none ${secondaryButton}`}
+              >
+                <Plus className="w-4 h-4" strokeWidth={1.5} /> Add files
+              </button>
               <button
                 type="button"
                 onClick={requestCancel}
+                disabled={isCommitting}
                 className={`flex-1 sm:flex-none ${secondaryButton}`}
               >
                 Cancel
@@ -828,12 +1214,15 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
               <button
                 type="button"
                 onClick={handleCommit}
-                disabled={selectedRowKeys.size === 0 || isCommitting}
+                disabled={selectedRowKeys.size === 0 || isCommitting || isLoading}
                 className={`flex-1 sm:flex-none ${primaryButton}`}
               >
                 {isCommitting ? (
                   <>
-                    <RefreshCw className="w-4 h-4 animate-spin" strokeWidth={1.5} /> Importing…
+                    <RefreshCw className="w-4 h-4 animate-spin" strokeWidth={1.5} />{" "}
+                    {commitProgress
+                      ? `Importing ${commitProgress.done}/${commitProgress.total}…`
+                      : "Importing…"}
                   </>
                 ) : (
                   <>
@@ -846,6 +1235,89 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
 
           {askDiscard && <DiscardPrompt onDiscard={closeReview} onKeep={() => setAskDiscard(false)} />}
 
+          {isLoading && uploadProgress && (
+            <div className="px-4 py-3 rounded-lg bg-surface-subtle space-y-2 text-sm">
+              <div className="flex items-center justify-between gap-2 text-main">
+                <span>
+                  Reading {uploadProgress.done} of {uploadProgress.total} statements…
+                </span>
+                <button
+                  type="button"
+                  onClick={handleCancelUpload}
+                  className="text-sub hover:text-main cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-surface-hover overflow-hidden">
+                <div
+                  className="h-full bg-[var(--accent-primary)] transition-all duration-150"
+                  style={{
+                    width: `${Math.round((uploadProgress.done / Math.max(1, uploadProgress.total)) * 100)}%`,
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Queued broker holdings exports */}
+          {holdingsQueue.length > 0 && (
+            <div className="px-4 py-3 rounded-lg bg-accent-subtle flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm">
+              <span className="text-main">
+                {holdingsQueue.length === 1
+                  ? "1 broker holdings export is queued to review after these transactions."
+                  : `${holdingsQueue.length} broker holdings exports are queued to review after these transactions.`}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  const [next, ...rest] = holdingsQueue;
+                  setHoldingsQueue(rest);
+                  setPreview(next);
+                }}
+                className={secondaryButton}
+              >
+                Review holdings now
+              </button>
+            </div>
+          )}
+
+          {/* Per-file summary when multiple files were uploaded */}
+          {uploadedFiles.length > 1 && (
+            <details className="text-base md:text-sm">
+              <summary className="min-h-11 md:min-h-0 cursor-pointer text-sub hover:text-main font-medium">
+                {(() => {
+                  const okCount = uploadedFiles.filter((f) => f.status === "ok").length;
+                  const emptyCount = uploadedFiles.filter((f) => f.status === "empty").length;
+                  const errCount = uploadedFiles.filter((f) => f.status === "error").length;
+                  const summaryParts = [`${uploadedFiles.length} files`];
+                  if (okCount > 0) summaryParts.push(`${okCount} with activity`);
+                  if (emptyCount > 0) summaryParts.push(`${emptyCount} empty`);
+                  if (errCount > 0) summaryParts.push(`${errCount} failed`);
+                  return summaryParts.join(" · ");
+                })()}
+              </summary>
+              <ul className="mt-3 max-h-60 overflow-y-auto divide-y divide-subtle border-y border-subtle text-sm">
+                {uploadedFiles.map((f, idx) => (
+                  <li key={`${f.filename}-${idx}`} className="py-1.5 flex items-center justify-between gap-3">
+                    <span className="min-w-0 break-all text-main">{f.filename}</span>
+                    <span className="shrink-0 text-sub tabular-nums">
+                      {f.status === "error" ? (
+                        <span className="text-negative">{f.error_message || "Failed"}</span>
+                      ) : f.status === "empty" ? (
+                        "No activity"
+                      ) : f.status === "holdings" ? (
+                        `Holdings (${f.parsed_count})`
+                      ) : (
+                        `${f.parsed_count} rows${f.duplicates_count > 0 ? ` · ${f.duplicates_count} dup` : ""}`
+                      )}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+
           {/* Rows the parser could not read: shown so nothing is skipped silently */}
           {(preview.row_errors?.length ?? 0) > 0 && (
             <details className="text-base md:text-sm">
@@ -857,6 +1329,9 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
               <ul className="mt-3 space-y-1 text-sm text-sub">
                 {preview.row_errors!.map((rowError, idx) => (
                   <li key={`${rowError.row_number ?? "x"}-${idx}`} className="break-words">
+                    {rowError.source_filename && uploadedFiles.length > 1 && (
+                      <span className="text-sub">{rowError.source_filename} · </span>
+                    )}
                     {rowError.row_number != null && (
                       <span className="tabular-nums text-sub">Row {rowError.row_number}: </span>
                     )}
@@ -979,7 +1454,10 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
             <div className="flex flex-wrap items-end gap-x-1 border-b border-subtle">
               <button
                 type="button"
-                onClick={() => setActiveAccountFilter("ALL")}
+                onClick={() => {
+                  setActiveAccountFilter("ALL");
+                  setPage(1);
+                }}
                 className={chipTab(activeAccountFilter === "ALL")}
               >
                 All ({preview.items.length})
@@ -995,7 +1473,10 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
                   <button
                     key={det.source_account_key}
                     type="button"
-                    onClick={() => setActiveAccountFilter(det.source_account_key)}
+                    onClick={() => {
+                      setActiveAccountFilter(det.source_account_key);
+                      setPage(1);
+                    }}
                     className={`max-w-full whitespace-normal break-words text-left ${chipTab(activeAccountFilter === det.source_account_key)}`}
                   >
                     {label} ({det.transaction_count})
@@ -1005,11 +1486,93 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
             </div>
           )}
 
+          {/* Status filter chips when there are flagged rows */}
+          {(statusCounts.possibleDupCount > 0 || statusCounts.dupCount > 0 || statusCounts.closedCount > 0) && (
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusFilter("ALL");
+                  setPage(1);
+                }}
+                className={`${chip} cursor-pointer ${
+                  statusFilter === "ALL"
+                    ? "bg-accent-subtle text-main font-medium"
+                    : "bg-surface-subtle text-sub hover:text-main"
+                }`}
+              >
+                All ({preview.items.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusFilter("NEW");
+                  setPage(1);
+                }}
+                className={`${chip} cursor-pointer ${
+                  statusFilter === "NEW"
+                    ? "bg-positive-subtle text-positive font-medium"
+                    : "bg-surface-subtle text-sub hover:text-main"
+                }`}
+              >
+                New ({statusCounts.newCount})
+              </button>
+              {statusCounts.possibleDupCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStatusFilter("POSSIBLE_DUPLICATE");
+                    setPage(1);
+                  }}
+                  className={`${chip} cursor-pointer ${
+                    statusFilter === "POSSIBLE_DUPLICATE"
+                      ? "bg-warning-subtle text-warning font-medium"
+                      : "bg-surface-subtle text-sub hover:text-main"
+                  }`}
+                >
+                  Possible duplicates ({statusCounts.possibleDupCount})
+                </button>
+              )}
+              {statusCounts.dupCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStatusFilter("DUPLICATE");
+                    setPage(1);
+                  }}
+                  className={`${chip} cursor-pointer ${
+                    statusFilter === "DUPLICATE"
+                      ? "bg-warning-subtle text-warning font-medium"
+                      : "bg-surface-subtle text-sub hover:text-main"
+                  }`}
+                >
+                  Duplicates ({statusCounts.dupCount})
+                </button>
+              )}
+              {statusCounts.closedCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStatusFilter("CLOSED");
+                    setPage(1);
+                  }}
+                  className={`${chip} cursor-pointer ${
+                    statusFilter === "CLOSED"
+                      ? "bg-surface-hover text-main font-medium"
+                      : "bg-surface-subtle text-sub hover:text-main"
+                  }`}
+                >
+                  Closed year ({statusCounts.closedCount})
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Review container */}
           <div className="border-y border-subtle">
             {/* Phone rows (< md) */}
             <div className="block md:hidden divide-y divide-subtle">
-              {visibleItems.map(({ item, rowKey }) => {
+              {pagedItems.map(({ item, rowKey }) => {
                 const isChecked = selectedRowKeys.has(rowKey);
                 const assignedCat = getEffectiveCategory(rowKey, item, rowCategories, categories);
 
@@ -1087,6 +1650,17 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
                           <span className={`${chip} bg-warning-subtle text-warning`}>
                             Duplicate
                           </span>
+                        ) : item.is_possible_duplicate ? (
+                          <span
+                            className={`${chip} bg-warning-subtle text-warning`}
+                            title={
+                              item.possible_duplicate_payee
+                                ? `Matches existing "${item.possible_duplicate_payee}"`
+                                : "Same account, date and amount as an existing transaction"
+                            }
+                          >
+                            Possible duplicate
+                          </span>
                         ) : (
                           <span className={`${chip} bg-positive-subtle text-positive`}>
                             New
@@ -1123,7 +1697,7 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
               </div>
 
               <div className="divide-y divide-subtle">
-                {visibleItems.map(({ item, rowKey }) => {
+                {pagedItems.map(({ item, rowKey }) => {
                   const isChecked = selectedRowKeys.has(rowKey);
                   const assignedCat = getEffectiveCategory(rowKey, item, rowCategories, categories);
                   const accountLabel = getResolvedAccountLabel(item);
@@ -1201,6 +1775,17 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
                           <span className="inline-block rounded-md px-2 py-0.5 text-sm leading-snug whitespace-normal break-words bg-warning-subtle text-warning">
                             Duplicate
                           </span>
+                        ) : item.is_possible_duplicate ? (
+                          <span
+                            className="inline-block rounded-md px-2 py-0.5 text-sm leading-snug whitespace-normal break-words bg-warning-subtle text-warning"
+                            title={
+                              item.possible_duplicate_payee
+                                ? `Matches existing "${item.possible_duplicate_payee}"`
+                                : "Same account, date and amount as an existing transaction"
+                            }
+                          >
+                            Possible duplicate
+                          </span>
                         ) : item.potential_transfer_account_name ? (
                           <span className="inline-block rounded-md px-2 py-0.5 text-sm leading-snug whitespace-normal break-words bg-surface-subtle text-sub">
                             Transfer · {item.potential_transfer_account_name}
@@ -1227,6 +1812,36 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
               </div>
             </div>
           </div>
+
+          {/* Pagination bar for large previews */}
+          {visibleItems.length > PAGE_SIZE && (
+            <div className="flex items-center justify-between gap-3 text-sm text-sub">
+              <span className="tabular-nums">
+                Showing {(safePage - 1) * PAGE_SIZE + 1}–{Math.min(safePage * PAGE_SIZE, visibleItems.length)} of {visibleItems.length}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  disabled={safePage <= 1}
+                  className={secondaryButton}
+                >
+                  <ChevronLeft className="w-4 h-4" strokeWidth={1.5} /> Previous
+                </button>
+                <span className="tabular-nums text-main">
+                  {safePage} / {totalPages}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  disabled={safePage >= totalPages}
+                  className={secondaryButton}
+                >
+                  Next <ChevronRight className="w-4 h-4" strokeWidth={1.5} />
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

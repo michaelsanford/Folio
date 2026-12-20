@@ -1,4 +1,5 @@
 import hashlib
+from datetime import datetime
 from sqlalchemy.orm import Session
 from app.core.money import to_cents
 from app.models.transaction import Transaction
@@ -61,3 +62,98 @@ def check_existing_duplicates(db: Session, account_id: str, import_hashes: list[
         )
         found.update(row[0] for row in rows if row[0])
     return found
+
+
+def find_possible_duplicates(
+    db: Session,
+    account_id: str,
+    items: list,
+    exact_matched_hashes: set[str] | None = None,
+) -> dict[int, str]:
+    """Flag non-exact-duplicate items matching an existing row on ``(account_id, date, amount_cents)``.
+
+    Uses a constant number of batched queries (1 per 500 distinct amounts).
+    Returns ``{item_index: existing_payee_label}`` respecting occurrence counts
+    so one existing purchase only flags one incoming row.
+    """
+    candidates: list[tuple[int, str, int, datetime]] = []
+    for idx, item in enumerate(items):
+        if item.is_duplicate:
+            continue
+        raw_date = (item.transaction_date or "")[:10]
+        try:
+            dt = datetime.strptime(raw_date, "%Y-%m-%d")
+        except ValueError:
+            continue
+        candidates.append((idx, raw_date, to_cents(item.amount), dt))
+
+    if not candidates:
+        return {}
+
+    min_dt = min(c[3] for c in candidates)
+    max_dt = max(c[3] for c in candidates).replace(hour=23, minute=59, second=59, microsecond=999999)
+    distinct_cents = sorted({c[2] for c in candidates})
+    excluded = exact_matched_hashes or set()
+
+    buckets: dict[tuple[str, int], list[str]] = {}
+    for i in range(0, len(distinct_cents), _IN_CHUNK):
+        rows = (
+            db.query(
+                Transaction.transaction_date,
+                Transaction.amount_cents,
+                Transaction.normalized_payee,
+                Transaction.raw_payee,
+                Transaction.import_hash,
+            )
+            .filter(
+                Transaction.account_id == account_id,
+                Transaction.transaction_date >= min_dt,
+                Transaction.transaction_date <= max_dt,
+                Transaction.amount_cents.in_(distinct_cents[i : i + _IN_CHUNK]),
+            )
+            .order_by(Transaction.transaction_date.asc(), Transaction.id.asc())
+            .all()
+        )
+        for txn_date, cents, norm_payee, raw_payee, imp_hash in rows:
+            if imp_hash and imp_hash in excluded:
+                continue
+            key = (txn_date.strftime("%Y-%m-%d"), int(cents))
+            label = (norm_payee or raw_payee or "").strip()
+            buckets.setdefault(key, []).append(label)
+
+    matches: dict[int, str] = {}
+    for idx, iso_date, cents, _ in candidates:
+        bucket = buckets.get((iso_date, cents))
+        if bucket:
+            matches[idx] = bucket.pop(0)
+    return matches
+
+
+def apply_possible_duplicates(
+    db: Session,
+    items: list,
+    exact_hashes_by_account: dict[str, set[str]] | None = None,
+) -> int:
+    """Populate ``is_possible_duplicate`` and ``possible_duplicate_payee`` on preview items."""
+    grouped: dict[str, list[tuple[int, object]]] = {}
+    for idx, item in enumerate(items):
+        if item.is_duplicate or not item.account_id:
+            continue
+        grouped.setdefault(item.account_id, []).append((idx, item))
+
+    total = 0
+    excluded_map = exact_hashes_by_account or {}
+    for account_id, entries in grouped.items():
+        subset = [item for _, item in entries]
+        matches = find_possible_duplicates(
+            db,
+            account_id,
+            subset,
+            exact_matched_hashes=excluded_map.get(account_id),
+        )
+        for local_idx, payee in matches.items():
+            orig_item = entries[local_idx][1]
+            orig_item.is_possible_duplicate = True
+            orig_item.possible_duplicate_payee = payee
+            total += 1
+    return total
