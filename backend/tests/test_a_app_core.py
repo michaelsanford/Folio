@@ -415,7 +415,7 @@ def test_bootstrap_matches_the_four_initial_requests(client):
     body = boot.json()
     assert set(body) == {
         "accounts", "categories", "analytics", "household_members", "limits", "me", "people", "closed_through_year",
-        "preferences",
+        "preferences", "mcp_enabled",
     }
     assert body["preferences"] == client.get("/api/me/preferences").json()
     assert body["me"] == client.get("/api/people/me").json()
