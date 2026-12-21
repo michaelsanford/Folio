@@ -349,3 +349,57 @@ def test_pat_lifecycle_and_viewer_write_restriction(mcp_client, db_session):
     )
     assert read_pat.status_code == 201
     assert read_pat.json()["scopes"] == ["mcp:read"]
+
+
+def test_pat_expiration_date_picker_and_validation(mcp_client):
+    # Custom YYYY-MM-DD date resolves to end-of-day in household timezone (UTC ISO).
+    custom_res = mcp_client.post(
+        "/api/mcp/tokens",
+        json={
+            "label": "Custom Date PAT",
+            "scopes": ["mcp:read"],
+            "expires_in_days": None,
+            "expires_at": "2027-06-15",
+        },
+    )
+    assert custom_res.status_code == 201
+    custom_exp = custom_res.json()["expires_at"]
+    assert custom_exp is not None
+    assert custom_exp.startswith(("2027-06-15", "2027-06-16"))
+
+    # Past date is rejected.
+    past_res = mcp_client.post(
+        "/api/mcp/tokens",
+        json={
+            "label": "Past PAT",
+            "scopes": ["mcp:read"],
+            "expires_in_days": None,
+            "expires_at": "2020-01-01",
+        },
+    )
+    assert past_res.status_code == 400
+
+    # Invalid date string is rejected.
+    bad_res = mcp_client.post(
+        "/api/mcp/tokens",
+        json={
+            "label": "Invalid Date PAT",
+            "scopes": ["mcp:read"],
+            "expires_in_days": None,
+            "expires_at": "not-a-date",
+        },
+    )
+    assert bad_res.status_code == 400
+
+    # No expiration creates a non-expiring token.
+    never_res = mcp_client.post(
+        "/api/mcp/tokens",
+        json={
+            "label": "Never Expires PAT",
+            "scopes": ["mcp:read"],
+            "expires_in_days": None,
+            "expires_at": None,
+        },
+    )
+    assert never_res.status_code == 201
+    assert never_res.json()["expires_at"] is None

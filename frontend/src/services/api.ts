@@ -1093,7 +1093,12 @@ export const api = {
 
   mcp: {
     getAccess: () => request<McpAccessResponse>("/mcp/access"),
-    createToken: (payload: { label: string; scopes: string[]; expires_in_days: number | null }) =>
+    createToken: (payload: {
+      label: string;
+      scopes: string[];
+      expires_in_days?: number | null;
+      expires_at?: string | null;
+    }) =>
       request<McpTokenCreateResponse>("/mcp/tokens", {
         method: "POST",
         body: JSON.stringify(payload),

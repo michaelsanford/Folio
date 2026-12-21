@@ -198,7 +198,8 @@ class OAuthDecisionRequest(BaseModel):
 class CreateMcpTokenRequest(BaseModel):
     label: str = Field(..., min_length=1, max_length=120)
     scopes: list[str] = Field(default_factory=lambda: ["mcp:read"])
-    expires_in_days: int | None = Field(default=90, ge=1, le=365)
+    expires_in_days: int | None = Field(default=90, ge=1, le=3650)
+    expires_at: str | None = Field(default=None, max_length=64)
 
 
 @api_router.get("/oauth/authorize/context")
@@ -280,6 +281,7 @@ def post_mcp_token(
         label=body.label,
         scopes=body.scopes,
         expires_in_days=body.expires_in_days,
+        expires_at=body.expires_at,
     )
 
 

@@ -17,7 +17,7 @@ import re
 import secrets
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -27,6 +27,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from app.core.actor import Actor
+from app.core.clock import household_zone
 from app.core.config import settings
 from app.core.db_retry import is_write_conflict, retry_on_conflict
 from app.core.rate_limit import SlidingWindowLimiter
@@ -796,13 +797,57 @@ def list_user_mcp_access(db: Session, user_key: str) -> dict[str, Any]:
     }
 
 
+def _parse_pat_expiration(
+    expires_at_raw: str | None,
+    expires_in_days: int | None,
+    now: datetime,
+) -> datetime | None:
+    raw = (expires_at_raw or "").strip()
+    if raw:
+        try:
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
+                target_day = date.fromisoformat(raw)
+                local_eod = datetime(
+                    target_day.year,
+                    target_day.month,
+                    target_day.day,
+                    23,
+                    59,
+                    59,
+                    tzinfo=household_zone(),
+                )
+                parsed = local_eod.astimezone(timezone.utc).replace(tzinfo=None)
+            else:
+                dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+                parsed = dt.astimezone(timezone.utc).replace(tzinfo=None) if dt.tzinfo else dt
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid expiration date.") from exc
+
+        if parsed <= now:
+            raise HTTPException(status_code=400, detail="Expiration date must be in the future.")
+        if parsed > now + timedelta(days=3650):
+            raise HTTPException(
+                status_code=400,
+                detail="Expiration date cannot be more than 10 years in the future.",
+            )
+        return parsed
+
+    if expires_in_days is not None:
+        if expires_in_days < 1 or expires_in_days > 3650:
+            raise HTTPException(status_code=400, detail="expires_in_days must be between 1 and 3650.")
+        return now + timedelta(days=expires_in_days)
+
+    return None
+
+
 def create_pat(
     db: Session,
     actor: Actor,
     *,
     label: str,
     scopes: list[str],
-    expires_in_days: int | None,
+    expires_in_days: int | None = 90,
+    expires_at: str | None = None,
 ) -> dict[str, Any]:
     clean_label = label.strip()[:120]
     if not clean_label:
@@ -819,11 +864,7 @@ def create_pat(
 
     raw, token_hash, prefix = mint_opaque_token(PREFIX_PAT)
     now = _utcnow()
-    expires_at = None
-    if expires_in_days is not None:
-        if expires_in_days < 1 or expires_in_days > 365:
-            raise HTTPException(status_code=400, detail="expires_in_days must be between 1 and 365.")
-        expires_at = now + timedelta(days=expires_in_days)
+    expires_at_dt = _parse_pat_expiration(expires_at, expires_in_days, now)
 
     row = McpToken(
         id=str(uuid.uuid4()),
@@ -836,7 +877,7 @@ def create_pat(
         label=clean_label,
         scopes=" ".join(effective),
         resource=None,
-        expires_at=expires_at,
+        expires_at=expires_at_dt,
         last_used_at=None,
         revoked_at=None,
         created_at=now,
