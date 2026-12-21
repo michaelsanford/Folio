@@ -6,6 +6,7 @@ import { setAvatarPref, type AvatarChoice } from "../../utils/avatarPref";
 import { Dialog } from "../common/Dialog";
 import { chipTab, primaryButton, secondaryButton } from "../common/ui";
 import { AvatarPickerBody } from "./AvatarPickerModal";
+import { McpAccessPanel } from "./McpAccessPanel";
 import { PasskeysPanel } from "./PasskeysPanel";
 
 interface ProfileModalProps {
@@ -13,12 +14,19 @@ interface ProfileModalProps {
   onClose: () => void;
 }
 
-type ProfileTab = "avatar" | "passkeys";
+type ProfileTab = "avatar" | "passkeys" | "mcp";
 
-/** "Your profile": Avatar customization and (in Cognito mode) Passkeys management. */
+/** "Your profile": Avatar customization, Passkeys (Cognito), and AI & MCP (when enabled). */
 export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) => {
-  const { me } = useSession();
+  const { me, mcpEnabled } = useSession();
   const showPasskeys = !!me?.shared_household;
+  const showMcp = !!mcpEnabled;
+  const visibleTabs: ReadonlyArray<readonly [ProfileTab, string]> = [
+    ["avatar", "Avatar"],
+    ...(showPasskeys ? ([["passkeys", "Passkeys"]] as const) : []),
+    ...(showMcp ? ([["mcp", "AI & MCP"]] as const) : []),
+  ];
+  const showTabs = visibleTabs.length > 1;
   const saved = useMyAvatar();
   const [tab, setTab] = useState<ProfileTab>("avatar");
   const [draft, setDraft] = useState<AvatarChoice>(saved);
@@ -32,7 +40,11 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) =
   }, [isOpen]);
 
   const baseId = useId();
-  const tabRefs = useRef<Record<ProfileTab, HTMLButtonElement | null>>({ avatar: null, passkeys: null });
+  const tabRefs = useRef<Record<ProfileTab, HTMLButtonElement | null>>({
+    avatar: null,
+    passkeys: null,
+    mcp: null,
+  });
 
   if (!isOpen) return null;
 
@@ -47,7 +59,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) =
   };
 
   const onTabKey = (e: React.KeyboardEvent) => {
-    const order: ProfileTab[] = ["avatar", "passkeys"];
+    const order = visibleTabs.map(([t]) => t);
     const i = order.indexOf(tab);
     let next: ProfileTab | null = null;
     if (e.key === "ArrowRight") next = order[(i + 1) % order.length];
@@ -61,26 +73,25 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) =
   };
 
   const onPasskeys = tab === "passkeys" && showPasskeys;
+  const onMcp = tab === "mcp" && showMcp;
   const tabId = (t: ProfileTab) => `${baseId}-tab-${t}`;
   const panelId = (t: ProfileTab) => `${baseId}-panel-${t}`;
-  const tabs: ReadonlyArray<readonly [ProfileTab, string]> = [
-    ["avatar", "Avatar"],
-    ["passkeys", "Passkeys"],
-  ];
+
+  const description = onPasskeys
+    ? "Passkeys let you unlock Folio in one step with your device."
+    : onMcp
+      ? "Connect ChatGPT, Claude, or Antigravity to Folio and manage access."
+      : "Shown beside your name across Folio, on every device.";
 
   return (
     <Dialog
-      title={showPasskeys ? "Your profile" : "Your avatar"}
-      description={
-        onPasskeys
-          ? "Passkeys let you unlock Folio in one step with your device."
-          : "Shown beside your name across Folio, on every device."
-      }
+      title={showTabs ? "Your profile" : "Your avatar"}
+      description={description}
       size="lg"
       onClose={onClose}
       dismissOnBackdrop={false}
       footer={
-        onPasskeys ? (
+        onPasskeys || onMcp ? (
           <button type="button" onClick={onClose} className={primaryButton}>
             Done
           </button>
@@ -96,13 +107,13 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) =
         )
       }
     >
-      {showPasskeys && (
+      {showTabs && (
         <div
           role="tablist"
           aria-label="Profile sections"
           className="flex flex-wrap items-end gap-x-1 border-b border-subtle mb-4"
         >
-          {tabs.map(([t, label]) => (
+          {visibleTabs.map(([t, label]) => (
             <button
               key={t}
               ref={(el) => {
@@ -124,9 +135,15 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) =
         </div>
       )}
 
-      {showPasskeys ? (
+      {showTabs ? (
         <div role="tabpanel" id={panelId(tab)} aria-labelledby={tabId(tab)}>
-          {onPasskeys ? <PasskeysPanel /> : <AvatarPickerBody draft={draft} setDraft={setDraft} />}
+          {onPasskeys ? (
+            <PasskeysPanel />
+          ) : onMcp ? (
+            <McpAccessPanel />
+          ) : (
+            <AvatarPickerBody draft={draft} setDraft={setDraft} />
+          )}
         </div>
       ) : (
         <AvatarPickerBody draft={draft} setDraft={setDraft} />

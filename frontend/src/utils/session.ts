@@ -11,9 +11,16 @@ export interface SessionState {
   names: ReadonlyMap<string, string>;
   /** Transactions dated up to Dec 31 of this year cannot change. */
   closedThroughYear: number | null;
+  /** Whether the backend has remote MCP & OAuth 2.1 enabled. */
+  mcpEnabled: boolean;
 }
 
-const EMPTY: SessionState = Object.freeze({ me: null, names: new Map(), closedThroughYear: null });
+const EMPTY: SessionState = Object.freeze({
+  me: null,
+  names: new Map(),
+  closedThroughYear: null,
+  mcpEnabled: false,
+});
 
 let current: SessionState = EMPTY;
 const listeners = new Set<() => void>();
@@ -23,12 +30,14 @@ export const getSession = (): SessionState => current;
 export const setSession = (
   me: Me | null | undefined,
   people: PersonSummary[] | undefined,
-  closedThroughYear: number | null = null
+  closedThroughYear: number | null = null,
+  mcpEnabled = false
 ): void => {
   current = {
     me: me ?? null,
     names: new Map((people ?? []).map((p) => [p.user_key, p.name])),
     closedThroughYear,
+    mcpEnabled,
   };
   listeners.forEach((l) => l());
 };

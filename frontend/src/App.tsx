@@ -65,6 +65,9 @@ const HouseholdModal = lazy(() =>
 const LockScreen = lazy(() =>
   import("./components/auth/LockScreen").then((m) => ({ default: m.LockScreen }))
 );
+const OAuthConsentView = lazy(() =>
+  import("./components/auth/OAuthConsentView").then((m) => ({ default: m.OAuthConsentView }))
+);
 
 /** Used when the server does not report a limit (matches the backend default). */
 const DEFAULT_LIMITS: ServerLimits = { max_upload_mb: 25 };
@@ -265,7 +268,7 @@ function AppContent() {
     setAnalytics(data.analytics);
     setHouseholdMembers(data.household_members);
     setLimits({ ...DEFAULT_LIMITS, ...data.limits });
-    setSession(data.me, data.people, data.closed_through_year ?? null);
+    setSession(data.me, data.people, data.closed_through_year ?? null, !!data.mcp_enabled);
     setProfilePrefs((prev) => (prev === undefined ? (data.preferences ?? null) : prev));
     setIsAnalyticsStale(false);
     setLoadFailed(false);
@@ -402,6 +405,10 @@ function AppContent() {
   const splashDelayMs =
     authStatus.unreachable || previewSplashMs !== null || !hadInitialHint ? 0 : RETURNING_SPLASH_DELAY_MS;
 
+  const [isOAuthAuthorize, setIsOAuthAuthorize] = useState(
+    () => typeof window !== "undefined" && window.location.pathname === "/oauth/authorize"
+  );
+
   let mainView: React.ReactNode = null;
   if (!authStatus.unreachable && !authStatus.is_loading) {
     if (authStatus.auth_required && !authStatus.authenticated) {
@@ -415,6 +422,27 @@ function AppContent() {
           }
         >
           <LockScreen onUnlocked={checkAuth} authMode={authStatus.auth_mode} onBusyChange={setLockBusy} />
+        </Suspense>
+      );
+    } else if (isOAuthAuthorize) {
+      mainView = (
+        <Suspense
+          fallback={
+            <div className={`min-h-screen bg-canvas px-4 flex items-center justify-center gap-4 text-center ${loneText}`}>
+              <Spinner />
+              Loading…
+            </div>
+          }
+        >
+          <OAuthConsentView
+            search={typeof window !== "undefined" ? window.location.search : ""}
+            onCancelToApp={() => {
+              if (typeof window !== "undefined") {
+                window.history.replaceState(null, "", "/");
+              }
+              setIsOAuthAuthorize(false);
+            }}
+          />
         </Suspense>
       );
     } else {

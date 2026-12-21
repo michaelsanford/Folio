@@ -58,6 +58,10 @@ import type {
   YearClosure,
   PreferencesResponse,
   UiPreferences,
+  OAuthAuthorizeContext,
+  OAuthAuthorizeDecisionPayload,
+  McpAccessResponse,
+  McpTokenCreateResponse,
 } from "../types";
 import { emitWriteConflict, notify } from "./notifications";
 
@@ -1076,4 +1080,27 @@ export const api = {
       household_members_count: number;
       snapshots_count: number;
     }>(`/maintenance/seed-demo-data?force=${force}`, { method: "POST" }),
+
+  oauth: {
+    getAuthorizeContext: (search: string) =>
+      request<OAuthAuthorizeContext>(`/oauth/authorize/context${search}`),
+    submitDecision: (payload: OAuthAuthorizeDecisionPayload) =>
+      request<{ redirect_to: string }>("/oauth/authorize/decision", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
+  },
+
+  mcp: {
+    getAccess: () => request<McpAccessResponse>("/mcp/access"),
+    createToken: (payload: { label: string; scopes: string[]; expires_in_days: number | null }) =>
+      request<McpTokenCreateResponse>("/mcp/tokens", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
+    revokeToken: (tokenId: string) =>
+      request<void>(`/mcp/tokens/${encodeURIComponent(tokenId)}`, { method: "DELETE" }),
+    revokeGrant: (familyId: string) =>
+      request<void>(`/mcp/grants/${encodeURIComponent(familyId)}`, { method: "DELETE" }),
+  },
 };

@@ -628,6 +628,8 @@ export interface BootstrapResponse {
   people?: PersonSummary[];
   /** Transactions dated up to Dec 31 of this year are locked (a closed year). */
   closed_through_year?: number | null;
+  /** Whether the backend exposes the remote MCP / OAuth 2.1 endpoints. */
+  mcp_enabled?: boolean;
   /** The caller's saved appearance settings (== GET /api/me/preferences). */
   preferences?: PreferencesResponse;
 }
@@ -727,6 +729,61 @@ export interface AuthStatusResponse {
   auth_required: boolean;
   auth_mode: "cognito" | "master_password" | "unconfigured";
   cognito_enabled: boolean;
+  mcp_enabled?: boolean;
+}
+
+export interface OAuthAuthorizeContext {
+  client_id: string;
+  client_name: string;
+  is_cimd: boolean;
+  redirect_uri: string;
+  redirect_host: string;
+  requested_scopes: string[];
+  can_grant_write: boolean;
+  resource: string;
+  state?: string | null;
+  user_label: string;
+  user_role: PersonRole;
+}
+
+export interface OAuthAuthorizeDecisionPayload {
+  approved: boolean;
+  response_type: string;
+  client_id: string;
+  redirect_uri: string;
+  code_challenge: string;
+  code_challenge_method: string;
+  granted_scopes: string[];
+  resource?: string | null;
+  state?: string | null;
+}
+
+export interface McpTokenInfo {
+  id: string;
+  label: string;
+  token_prefix: string;
+  scopes: string[];
+  created_at: string;
+  expires_at?: string | null;
+  last_used_at?: string | null;
+}
+
+export interface McpTokenCreateResponse extends McpTokenInfo {
+  token: string;
+}
+
+export interface McpGrantInfo {
+  family_id: string;
+  client_id?: string | null;
+  client_name: string;
+  scopes: string[];
+  created_at: string;
+  last_used_at?: string | null;
+}
+
+export interface McpAccessResponse {
+  grants: McpGrantInfo[];
+  tokens: McpTokenInfo[];
 }
 
 export interface CognitoConfigResponse {
