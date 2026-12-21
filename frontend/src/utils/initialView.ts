@@ -24,6 +24,9 @@ export function parseInitialView(search: string): NavTab {
  */
 export function takeInitialView(): NavTab {
   if (typeof window === "undefined") return "dashboard";
+  if (window.location.pathname === "/oauth/authorize") {
+    return "dashboard";
+  }
   const tab = parseInitialView(window.location.search);
   if (window.location.search) {
     window.history.replaceState(window.history.state, "", window.location.pathname + window.location.hash);
