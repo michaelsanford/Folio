@@ -761,6 +761,53 @@ aws cloudformation wait stack-rollback-complete --stack-name <stack> --region <r
 
 ---
 
+## AI Assistant Integration (MCP)
+
+Folio includes a built-in **Model Context Protocol (MCP)** server (enabled by default) over **Streamable HTTP** (`/mcp`, stateless JSON responses) so **ChatGPT**, **Claude** (web, Desktop, and Claude Code), and **Antigravity (`agy`) / Gemini** can read and manage your household vault.
+
+### Enabling / Disabling MCP
+
+- **Local / Docker**: enabled by default at `http://localhost:8000/mcp`. Set `FOLIO_MCP_ENABLED=false` in `backend/.env` (or your container environment) and restart Folio to disable it.
+- **AWS SAM**: enabled by default at `https://<AppUrl>/mcp` (optionally pass `-McpPublicUrl https://folio.example.com` when using a custom domain). Pass `-EnableMcp:$false` to disable it:
+
+  ```powershell
+  .\deploy.ps1 -Environment prod -EnableMcp:$false
+  ```
+
+  When `FOLIO_MCP_ENABLED` is `false`, `/mcp`, `/oauth/*`, and `/.well-known/oauth-*` are not served.
+
+### Connecting Clients
+
+1. **ChatGPT & Claude (web / Desktop / Claude Code)** — *OAuth 2.1*:
+   - Add a custom remote MCP server / connector with URL `https://<AppUrl>/mcp`.
+   - The client discovers `/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server` (RFC 9728 / RFC 8414), registers automatically via **Dynamic Client Registration (RFC 7591)**, and opens Folio's sign-in (Passkey / TOTP MFA / passphrase) followed by the **Connect AI assistant to Folio** consent screen.
+2. **Antigravity (`agy`) / CLI clients** — *Personal Access Token*:
+   - Open **Your profile → AI & MCP** in Folio and create a **Personal Access Token (`folio_pat_...`)** with `mcp:read` (and optionally `mcp:write`).
+   - Add to `~/.gemini/config/mcp_config.json`:
+
+     ```json
+     {
+       "mcpServers": {
+         "folio": {
+           "url": "https://<AppUrl>/mcp",
+           "headers": {
+             "Authorization": "Bearer folio_pat_YOUR_TOKEN"
+           }
+         }
+       }
+     }
+     ```
+
+### Security Model
+
+- **Scoped & Revocable**: Tokens carry `mcp:read` (and optional `mcp:write`), are stored solely as SHA-256 hashes in `mcp_tokens`, support OAuth refresh token rotation with replay family revocation, and can be revoked immediately under **Your profile → AI & MCP**.
+- **Privacy & Role Enforcement**: Every MCP call runs through Folio's existing `actor.py`, `visibility.py` (`PRIVATE` / `TOTALS` / `HOUSEHOLD`), and `period_lock.py` rules. `VIEWER` users can only grant or use `mcp:read`, and disabled users are blocked immediately.
+- **No Ambient Cookie Auth**: `/mcp` strictly requires `Authorization: Bearer <token>` and ignores browser session cookies.
+- **Browser-Only Admin Operations**: Household member/invite management, passkeys, closed-year close/reopen, vault export/import, destructive maintenance, and account deletion are intentionally excluded from MCP.
+- **CORS & Edge Routing**: Permissive credential-free CORS (`Access-Control-Allow-Origin: *`, `Cross-Origin-Resource-Policy: cross-origin`) is applied strictly to `/mcp`, `/mcp/*`, `/.well-known/*`, `/oauth/token`, `/oauth/register`, and `/oauth/revoke`. On AWS, CloudFront forwards `X-Forwarded-Host` and MCP protocol headers via `FolioMcpHostHeaderFunction` and `FolioMcpOriginRequestPolicy`.
+
+---
+
 ## Configuration Reference
 
 | Environment Variable | SAM Parameter | Default | Description |
@@ -776,6 +823,8 @@ aws cloudformation wait stack-rollback-complete --stack-name <stack> --region <r
 | `FOLIO_ORIGIN_SECRET_ARN` | Set by the template (`FolioOriginSecret`) | `""` | Secrets Manager ARN of the origin-verify value that CloudFront sends |
 | `FOLIO_BEDROCK_ENABLED` | `EnableBedrock` (`-EnableBedrock`) | `false` | Enable Tier 4 AWS Bedrock AI auto-classification |
 | `FOLIO_BEDROCK_MODEL_ID` | `BedrockModelId` | `amazon.nova-micro-v1:0` | Bedrock model ID or inference profile ID (e.g. `us.amazon.nova-micro-v1:0`) |
+| `FOLIO_MCP_ENABLED` | `EnableMcp` (`-EnableMcp:$false` to disable) | `true` | Enable the remote Streamable HTTP MCP server (`/mcp`) and built-in OAuth 2.1 authorization server |
+| `FOLIO_PUBLIC_URL` | `McpPublicUrl` (`-McpPublicUrl`) | `""` | Optional canonical `https://` origin (no trailing slash) for OAuth 2.1 discovery documents |
 | `FOLIO_BEDROCK_REGION` | — | `AWS_DEFAULT_REGION`, else `ca-central-1` | AWS region for Bedrock Converse API calls |
 | `FOLIO_CLASSIFICATION_THRESHOLD`| — | `0.75` | Minimum confidence score for automatic category assignment |
 | `FOLIO_MAX_UPLOAD_MB` | — (template sets `4`) | `25` | Maximum statement upload size in MB, shown in the upload screen |
