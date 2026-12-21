@@ -60,6 +60,7 @@ class BootstrapResponse(BaseModel):
     people: list[PersonSummary]
     closed_through_year: int | None = None
     preferences: PreferencesResponse
+    mcp_enabled: bool = True
 
 
 @router.get("/bootstrap", response_model=BootstrapResponse)
@@ -85,4 +86,5 @@ def get_bootstrap(
         "people": people_summaries(db),
         "closed_through_year": closed_through_year(db),
         "preferences": preferences_for(db, actor.user_key),
+        "mcp_enabled": settings.FOLIO_MCP_ENABLED,
     }

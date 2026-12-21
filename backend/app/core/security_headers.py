@@ -153,18 +153,43 @@ def is_api_path(path: str) -> bool:
     return path == "/api" or path.startswith("/api/")
 
 
+def is_mcp_cross_origin_path(path: str) -> bool:
+    """Paths that remote MCP clients (ChatGPT, Claude, Antigravity) call cross-origin."""
+    return (
+        path == "/mcp"
+        or path.startswith("/mcp/")
+        or path.startswith("/.well-known/")
+        or path in ("/oauth/token", "/oauth/register", "/oauth/revoke")
+    )
+
+
+def is_no_store_path(path: str) -> bool:
+    """Dynamic paths whose responses must never be cached by browsers or proxies."""
+    return (
+        is_api_path(path)
+        or path == "/mcp"
+        or path.startswith("/mcp/")
+        or path.startswith("/oauth/")
+    )
+
+
 def security_headers(path: str, is_production: bool | None = None) -> dict[str, str]:
     """Every header to set on a response for ``path``.
 
-    ``Cache-Control`` is included for /api/* paths only; callers must not let it
-    replace a Cache-Control the route set itself.
+    ``Cache-Control`` is included for /api/*, /mcp*, and /oauth/* paths only;
+    callers must not let it replace a Cache-Control the route set itself.
+    ``Cross-Origin-Resource-Policy`` is relaxed to ``cross-origin`` solely on
+    the public MCP / discovery / token endpoints so web-based AI clients can
+    read them without CORP blocking.
     """
     if is_production is None:
         is_production = settings.is_production
     headers = dict(STATIC_HEADERS)
+    if is_mcp_cross_origin_path(path):
+        headers["Cross-Origin-Resource-Policy"] = "cross-origin"
     headers["Content-Security-Policy"] = build_csp(is_production)
     if is_production:
         headers["Strict-Transport-Security"] = STRICT_TRANSPORT_SECURITY
-    if is_api_path(path):
+    if is_no_store_path(path):
         headers["Cache-Control"] = API_CACHE_CONTROL
     return headers

@@ -230,6 +230,13 @@ class Settings(BaseSettings):
     FOLIO_BEDROCK_REGION: str = os.getenv("FOLIO_BEDROCK_REGION", os.getenv("AWS_DEFAULT_REGION", "ca-central-1"))
     FOLIO_CLASSIFICATION_THRESHOLD: float = float(os.getenv("FOLIO_CLASSIFICATION_THRESHOLD", "0.75"))
 
+    # Model Context Protocol (MCP) Remote Server & Built-in OAuth 2.1
+    FOLIO_MCP_ENABLED: bool = os.getenv("FOLIO_MCP_ENABLED", "true").strip().lower() not in ("0", "false", "no", "off")
+    FOLIO_PUBLIC_URL: str = os.getenv("FOLIO_PUBLIC_URL", "").strip().rstrip("/")
+    MCP_ACCESS_TOKEN_TTL_SECONDS: int = 3600
+    MCP_REFRESH_TOKEN_TTL_DAYS: int = 30
+    MCP_AUTH_CODE_TTL_SECONDS: int = 60
+
     # Edge Origin Verification (CloudFront / WAF secret header)
     FOLIO_ORIGIN_VERIFY_SECRET: str = os.getenv("FOLIO_ORIGIN_VERIFY_SECRET", "")
     

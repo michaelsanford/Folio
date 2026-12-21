@@ -30,10 +30,13 @@ from app.services.archive.yearly import _copy
 
 IMPORT_BATCH = 1000
 TRANSFER_COLUMN = "transfer_transaction_id"
+# Auth tokens and OAuth client registrations are ephemeral per environment and
+# must never be carried inside portable financial vault backups.
+_EXCLUDED_EXPORT_TABLES = frozenset({"oauth_clients", "oauth_auth_codes", "mcp_tokens"})
 
 
 def _tables() -> list[Table]:
-    return [t for t in Base.metadata.sorted_tables]
+    return [t for t in Base.metadata.sorted_tables if t.name not in _EXCLUDED_EXPORT_TABLES]
 
 
 def export_database(db: Session, dest: Path) -> dict[str, int]:

@@ -27,6 +27,7 @@ dependencies = [
     "aurora-dsql-python-connector[psycopg]>=0.2.7",
     "certifi>=2026.11.20",
     "google-re2>=1.1.20261208",
+    "mcp>=2.4.0",
 ]
 
 [dependency-groups]
