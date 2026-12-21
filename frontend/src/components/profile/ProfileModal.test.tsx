@@ -205,4 +205,16 @@ describe("ProfileModal", () => {
     expect(alertSpy).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
   });
+
+  it("shows the AI & MCP tab when mcpEnabled is true and hides it when false", async () => {
+    setSession(baseMe, [], null, false);
+    const { rerender } = render(<ProfileModal isOpen onClose={() => {}} />);
+    expect(screen.queryByRole("tab", { name: "AI & MCP" })).toBeNull();
+
+    setSession(baseMe, [], null, true);
+    vi.spyOn(api.mcp, "getAccess").mockResolvedValueOnce({ grants: [], tokens: [] });
+    rerender(<ProfileModal isOpen onClose={() => {}} />);
+    fireEvent.click(screen.getByRole("tab", { name: "AI & MCP" }));
+    await waitFor(() => expect(screen.getByText("Remote MCP endpoint")).toBeDefined());
+  });
 });

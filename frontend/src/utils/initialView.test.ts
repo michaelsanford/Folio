@@ -19,4 +19,11 @@ describe("initial view from ?view=", () => {
     expect(window.location.search).toBe("");
     expect(window.location.pathname).toBe("/");
   });
+
+  it("preserves query parameters on /oauth/authorize", () => {
+    window.history.replaceState(null, "", "/oauth/authorize?client_id=abc&state=123");
+    expect(takeInitialView()).toBe("dashboard");
+    expect(window.location.pathname).toBe("/oauth/authorize");
+    expect(window.location.search).toBe("?client_id=abc&state=123");
+  });
 });
