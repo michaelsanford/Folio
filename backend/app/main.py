@@ -1,11 +1,11 @@
 from logging import ERROR, getLogger
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from ipaddress import ip_address
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from starlette.datastructures import MutableHeaders
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
@@ -31,7 +31,7 @@ from app.core.security import (  # noqa: E402
 )
 from app.core.actor import authorize  # noqa: E402 - also registers the attribution listener
 from app.core.visibility import totals_view  # noqa: E402 - also registers the visibility filter
-from app.core.security_headers import build_csp, security_headers  # noqa: E402
+from app.core.security_headers import build_csp, is_mcp_cross_origin_path, security_headers  # noqa: E402
 from app.core.spa import mount_spa  # noqa: E402
 import app.models  # noqa: F401,E402 - registers SQLAlchemy models with Base metadata
 
@@ -86,6 +86,19 @@ def seeding_needed(db: Session) -> bool:
     )
 
 
+_mcp_runtime = None
+
+
+def _get_mcp_runtime():
+    """Lazily import and construct the MCP HTTP runtime only when enabled."""
+    global _mcp_runtime
+    if _mcp_runtime is None:
+        from app.mcp.server import McpHttpRuntime
+
+        _mcp_runtime = McpHttpRuntime()
+    return _mcp_runtime
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Re-apply in case a server reconfigured logging after the app was imported.
@@ -109,7 +122,10 @@ async def lifespan(app: FastAPI):
         if not settings.is_dsql:
             seed_defaults()
 
-    yield
+    async with AsyncExitStack() as stack:
+        if settings.FOLIO_MCP_ENABLED:
+            await stack.enter_async_context(_get_mcp_runtime().lifespan())
+        yield
 
 
 def seed_defaults_with(db: Session) -> None:
@@ -265,10 +281,78 @@ class OriginVerifyMiddleware:
         await response(scope, receive, send)
 
 
+class McpCorsMiddleware:
+    """Apply permissive, credential-free CORS strictly to public MCP/OAuth endpoints.
+
+    ChatGPT, Claude (web/Desktop), and browser MCP inspectors call /mcp,
+    /.well-known/oauth-*, /oauth/token, /oauth/register, and /oauth/revoke
+    cross-origin using Authorization: Bearer tokens (never cookies).
+    """
+
+    _CORS_HEADERS = {
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+        "Access-Control-Allow-Headers": (
+            "Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id, Last-Event-ID"
+        ),
+        "Access-Control-Expose-Headers": "Mcp-Session-Id, WWW-Authenticate, MCP-Protocol-Version",
+        "Access-Control-Max-Age": "600",
+    }
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or not settings.FOLIO_MCP_ENABLED:
+            await self.app(scope, receive, send)
+            return
+        path = scope.get("path", "")
+        if not is_mcp_cross_origin_path(path):
+            await self.app(scope, receive, send)
+            return
+        if scope.get("method") == "OPTIONS":
+            response = Response(status_code=204, headers=self._CORS_HEADERS)
+            await response(scope, receive, send)
+            return
+
+        async def send_with_cors(message):
+            if message["type"] == "http.response.start":
+                message["headers"] = list(message.get("headers", []))
+                headers = MutableHeaders(scope=message)
+                for name, value in self._CORS_HEADERS.items():
+                    headers[name] = value
+            await send(message)
+
+        await self.app(scope, receive, send_with_cors)
+
+
+class McpEndpointMiddleware:
+    """Dispatch exact /mcp and /mcp/ directly to the Streamable HTTP ASGI runtime.
+
+    Avoids Starlette Mount's 307 trailing-slash redirect on POST /mcp, which
+    causes remote MCP clients to drop Authorization headers.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope.get("path", "") not in ("/mcp", "/mcp/"):
+            await self.app(scope, receive, send)
+            return
+        if not settings.FOLIO_MCP_ENABLED:
+            response = JSONResponse(status_code=404, content={"detail": "Not Found"})
+            await response(scope, receive, send)
+            return
+        await _get_mcp_runtime().handle_asgi(scope, receive, send)
+
+
 # Innermost: replays a request whose write lost a race with another session
 # (core/db_retry.py).
 app.add_middleware(DbRetryMiddleware)
-# CORS configuration
+# Dispatch /mcp and /mcp/ directly without a 307 trailing-slash redirect.
+app.add_middleware(McpEndpointMiddleware)
+# CORS configuration for the SPA/API.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
@@ -276,6 +360,9 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
     allow_headers=["*"],
 )
+# Scoped CORS for MCP/OAuth discovery & token endpoints (outside CORSMiddleware
+# so OPTIONS preflights return 204 even when CORS_ORIGINS is empty in prod).
+app.add_middleware(McpCorsMiddleware)
 # Added last = outermost: the request id is bound (and the request logged)
 # first, then the security headers, then the origin gate.
 app.add_middleware(OriginVerifyMiddleware)
@@ -305,6 +392,30 @@ app.include_router(preferences_router, prefix=settings.API_V1_STR, dependencies=
 app.include_router(passkeys_router, prefix=settings.API_V1_STR, dependencies=[Depends(authorize)])
 app.include_router(people_router, prefix=settings.API_V1_STR, dependencies=[Depends(authorize)])
 app.include_router(periods_router, prefix=settings.API_V1_STR, dependencies=[Depends(authorize)])
+
+# OAuth 2.1 discovery/token/revocation and MCP access API (enabled by default;
+# skipped when FOLIO_MCP_ENABLED=false).
+def mount_mcp_routes(target_app: FastAPI) -> bool:
+    """Register OAuth 2.1 public & authenticated MCP access routes (idempotent)."""
+    if getattr(target_app.state, "mcp_routes_mounted", False):
+        return False
+    from app.api.oauth import api_router as oauth_api_router, public_router as oauth_public_router
+
+    target_app.include_router(oauth_public_router)
+    target_app.include_router(
+        oauth_api_router, prefix=settings.API_V1_STR, dependencies=[Depends(authorize)]
+    )
+    # Ensure the SPA catch-all stays last if mount_spa already ran.
+    spa_routes = [r for r in target_app.router.routes if getattr(r, "path", None) == "/{full_path:path}"]
+    if spa_routes:
+        other_routes = [r for r in target_app.router.routes if getattr(r, "path", None) != "/{full_path:path}"]
+        target_app.router.routes[:] = other_routes + spa_routes
+    target_app.state.mcp_routes_mounted = True
+    return True
+
+
+if settings.FOLIO_MCP_ENABLED:
+    mount_mcp_routes(app)
 
 
 @app.api_route("/api/health", methods=["GET", "HEAD"], tags=["Health"])
