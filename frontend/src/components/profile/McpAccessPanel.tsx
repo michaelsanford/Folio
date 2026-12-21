@@ -1,36 +1,47 @@
-import React, { useCallback, useEffect, useId, useState } from "react";
-import { Check, Copy, KeyRound, Trash2 } from "lucide-react";
+import React, { useCallback, useEffect, useId, useMemo, useState } from "react";
+import { Check, Copy, Eye, KeyRound, Pencil, Plug, Trash2 } from "lucide-react";
 import { api, errorMessage } from "../../services/api";
 import { useCanEdit } from "../../hooks/useSession";
+import { formatDate, localIsoDate } from "../../utils/format";
 import type { McpAccessResponse } from "../../types";
 import {
   checkboxClass,
-  dangerIconButton,
   fieldLabel,
   hairline,
-  infoChip,
   inputClass,
   primaryButton,
   secondaryButton,
   sectionSub,
-  selectClass,
 } from "../common/ui";
 
-const EXPIRY_OPTIONS: ReadonlyArray<readonly [string, string]> = [
-  ["30", "30 days"],
-  ["90", "90 days"],
-  ["365", "1 year"],
-  ["never", "No expiration"],
+const EXPIRY_PRESETS: ReadonlyArray<{ label: string; days: number | null }> = [
+  { label: "30 days", days: 30 },
+  { label: "90 days", days: 90 },
+  { label: "1 year", days: 365 },
+  { label: "No expiration", days: null },
 ];
 
-function formatDate(iso?: string | null): string {
-  if (!iso) return "Never";
-  try {
-    return new Date(iso).toLocaleDateString();
-  } catch {
-    return iso;
-  }
+function addDaysIso(days: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  return localIsoDate(d);
 }
+
+const revokeButtonClass =
+  "inline-flex items-center gap-1.5 h-9 px-3 rounded-lg text-sm font-medium text-negative hover:bg-negative-subtle transition-colors cursor-pointer disabled:opacity-50";
+
+const ScopeBadge: React.FC<{ hasWrite: boolean }> = ({ hasWrite }) =>
+  hasWrite ? (
+    <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold bg-warning-subtle text-warning">
+      <Pencil className="size-3 shrink-0" aria-hidden="true" />
+      Read &amp; write
+    </span>
+  ) : (
+    <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold bg-accent-subtle text-accent-subtle">
+      <Eye className="size-3 shrink-0" aria-hidden="true" />
+      Read only
+    </span>
+  );
 
 /** Manage OAuth 2.1 app grants, Personal Access Tokens, and client setup snippets. */
 export const McpAccessPanel: React.FC = () => {
@@ -39,6 +50,9 @@ export const McpAccessPanel: React.FC = () => {
   const endpointUrl =
     typeof window !== "undefined" ? `${window.location.origin}/mcp` : "https://your-folio-host/mcp";
 
+  const tomorrowIso = useMemo(() => addDaysIso(1), []);
+  const maxExpiryIso = useMemo(() => addDaysIso(3650), []);
+
   const [access, setAccess] = useState<McpAccessResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -46,10 +60,12 @@ export const McpAccessPanel: React.FC = () => {
 
   const [label, setLabel] = useState("");
   const [allowWrite, setAllowWrite] = useState(false);
-  const [expiry, setExpiry] = useState("90");
+  const [expiryDate, setExpiryDate] = useState(() => addDaysIso(90));
+  const [noExpiry, setNoExpiry] = useState(false);
   const [creating, setCreating] = useState(false);
   const [createdToken, setCreatedToken] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
 
   const loadAccess = useCallback(async () => {
     setLoading(true);
@@ -80,17 +96,17 @@ export const McpAccessPanel: React.FC = () => {
   const handleCreateToken = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = label.trim();
-    if (!trimmed || creating) return;
+    if (!trimmed || creating || (!noExpiry && !expiryDate)) return;
     setCreating(true);
     setError(null);
     setCreatedToken(null);
     const scopes = allowWrite && canEdit ? ["mcp:read", "mcp:write"] : ["mcp:read"];
-    const expires_in_days = expiry === "never" ? null : Number(expiry);
     try {
       const created = await api.mcp.createToken({
         label: trimmed,
         scopes,
-        expires_in_days,
+        expires_in_days: null,
+        expires_at: noExpiry ? null : expiryDate,
       });
       setCreatedToken(created.token);
       setLabel("");
@@ -108,6 +124,7 @@ export const McpAccessPanel: React.FC = () => {
     setError(null);
     try {
       await api.mcp.revokeToken(tokenId);
+      setConfirmRevokeId(null);
       await loadAccess();
     } catch (err) {
       setError(errorMessage(err));
@@ -121,6 +138,7 @@ export const McpAccessPanel: React.FC = () => {
     setError(null);
     try {
       await api.mcp.revokeGrant(familyId);
+      setConfirmRevokeId(null);
       await loadAccess();
     } catch (err) {
       setError(errorMessage(err));
@@ -141,6 +159,9 @@ export const McpAccessPanel: React.FC = () => {
     null,
     2
   );
+
+  const tokens = access?.tokens ?? [];
+  const grants = access?.grants ?? [];
 
   return (
     <div className="space-y-6">
@@ -207,42 +228,79 @@ export const McpAccessPanel: React.FC = () => {
       <section className={`pt-5 ${hairline} space-y-3`}>
         <h3 className="text-base font-semibold text-main">Connected apps (OAuth)</h3>
         {loading && <p className="text-sm text-sub">Loading connections…</p>}
-        {!loading && (!access || access.grants.length === 0) && (
+        {!loading && grants.length === 0 && (
           <p className="text-sm text-sub">No connected OAuth apps yet.</p>
         )}
-        {!loading && access && access.grants.length > 0 && (
-          <ul className="divide-y divide-[var(--border-subtle)]">
-            {access.grants.map((grant) => (
-              <li
-                key={grant.family_id}
-                className="py-3 flex flex-wrap items-center justify-between gap-3"
-              >
-                <div className="min-w-0 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-semibold text-main break-words">
-                      {grant.client_name}
-                    </span>
-                    <span className={`${infoChip} bg-surface-subtle`}>
-                      {grant.scopes.includes("mcp:write") ? "Read & write" : "Read only"}
-                    </span>
-                  </div>
-                  <p className="text-xs text-sub">
-                    Connected {formatDate(grant.created_at)} &middot; Last used{" "}
-                    {formatDate(grant.last_used_at)}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  disabled={busyId === grant.family_id}
-                  onClick={() => void handleRevokeGrant(grant.family_id)}
-                  className={dangerIconButton}
-                  aria-label={`Revoke ${grant.client_name}`}
-                  title={`Revoke ${grant.client_name}`}
+        {!loading && grants.length > 0 && (
+          <ul className="space-y-2.5" aria-label="Connected OAuth apps">
+            {grants.map((grant) => {
+              const confirmKey = `grant:${grant.family_id}`;
+              const confirming = confirmRevokeId === confirmKey;
+              const busy = busyId === grant.family_id;
+              return (
+                <li
+                  key={grant.family_id}
+                  className="rounded-xl border border-subtle bg-surface-subtle p-3.5 sm:p-4 flex flex-wrap items-start justify-between gap-3"
                 >
-                  <Trash2 className="size-4" aria-hidden="true" />
-                </button>
-              </li>
-            ))}
+                  <div className="flex items-start gap-3 min-w-0 flex-1">
+                    <div className="size-9 rounded-lg bg-surface border border-subtle flex items-center justify-center shrink-0 text-sub">
+                      <Plug className="size-4" strokeWidth={1.75} aria-hidden="true" />
+                    </div>
+                    <div className="min-w-0 space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-semibold text-main break-words">
+                          {grant.client_name}
+                        </span>
+                        <ScopeBadge hasWrite={grant.scopes.includes("mcp:write")} />
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-sub">
+                        <span>Connected {formatDate(grant.created_at) || "—"}</span>
+                        <span>Last used {formatDate(grant.last_used_at) || "Never"}</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="shrink-0 flex items-center">
+                    {confirming ? (
+                      <div
+                        role="group"
+                        aria-label={`Revoke ${grant.client_name}?`}
+                        className="flex flex-wrap items-center gap-2"
+                      >
+                        <span className="text-sm text-main">Revoke?</span>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleRevokeGrant(grant.family_id)}
+                          className="h-9 px-3 rounded-lg bg-negative-subtle text-negative text-sm font-semibold transition-colors disabled:opacity-50 cursor-pointer"
+                        >
+                          {busy ? "Revoking…" : "Yes, revoke"}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => setConfirmRevokeId(null)}
+                          className={secondaryButton}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busyId !== null}
+                        onClick={() => setConfirmRevokeId(confirmKey)}
+                        className={revokeButtonClass}
+                        aria-label={`Revoke ${grant.client_name}`}
+                        title={`Revoke ${grant.client_name}`}
+                      >
+                        <Trash2 className="size-4 shrink-0" aria-hidden="true" />
+                        <span>Revoke</span>
+                      </button>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         )}
       </section>
@@ -285,8 +343,8 @@ export const McpAccessPanel: React.FC = () => {
           </div>
         )}
 
-        <form onSubmit={(e) => void handleCreateToken(e)} className="space-y-3">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <form onSubmit={(e) => void handleCreateToken(e)} className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <label htmlFor={`${baseId}-label`} className={fieldLabel}>
                 Token label
@@ -302,77 +360,184 @@ export const McpAccessPanel: React.FC = () => {
                 className={inputClass}
               />
             </div>
-            <div>
-              <label htmlFor={`${baseId}-expiry`} className={fieldLabel}>
-                Expiration
-              </label>
-              <select
-                id={`${baseId}-expiry`}
-                value={expiry}
-                onChange={(e) => setExpiry(e.target.value)}
-                className={selectClass}
-              >
-                {EXPIRY_OPTIONS.map(([val, text]) => (
-                  <option key={val} value={val}>
-                    {text}
-                  </option>
-                ))}
-              </select>
+            <div className="space-y-2">
+              <div>
+                <label htmlFor={`${baseId}-expiry-date`} className={fieldLabel}>
+                  Expiration date
+                </label>
+                <input
+                  id={`${baseId}-expiry-date`}
+                  type="date"
+                  min={tomorrowIso}
+                  max={maxExpiryIso}
+                  value={noExpiry ? "" : expiryDate}
+                  disabled={noExpiry}
+                  onChange={(e) => {
+                    setNoExpiry(false);
+                    setExpiryDate(e.target.value);
+                  }}
+                  className={`${inputClass} disabled:opacity-50`}
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Expiration presets">
+                {EXPIRY_PRESETS.map((preset) => {
+                  const active =
+                    preset.days === null
+                      ? noExpiry
+                      : !noExpiry && expiryDate === addDaysIso(preset.days);
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => {
+                        if (preset.days === null) {
+                          setNoExpiry(true);
+                        } else {
+                          setNoExpiry(false);
+                          setExpiryDate(addDaysIso(preset.days));
+                        }
+                      }}
+                      className={`px-2.5 py-1 rounded-full text-xs transition-colors cursor-pointer ${
+                        active
+                          ? "bg-accent-subtle text-accent-subtle font-semibold"
+                          : "bg-surface-subtle text-sub hover:text-main"
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-xs text-sub">
+                {noExpiry
+                  ? "Never expires — revoke manually anytime"
+                  : expiryDate
+                    ? `Expires ${formatDate(expiryDate)}`
+                    : "Choose a future expiration date"}
+              </p>
             </div>
           </div>
 
-          <label
-            className={`inline-flex items-center gap-2.5 text-sm text-main ${
-              canEdit ? "cursor-pointer" : "opacity-60"
-            }`}
-          >
+          <div className="flex items-center gap-2.5">
             <input
+              id={`${baseId}-write`}
               type="checkbox"
               checked={allowWrite && canEdit}
               disabled={!canEdit}
               onChange={(e) => setAllowWrite(e.target.checked)}
               className={checkboxClass}
             />
-            <span>Allow creating and editing data (mcp:write)</span>
-          </label>
+            <label
+              htmlFor={`${baseId}-write`}
+              className={`text-sm text-main ${canEdit ? "cursor-pointer" : "opacity-60"}`}
+            >
+              Allow creating and editing data (mcp:write)
+            </label>
+          </div>
 
           <div>
-            <button type="submit" disabled={creating || !label.trim()} className={primaryButton}>
+            <button
+              type="submit"
+              disabled={creating || !label.trim() || (!noExpiry && !expiryDate)}
+              className={primaryButton}
+            >
               {creating ? "Creating…" : "Create token"}
             </button>
           </div>
         </form>
 
-        {!loading && access && access.tokens.length > 0 && (
-          <ul className={`pt-2 ${hairline} divide-y divide-[var(--border-subtle)]`}>
-            {access.tokens.map((tok) => (
-              <li key={tok.id} className="py-3 flex flex-wrap items-center justify-between gap-3">
-                <div className="min-w-0 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-semibold text-main break-words">{tok.label}</span>
-                    <span className={`${infoChip} bg-surface-subtle`}>
-                      {tok.scopes.includes("mcp:write") ? "Read & write" : "Read only"}
-                    </span>
-                  </div>
-                  <p className="text-xs text-sub break-all">
-                    <code>{tok.token_prefix}…</code> &middot; Expires {formatDate(tok.expires_at)}{" "}
-                    &middot; Last used {formatDate(tok.last_used_at)}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  disabled={busyId === tok.id}
-                  onClick={() => void handleRevokeToken(tok.id)}
-                  className={dangerIconButton}
-                  aria-label={`Revoke token ${tok.label}`}
-                  title={`Revoke token ${tok.label}`}
-                >
-                  <Trash2 className="size-4" aria-hidden="true" />
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
+        <div className={`pt-4 ${hairline} space-y-3`}>
+          <div className="flex items-center gap-2">
+            <h4 className="text-sm font-semibold text-main">Active tokens</h4>
+            <span className="inline-flex items-center rounded-full bg-surface-subtle px-2 py-0.5 text-xs font-medium text-sub">
+              {tokens.length}
+            </span>
+          </div>
+
+          {!loading && tokens.length === 0 && (
+            <p className="text-sm text-sub">No personal access tokens yet.</p>
+          )}
+
+          {!loading && tokens.length > 0 && (
+            <ul className="space-y-2.5" aria-label="Active personal access tokens">
+              {tokens.map((tok) => {
+                const confirmKey = `tok:${tok.id}`;
+                const confirming = confirmRevokeId === confirmKey;
+                const busy = busyId === tok.id;
+                return (
+                  <li
+                    key={tok.id}
+                    className="rounded-xl border border-subtle bg-surface-subtle p-3.5 sm:p-4 flex flex-wrap items-start justify-between gap-3"
+                  >
+                    <div className="flex items-start gap-3 min-w-0 flex-1">
+                      <div className="size-9 rounded-lg bg-surface border border-subtle flex items-center justify-center shrink-0 text-sub">
+                        <KeyRound className="size-4" strokeWidth={1.75} aria-hidden="true" />
+                      </div>
+                      <div className="min-w-0 space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-semibold text-main break-words">
+                            {tok.label}
+                          </span>
+                          <ScopeBadge hasWrite={tok.scopes.includes("mcp:write")} />
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-sub">
+                          <code className="font-mono text-xs px-2 py-0.5 rounded-md bg-surface text-main border border-subtle">
+                            {tok.token_prefix}…
+                          </code>
+                          <span>
+                            Expires {tok.expires_at ? formatDate(tok.expires_at) : "Never"}
+                          </span>
+                          <span>
+                            Last used {tok.last_used_at ? formatDate(tok.last_used_at) : "Never"}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="shrink-0 flex items-center">
+                      {confirming ? (
+                        <div
+                          role="group"
+                          aria-label={`Revoke token ${tok.label}?`}
+                          className="flex flex-wrap items-center gap-2"
+                        >
+                          <span className="text-sm text-main">Revoke?</span>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleRevokeToken(tok.id)}
+                            className="h-9 px-3 rounded-lg bg-negative-subtle text-negative text-sm font-semibold transition-colors disabled:opacity-50 cursor-pointer"
+                          >
+                            {busy ? "Revoking…" : "Yes, revoke"}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => setConfirmRevokeId(null)}
+                            className={secondaryButton}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busyId !== null}
+                          onClick={() => setConfirmRevokeId(confirmKey)}
+                          className={revokeButtonClass}
+                          aria-label={`Revoke token ${tok.label}`}
+                          title={`Revoke token ${tok.label}`}
+                        >
+                          <Trash2 className="size-4 shrink-0" aria-hidden="true" />
+                          <span>Revoke</span>
+                        </button>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
       </section>
     </div>
   );
