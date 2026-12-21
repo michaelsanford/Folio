@@ -185,6 +185,7 @@ class AuthStatusResponse(BaseModel):
     auth_required: bool
     auth_mode: str = "master_password"  # "cognito", "master_password", "unconfigured"
     cognito_enabled: bool = False
+    mcp_enabled: bool = True
 
 
 class CognitoConfigResponse(BaseModel):
@@ -270,6 +271,7 @@ def get_auth_status(request: Request, response: Response):
             auth_required=True,
             auth_mode="unconfigured",
             cognito_enabled=False,
+            mcp_enabled=settings.FOLIO_MCP_ENABLED,
         )
 
     mode = "cognito" if settings.is_cognito_enabled else "master_password"
@@ -291,6 +293,7 @@ def get_auth_status(request: Request, response: Response):
             auth_required=True,
             auth_mode=mode,
             cognito_enabled=settings.is_cognito_enabled,
+            mcp_enabled=settings.FOLIO_MCP_ENABLED,
         )
 
     if settings.is_cognito_enabled:
@@ -310,6 +313,7 @@ def get_auth_status(request: Request, response: Response):
                     auth_required=True,
                     auth_mode=mode,
                     cognito_enabled=True,
+                    mcp_enabled=settings.FOLIO_MCP_ENABLED,
                 )
             _clear_session_cookies(response, request)
 
@@ -318,6 +322,7 @@ def get_auth_status(request: Request, response: Response):
         auth_required=True,
         auth_mode=mode,
         cognito_enabled=settings.is_cognito_enabled,
+        mcp_enabled=settings.FOLIO_MCP_ENABLED,
     )
 
 

@@ -40,9 +40,16 @@ from app.models.app_user import AppRole, AppUser, AppUserStatus
 logger = logging.getLogger("folio.actor")
 
 MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
-# Writes a VIEWER may still make: their own appearance preferences and passkeys.
-VIEWER_WRITABLE_PATHS = frozenset({f"{settings.API_V1_STR}/me/preferences"})
-VIEWER_WRITABLE_PREFIXES = (f"{settings.API_V1_STR}/me/passkeys",)
+# Writes a VIEWER may still make: their own appearance preferences, passkeys,
+# read-only OAuth consents, and their own read-only MCP tokens/revocations.
+VIEWER_WRITABLE_PATHS = frozenset({
+    f"{settings.API_V1_STR}/me/preferences",
+    f"{settings.API_V1_STR}/oauth/authorize/decision",
+})
+VIEWER_WRITABLE_PREFIXES = (
+    f"{settings.API_V1_STR}/me/passkeys",
+    f"{settings.API_V1_STR}/mcp",
+)
 
 
 def _viewer_may_write(path: str) -> bool:

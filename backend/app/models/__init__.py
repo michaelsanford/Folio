@@ -13,6 +13,7 @@ from app.models.user_preference import UserPreference
 from app.models.app_user import AppRole, AppUser, AppUserStatus
 from app.models.period_closure import PeriodClosure
 from app.models.fx_rate import FxRate
+from app.models.mcp_oauth import McpToken, OAuthAuthCode, OAuthClient
 from app.models.investment import (
     AssetClass,
     Holding,
@@ -52,6 +53,9 @@ __all__ = [
     "AppRole",
     "AppUserStatus",
     "PeriodClosure",
+    "OAuthClient",
+    "OAuthAuthCode",
+    "McpToken",
     "Security",
     "AssetClass",
     "Holding",
