@@ -873,6 +873,31 @@ Resources:
           return req;
         }
 
+  # Lambda Function URLs rename an origin WWW-Authenticate response header to
+  # x-amzn-Remapped-www-authenticate. MCP clients (RFC 9728 discovery) read
+  # resource_metadata from WWW-Authenticate on 401, so restore it at the edge.
+  FolioMcpWwwAuthenticateFunction:
+    Type: AWS::CloudFront::Function
+    Properties:
+      Name: !Sub '${AWS::StackName}-mcp-www-authenticate'
+      AutoPublish: true
+      FunctionConfig:
+        Comment: Restore WWW-Authenticate remapped by the Lambda Function URL on MCP/OAuth routes
+        Runtime: cloudfront-js-2.0
+      FunctionCode: |
+        function handler(event) {
+          var res = event.response;
+          var h = res.headers;
+          var remapped = h['x-amzn-remapped-www-authenticate'];
+          if (remapped && remapped.value) {
+            if (!h['www-authenticate']) {
+              h['www-authenticate'] = { value: remapped.value };
+            }
+            delete h['x-amzn-remapped-www-authenticate'];
+          }
+          return res;
+        }
+
   # Dedicated 9-header policy for /mcp, /mcp/*, /oauth/*, and /.well-known/*
   # (FolioOriginRequestPolicy already uses all 10 headers allowed by CloudFront).
   FolioMcpOriginRequestPolicy:
@@ -997,6 +1022,8 @@ Resources:
             FunctionAssociations:
               - EventType: viewer-request
                 FunctionARN: !GetAtt FolioMcpHostHeaderFunction.FunctionARN
+              - EventType: viewer-response
+                FunctionARN: !GetAtt FolioMcpWwwAuthenticateFunction.FunctionARN
           - PathPattern: /mcp/*
             TargetOriginId: FolioFunctionUrl
             ViewerProtocolPolicy: redirect-to-https
@@ -1009,6 +1036,8 @@ Resources:
             FunctionAssociations:
               - EventType: viewer-request
                 FunctionARN: !GetAtt FolioMcpHostHeaderFunction.FunctionARN
+              - EventType: viewer-response
+                FunctionARN: !GetAtt FolioMcpWwwAuthenticateFunction.FunctionARN
           - PathPattern: /oauth/*
             TargetOriginId: FolioFunctionUrl
             ViewerProtocolPolicy: redirect-to-https
@@ -1021,6 +1050,8 @@ Resources:
             FunctionAssociations:
               - EventType: viewer-request
                 FunctionARN: !GetAtt FolioMcpHostHeaderFunction.FunctionARN
+              - EventType: viewer-response
+                FunctionARN: !GetAtt FolioMcpWwwAuthenticateFunction.FunctionARN
           - PathPattern: /.well-known/*
             TargetOriginId: FolioFunctionUrl
             ViewerProtocolPolicy: redirect-to-https
@@ -1033,6 +1064,8 @@ Resources:
             FunctionAssociations:
               - EventType: viewer-request
                 FunctionARN: !GetAtt FolioMcpHostHeaderFunction.FunctionARN
+              - EventType: viewer-response
+                FunctionARN: !GetAtt FolioMcpWwwAuthenticateFunction.FunctionARN
           - PathPattern: /api/*
             TargetOriginId: FolioFunctionUrl
             ViewerProtocolPolicy: redirect-to-https
