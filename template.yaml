@@ -60,6 +60,23 @@ Parameters:
       amazon.nova-micro-v1:0, or a cross-region profile such as
       us.amazon.nova-micro-v1:0). IAM access is granted to this ID only.
 
+  EnableMcp:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+    Description: >-
+      Enable the remote Streamable HTTP MCP server (/mcp) and built-in OAuth 2.1
+      authorization server for ChatGPT, Claude, and Antigravity/Gemini (enabled by default).
+
+  McpPublicUrl:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^https://[A-Za-z0-9.-]+(:[0-9]+)?$'
+    ConstraintDescription: Must be empty or an https:// origin URL without a trailing slash.
+    Description: >-
+      Optional canonical external origin URL (e.g. https://folio.example.com)
+      for OAuth 2.1 discovery documents. Leave empty to derive from CloudFront Host.
+
   ReservedConcurrency:
     Type: Number
     Default: 0
@@ -132,6 +149,7 @@ Conditions:
   CreateVaultBucket: !Equals [!Ref ExistingVaultBucketName, '']
   UseCognito: !Equals [!Ref EnableCognito, 'true']
   UseBedrock: !Equals [!Ref EnableBedrock, 'true']
+  UseMcp: !Equals [!Ref EnableMcp, 'true']
   HasAlarmEmail: !Not [!Equals [!Ref AlarmEmail, '']]
   UseBackups: !Equals [!Ref EnableBackups, 'true']
 
@@ -696,6 +714,8 @@ Resources:
           FOLIO_CORS_ORIGINS: !Ref AllowedOrigin
           FOLIO_BEDROCK_ENABLED: !Ref EnableBedrock
           FOLIO_BEDROCK_MODEL_ID: !Ref BedrockModelId
+          FOLIO_MCP_ENABLED: !Ref EnableMcp
+          FOLIO_PUBLIC_URL: !Ref McpPublicUrl
       FunctionUrlConfig:
         AuthType: NONE
         # The app and its API are served from the same CloudFront origin, so
@@ -833,6 +853,51 @@ Resources:
         QueryStringsConfig:
           QueryStringBehavior: all
 
+  # Copies the viewer's Host header into X-Forwarded-Host on MCP/OAuth routes
+  # so OAuth 2.1 discovery documents emit the CloudFront (or custom domain) URL
+  # without a CloudFormation circular dependency.
+  FolioMcpHostHeaderFunction:
+    Type: AWS::CloudFront::Function
+    Properties:
+      Name: !Sub '${AWS::StackName}-mcp-host-header'
+      AutoPublish: true
+      FunctionConfig:
+        Comment: Forward viewer Host header as X-Forwarded-Host for MCP OAuth discovery
+        Runtime: cloudfront-js-2.0
+      FunctionCode: |
+        function handler(event) {
+          var req = event.request;
+          if (req.headers.host && req.headers.host.value) {
+            req.headers['x-forwarded-host'] = { value: req.headers.host.value };
+          }
+          return req;
+        }
+
+  # Dedicated 9-header policy for /mcp, /mcp/*, /oauth/*, and /.well-known/*
+  # (FolioOriginRequestPolicy already uses all 10 headers allowed by CloudFront).
+  FolioMcpOriginRequestPolicy:
+    Type: AWS::CloudFront::OriginRequestPolicy
+    Properties:
+      OriginRequestPolicyConfig:
+        Name: !Sub '${AWS::StackName}-mcp-origin-request'
+        Comment: Folio MCP/OAuth - viewer host and MCP protocol headers (no Host)
+        HeadersConfig:
+          HeaderBehavior: whitelist
+          Headers:
+            - CloudFront-Viewer-Address
+            - X-Forwarded-Host
+            - Accept
+            - Content-Type
+            - Origin
+            - User-Agent
+            - MCP-Protocol-Version
+            - Mcp-Session-Id
+            - Last-Event-ID
+        CookiesConfig:
+          CookieBehavior: all
+        QueryStringsConfig:
+          QueryStringBehavior: all
+
   # Security headers backstop. backend/app/core/security_headers.py is the
   # source of truth and sets these on every app response; CloudFront adds HSTS
   # everywhere (Override) and fills the others only where the app did not answer
@@ -920,6 +985,54 @@ Resources:
           OriginRequestPolicyId: !Ref FolioOriginRequestPolicy
           ResponseHeadersPolicyId: !Ref FolioSecurityHeadersPolicy
         CacheBehaviors:
+          - PathPattern: /mcp
+            TargetOriginId: FolioFunctionUrl
+            ViewerProtocolPolicy: redirect-to-https
+            Compress: true
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+            CachedMethods: [GET, HEAD]
+            CachePolicyId: !Ref FolioNoCachePolicy
+            OriginRequestPolicyId: !Ref FolioMcpOriginRequestPolicy
+            ResponseHeadersPolicyId: !Ref FolioSecurityHeadersPolicy
+            FunctionAssociations:
+              - EventType: viewer-request
+                FunctionARN: !GetAtt FolioMcpHostHeaderFunction.FunctionARN
+          - PathPattern: /mcp/*
+            TargetOriginId: FolioFunctionUrl
+            ViewerProtocolPolicy: redirect-to-https
+            Compress: true
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+            CachedMethods: [GET, HEAD]
+            CachePolicyId: !Ref FolioNoCachePolicy
+            OriginRequestPolicyId: !Ref FolioMcpOriginRequestPolicy
+            ResponseHeadersPolicyId: !Ref FolioSecurityHeadersPolicy
+            FunctionAssociations:
+              - EventType: viewer-request
+                FunctionARN: !GetAtt FolioMcpHostHeaderFunction.FunctionARN
+          - PathPattern: /oauth/*
+            TargetOriginId: FolioFunctionUrl
+            ViewerProtocolPolicy: redirect-to-https
+            Compress: true
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+            CachedMethods: [GET, HEAD]
+            CachePolicyId: !Ref FolioNoCachePolicy
+            OriginRequestPolicyId: !Ref FolioMcpOriginRequestPolicy
+            ResponseHeadersPolicyId: !Ref FolioSecurityHeadersPolicy
+            FunctionAssociations:
+              - EventType: viewer-request
+                FunctionARN: !GetAtt FolioMcpHostHeaderFunction.FunctionARN
+          - PathPattern: /.well-known/*
+            TargetOriginId: FolioFunctionUrl
+            ViewerProtocolPolicy: redirect-to-https
+            Compress: true
+            AllowedMethods: [GET, HEAD, OPTIONS]
+            CachedMethods: [GET, HEAD]
+            CachePolicyId: !Ref FolioNoCachePolicy
+            OriginRequestPolicyId: !Ref FolioMcpOriginRequestPolicy
+            ResponseHeadersPolicyId: !Ref FolioSecurityHeadersPolicy
+            FunctionAssociations:
+              - EventType: viewer-request
+                FunctionARN: !GetAtt FolioMcpHostHeaderFunction.FunctionARN
           - PathPattern: /api/*
             TargetOriginId: FolioFunctionUrl
             ViewerProtocolPolicy: redirect-to-https
@@ -949,6 +1062,11 @@ Outputs:
   AppUrl:
     Description: Folio application URL (CloudFront). Open this in the browser.
     Value: !Sub 'https://${FolioDistribution.DomainName}'
+
+  McpEndpointUrl:
+    Condition: UseMcp
+    Description: Folio remote Streamable HTTP MCP endpoint URL (ChatGPT, Claude, Antigravity)
+    Value: !Sub 'https://${FolioDistribution.DomainName}/mcp'
 
   CloudFrontDistributionId:
     Description: CloudFront distribution ID (for cache invalidations)

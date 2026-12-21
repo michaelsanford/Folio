@@ -110,6 +110,13 @@
 .PARAMETER BedrockModelId
     Bedrock model ID or inference profile ID (template default amazon.nova-micro-v1:0).
 
+.PARAMETER EnableMcp
+    Enable the remote Streamable HTTP MCP server (/mcp) and OAuth 2.1 server for ChatGPT, Claude,
+    and Antigravity/Gemini (enabled by default). -EnableMcp:$false disables it.
+
+.PARAMETER McpPublicUrl
+    Optional canonical https:// origin URL (no trailing slash) for OAuth 2.1 discovery documents.
+
 .PARAMETER AlarmEmail
     Email for CloudWatch alarm (SNS) and AWS Budgets notifications. Confirm the SNS subscription
     from the email AWS sends. Pass '' to remove notifications.
@@ -166,6 +173,8 @@ param (
     [switch]$DisableCognito,
     [switch]$EnableBedrock,
     [string]$BedrockModelId = "",
+    [switch]$EnableMcp,
+    [string]$McpPublicUrl = "",
     [string]$AlarmEmail = "",
     [ValidateRange(1, 100000)]
     [int]$MonthlyBudgetUsd = 5,
@@ -491,6 +500,8 @@ if ($PSBoundParameters.ContainsKey("ReservedConcurrency")) { $Overrides["Reserve
 if ($PSBoundParameters.ContainsKey("ExistingVaultBucket")) { $Overrides["ExistingVaultBucketName"] = $ExistingVaultBucket.Trim() }
 if ($PSBoundParameters.ContainsKey("EnableBedrock")) { $Overrides["EnableBedrock"] = if ($EnableBedrock) { "true" } else { "false" } }
 if ($PSBoundParameters.ContainsKey("BedrockModelId")) { $Overrides["BedrockModelId"] = $BedrockModelId.Trim() }
+if ($PSBoundParameters.ContainsKey("EnableMcp")) { $Overrides["EnableMcp"] = if ($EnableMcp) { "true" } else { "false" } }
+if ($PSBoundParameters.ContainsKey("McpPublicUrl")) { $Overrides["McpPublicUrl"] = $McpPublicUrl.Trim().TrimEnd('/') }
 if ($PSBoundParameters.ContainsKey("AlarmEmail")) { $Overrides["AlarmEmail"] = $AlarmEmail.Trim().ToLowerInvariant() }
 if ($PSBoundParameters.ContainsKey("MonthlyBudgetUsd")) { $Overrides["MonthlyBudgetUsd"] = "$MonthlyBudgetUsd" }
 # The first -OwnerEmail becomes the household owner and is remembered; later
@@ -777,6 +788,9 @@ try {
     Write-Host "`n========================================================" -ForegroundColor Green
     Write-Host "Folio Serverless SAM Deployment Complete!" -ForegroundColor Green
     Write-Host "Application URL (CloudFront): $AppUrl" -ForegroundColor Cyan
+    if ($OutputsMap["McpEndpointUrl"]) {
+        Write-Host "MCP Endpoint URL (Streamable HTTP): $($OutputsMap["McpEndpointUrl"])" -ForegroundColor Cyan
+    }
     Write-Host "  (The raw Lambda Function URL rejects direct requests; always use the URL above.)" -ForegroundColor DarkGray
     Write-Host "Database endpoint:            $($OutputsMap["DatabaseEndpoint"])" -ForegroundColor Gray
     Write-Host "Archive bucket:               $VaultBucket" -ForegroundColor Gray
