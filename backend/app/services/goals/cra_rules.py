@@ -21,6 +21,7 @@ TFSA_ANNUAL_LIMITS = {
     2024: 7000.0,
     2025: 7000.0,
     2026: 7000.0,
+    2027: 7500.0,
 }
 
 FHSA_ANNUAL_LIMIT = 8000.0
@@ -138,7 +139,8 @@ def get_cra_contribution_summary(
     year_start = datetime(target_year, 1, 1)
     year_end = datetime(target_year, 12, 31, 23, 59, 59)
 
-    tfsa_annual_limit = TFSA_ANNUAL_LIMITS.get(target_year, 7000.0)
+    # Years past the table use the newest published limit rather than a stale constant.
+    tfsa_annual_limit = TFSA_ANNUAL_LIMITS.get(target_year, TFSA_ANNUAL_LIMITS[max(TFSA_ANNUAL_LIMITS)])
 
     # 1. Query all TFSA and FHSA accounts
     q = db.query(Account).filter(Account.type.in_([AccountType.TFSA, AccountType.FHSA]), Account.is_active.is_(True))

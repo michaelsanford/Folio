@@ -1,5 +1,6 @@
 from app.core.clock import now_local_naive as household_now
 from datetime import datetime
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 from app.models.account import Account, AccountType
@@ -109,3 +110,39 @@ def test_cra_contribution_room_summary(client: TestClient, db_session: Session):
     assert tfsa_limit["year_to_date_contributions"] == 3000.0
     assert tfsa_limit["remaining_annual_room"] == tfsa_limit["annual_limit"] - 3000.0
     assert not tfsa_limit["is_over_limit"]
+
+
+
+def _tfsa_with_deposit(db_session: Session, year: int, deposit_cents: int = 100000) -> HouseholdMember:
+    member = HouseholdMember(name=f"TFSA Holder {year}", color="#10B981")
+    db_session.add(member)
+    db_session.commit()
+    tfsa = Account(name=f"TFSA {year}", type=AccountType.TFSA, owners=[member], currency="CAD", current_balance_cents=deposit_cents)
+    db_session.add(tfsa)
+    db_session.commit()
+    db_session.add(Transaction(account_id=tfsa.id, transaction_date=datetime(year, 3, 1), raw_payee="Deposit", amount_cents=deposit_cents))
+    db_session.commit()
+    return member
+
+
+@pytest.mark.parametrize(("year", "expected_limit"), [(2026, 7000.0), (2027, 7500.0)])
+def test_cra_tfsa_annual_limit_by_year(client: TestClient, db_session: Session, year: int, expected_limit: float):
+    member = _tfsa_with_deposit(db_session, year)
+
+    resp = client.get(f"/api/goals/cra-limits?year={year}&member_id={member.id}")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["tax_year"] == year
+    assert body["tfsa_annual_limit"] == expected_limit
+    assert body["tfsa_remaining_room"] == expected_limit - 1000.0
+
+    row = next(l for l in body["limits"] if l["account_type"] == "TFSA")
+    assert row["annual_limit"] == expected_limit
+    assert row["remaining_annual_room"] == expected_limit - 1000.0
+
+
+def test_cra_tfsa_unknown_future_year_uses_latest_limit(client: TestClient, db_session: Session):
+    member = _tfsa_with_deposit(db_session, 2030)
+
+    body = client.get(f"/api/goals/cra-limits?year=2030&member_id={member.id}").json()
+    assert body["tfsa_annual_limit"] == 7500.0
