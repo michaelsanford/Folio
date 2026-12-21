@@ -1,0 +1,330 @@
+"""Transaction search, CRUD, batch categorization, and transfer pairing MCP tools."""
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Literal
+
+from mcp.server import MCPServer
+from mcp.types import ToolAnnotations
+from sqlalchemy import func, or_, select
+
+from app.api.transactions import (
+    batch_categorize as api_batch_categorize,
+    create_transaction as api_create_transaction,
+    delete_transaction as api_delete_transaction,
+    get_transaction as api_get_transaction,
+    link_transfer_pair as api_link_transfer,
+    list_transactions as api_list_transactions,
+    unlink_transfer_pair as api_unlink_transfer,
+    update_transaction as api_update_transaction,
+)
+from app.core.money import from_cents, to_cents
+from app.mcp.context import mcp_db_session, run_mcp_tool, serialize_value
+from app.models.transaction import Transaction, TransactionSplit, TransactionStatus
+from app.schemas.transaction import (
+    BatchCategorizeRequest,
+    TransactionCreate,
+    TransactionListResponse,
+    TransactionResponse,
+    TransactionSplitCreate,
+    TransactionUpdate,
+    TransferLinkRequest,
+)
+from app.services.categorization.transfer_matcher import link_offsetting_transfers
+
+READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
+WRITE_SAFE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
+WRITE_IDEMPOTENT = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False)
+WRITE_DESTRUCTIVE = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False)
+
+
+def _parse_dt(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    cleaned = value.strip()
+    if len(cleaned) == 10:
+        return datetime.fromisoformat(f"{cleaned}T00:00:00")
+    return datetime.fromisoformat(cleaned.replace("Z", "+00:00")).replace(tzinfo=None)
+
+
+def register_transaction_tools(mcp: MCPServer) -> None:
+    @mcp.tool(
+        name="search_transactions",
+        description="Search and filter visible ledger transactions with pagination and matching sum. Expenses are negative, income is positive.",
+        annotations=READ_ONLY,
+    )
+    def search_transactions(
+        start_date: str | None = None,
+        end_date: str | None = None,
+        account_id: str | None = None,
+        category_id: str | None = None,
+        member_id: str | None = None,
+        search: str | None = None,
+        uncategorized_only: bool | None = None,
+        min_amount: float | None = None,
+        max_amount: float | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        def work():
+            with mcp_db_session() as (db, _principal):
+                page_size = max(1, min(limit, 100))
+                page = max(1, (max(0, offset) // page_size) + 1)
+                start_dt = _parse_dt(start_date)
+                end_dt = _parse_dt(end_date)
+                if end_date and len(end_date.strip()) == 10 and end_dt is not None:
+                    end_dt = end_dt.replace(hour=23, minute=59, second=59)
+
+                resp = api_list_transactions(
+                    account_id=account_id,
+                    category_id=category_id,
+                    assigned_member_id=member_id,
+                    start_date=start_dt,
+                    end_date=end_dt,
+                    status=None,
+                    search=search,
+                    is_uncategorized=True if uncategorized_only else None,
+                    min_amount=min_amount,
+                    max_amount=max_amount,
+                    page=page,
+                    page_size=page_size,
+                    sort_by="transaction_date",
+                    sort_order="desc",
+                    db=db,
+                )
+
+                # Compute exact minor-unit sum across matching rows.
+                sum_q = db.query(func.coalesce(func.sum(Transaction.amount_cents), 0))
+                if account_id:
+                    sum_q = sum_q.filter(Transaction.account_id == account_id)
+                if member_id:
+                    if member_id == "unassigned":
+                        sum_q = sum_q.filter(Transaction.assigned_member_id.is_(None))
+                    else:
+                        sum_q = sum_q.filter(Transaction.assigned_member_id == member_id)
+                if start_dt:
+                    sum_q = sum_q.filter(Transaction.transaction_date >= start_dt)
+                if end_dt:
+                    sum_q = sum_q.filter(Transaction.transaction_date <= end_dt)
+                if category_id:
+                    sum_q = sum_q.filter(
+                        select(TransactionSplit.id)
+                        .where(
+                            TransactionSplit.transaction_id == Transaction.id,
+                            TransactionSplit.category_id == category_id,
+                        )
+                        .exists()
+                    )
+                if uncategorized_only:
+                    sum_q = sum_q.filter(
+                        ~select(TransactionSplit.id)
+                        .where(
+                            TransactionSplit.transaction_id == Transaction.id,
+                            TransactionSplit.category_id.isnot(None),
+                        )
+                        .exists()
+                    )
+                if min_amount is not None:
+                    sum_q = sum_q.filter(Transaction.amount_cents >= to_cents(min_amount))
+                if max_amount is not None:
+                    sum_q = sum_q.filter(Transaction.amount_cents <= to_cents(max_amount))
+                if search:
+                    sum_q = sum_q.filter(
+                        or_(
+                            Transaction.raw_payee.ilike(f"%{search}%"),
+                            Transaction.normalized_payee.ilike(f"%{search}%"),
+                            Transaction.notes.ilike(f"%{search}%"),
+                        )
+                    )
+                matching_sum_cents = int(sum_q.scalar() or 0)
+
+                data = serialize_value(resp, schema=TransactionListResponse)
+                total = int(data.get("total", 0))
+                return {
+                    "items": data.get("items", []),
+                    "total_count": total,
+                    "matching_sum": float(from_cents(matching_sum_cents)),
+                    "page": page,
+                    "limit": page_size,
+                    "has_more": (page * page_size) < total,
+                }
+
+        return run_mcp_tool(work)
+
+    @mcp.tool(
+        name="get_transaction",
+        description="Get a single transaction and its splits by ID.",
+        annotations=READ_ONLY,
+    )
+    def get_transaction(transaction_id: str) -> dict[str, Any]:
+        def work():
+            with mcp_db_session() as (db, _principal):
+                return api_get_transaction(transaction_id=transaction_id, db=db)
+
+        return run_mcp_tool(work, schema=TransactionResponse)
+
+    @mcp.tool(
+        name="create_transaction",
+        description="Create a transaction (single or multi-split). Expenses are negative amounts, income is positive. Blocked in closed years. Requires mcp:write.",
+        annotations=WRITE_SAFE,
+    )
+    def create_transaction(
+        account_id: str,
+        transaction_date: str,
+        raw_payee: str,
+        amount: float,
+        normalized_payee: str | None = None,
+        currency: str = "CAD",
+        status: str = "CLEARED",
+        notes: str | None = None,
+        assigned_member_id: str | None = None,
+        category_id: str | None = None,
+        splits: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        def work():
+            with mcp_db_session(write=True) as (db, _principal):
+                dt = _parse_dt(transaction_date)
+                if dt is None:
+                    raise ValueError("transaction_date is required (ISO YYYY-MM-DD or datetime).")
+                split_models: list[TransactionSplitCreate] | None = None
+                if splits is not None:
+                    split_models = [TransactionSplitCreate(**s) for s in splits]
+                elif category_id:
+                    split_models = [TransactionSplitCreate(category_id=category_id, amount=amount)]
+
+                payload = TransactionCreate(
+                    account_id=account_id,
+                    transaction_date=dt,
+                    raw_payee=raw_payee,
+                    normalized_payee=normalized_payee,
+                    amount=amount,
+                    currency=currency.upper(),
+                    status=TransactionStatus(status.upper()),
+                    notes=notes,
+                    assigned_member_id=assigned_member_id,
+                    splits=split_models,
+                )
+                return api_create_transaction(txn_in=payload, db=db)
+
+        return run_mcp_tool(work, schema=TransactionResponse)
+
+    @mcp.tool(
+        name="update_transaction",
+        description="Update fields or splits on an existing transaction. Blocked in closed years. Requires mcp:write.",
+        annotations=WRITE_IDEMPOTENT,
+    )
+    def update_transaction(
+        transaction_id: str,
+        account_id: str | None = None,
+        transaction_date: str | None = None,
+        raw_payee: str | None = None,
+        normalized_payee: str | None = None,
+        amount: float | None = None,
+        status: str | None = None,
+        notes: str | None = None,
+        assigned_member_id: str | None = None,
+        splits: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        def work():
+            with mcp_db_session(write=True) as (db, _principal):
+                fields: dict[str, Any] = {}
+                if account_id is not None:
+                    fields["account_id"] = account_id
+                if transaction_date is not None:
+                    fields["transaction_date"] = _parse_dt(transaction_date)
+                if raw_payee is not None:
+                    fields["raw_payee"] = raw_payee
+                if normalized_payee is not None:
+                    fields["normalized_payee"] = normalized_payee
+                if amount is not None:
+                    fields["amount"] = amount
+                if status is not None:
+                    fields["status"] = TransactionStatus(status.upper())
+                if notes is not None:
+                    fields["notes"] = notes
+                if assigned_member_id is not None:
+                    fields["assigned_member_id"] = assigned_member_id
+                if splits is not None:
+                    fields["splits"] = [TransactionSplitCreate(**s) for s in splits]
+                return api_update_transaction(
+                    transaction_id=transaction_id,
+                    txn_in=TransactionUpdate(**fields),
+                    db=db,
+                )
+
+        return run_mcp_tool(work, schema=TransactionResponse)
+
+    @mcp.tool(
+        name="delete_transaction",
+        description="Permanently delete a transaction and update its account balance. Blocked in closed years. Requires mcp:write.",
+        annotations=WRITE_DESTRUCTIVE,
+    )
+    def delete_transaction(transaction_id: str) -> dict[str, Any]:
+        def work():
+            with mcp_db_session(write=True) as (db, _principal):
+                api_delete_transaction(transaction_id=transaction_id, db=db)
+                return {"deleted": True, "transaction_id": transaction_id}
+
+        return run_mcp_tool(work)
+
+    @mcp.tool(
+        name="batch_categorize_transactions",
+        description="Assign a category (and optional normalized payee) to multiple transactions at once and auto-learn rules. Skips closed years. Requires mcp:write.",
+        annotations=WRITE_SAFE,
+    )
+    def batch_categorize_transactions(
+        transaction_ids: list[str],
+        category_id: str,
+        normalized_payee: str | None = None,
+        create_rule: bool = True,
+    ) -> dict[str, Any]:
+        def work():
+            with mcp_db_session(write=True) as (db, _principal):
+                req = BatchCategorizeRequest(
+                    transaction_ids=transaction_ids,
+                    category_id=category_id,
+                    normalized_payee=normalized_payee,
+                    create_rule=create_rule,
+                )
+                return api_batch_categorize(req=req, db=db)
+
+        return run_mcp_tool(work)
+
+    @mcp.tool(
+        name="manage_transfer_link",
+        description="Link two offsetting transactions as a transfer pair, unlink a transfer, or auto-detect transfer pairs across open years. Requires mcp:write.",
+        annotations=WRITE_SAFE,
+    )
+    def manage_transfer_link(
+        action: Literal["link", "unlink", "detect"],
+        transaction_id: str | None = None,
+        counterpart_transaction_id: str | None = None,
+    ) -> dict[str, Any]:
+        def work():
+            with mcp_db_session(write=True) as (db, _principal):
+                act = action.lower()
+                if act == "detect":
+                    return {"pairs_linked": link_offsetting_transfers(db)}
+                if act == "link":
+                    if not transaction_id or not counterpart_transaction_id:
+                        raise ValueError("link requires both transaction_id and counterpart_transaction_id.")
+                    return serialize_value(
+                        api_link_transfer(
+                            req=TransferLinkRequest(
+                                source_transaction_id=transaction_id,
+                                target_transaction_id=counterpart_transaction_id,
+                            ),
+                            db=db,
+                        ),
+                        schema=TransactionResponse,
+                    )
+                if act == "unlink":
+                    if not transaction_id:
+                        raise ValueError("unlink requires transaction_id.")
+                    return serialize_value(
+                        api_unlink_transfer(transaction_id=transaction_id, db=db),
+                        schema=TransactionResponse,
+                    )
+                raise ValueError("action must be one of: link, unlink, detect.")
+
+        return run_mcp_tool(work)
