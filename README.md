@@ -164,7 +164,7 @@ Folio is architected for Canadian legal, tax, and banking realities:
 Folio provides statutory tracking for Canadian tax-advantaged accounts:
 
 - **CRA Statutory Contribution Limits**:
-  - **TFSA (Tax-Free Savings Account)**: Tracks the 2026 statutory annual limit ($7,000) with historical room accounting.
+  - **TFSA (Tax-Free Savings Account)**: Tracks the statutory annual limit per tax year ($7,000 for 2026, $7,500 for 2027) with historical room accounting; later years use the newest published limit.
   - **FHSA (First Home Savings Account)**: Tracks the $8,000 annual contribution room and $40,000 lifetime cap.
   - Overcontribution warning indicators alerting users before triggering the CRA 1%/month penalty tax.
 
