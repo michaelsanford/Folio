@@ -48,6 +48,7 @@ def test_contains_does_not_match_inside_a_word(pattern, payee):
     ("CAFÉ", "café exemple"),
     ("A&W", "A&W 123"),
     ("#12", "SHOP#123"),
+    ("NETFLIX", "\u02c6NETFLIX INC"),  # a stray accent some exports put in front
 ])
 def test_contains_matches_whole_glued_and_truncated_names(pattern, payee):
     assert contains_matches(pattern, payee)
@@ -66,7 +67,7 @@ def cats(db_session):
     return {c.slug: c.id for c in db_session.query(Category).all()}
 
 
-@pytest.mark.parametrize("payee", ["STEAMGAMES.COM 123", "HBOMAX", "EXXONMOBIL 123"])
+@pytest.mark.parametrize("payee", ["STEAMGAMES.COM 123", "HBOMAX", "EXXONMOBIL 123", "OPUSENLIGNE.CA", "WWW.CPEXEMPLE.COM", "MAPIZZERIA 12"])
 def test_glued_names_of_short_built_in_brands_still_match(db_session, cats, payee):
     assert evaluate_rules(db_session, payee, semantic=False).matched
 

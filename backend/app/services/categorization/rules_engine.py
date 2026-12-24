@@ -125,8 +125,9 @@ _SHORT_LITERAL_ENDINGS = ("", "S", "COM")
 
 def _is_word_letter(ch: str) -> bool:
     """A letter in any script, or an accent combined onto one. Digits are not
-    letters: ESSO matches in ESSO1234."""
-    return ch.isalpha() or unicodedata.combining(ch) != 0
+    letters: ESSO matches in ESSO1234. Nor are the free-standing accents ("ˆ")
+    that some bank exports put in front of a name."""
+    return (ch.isalpha() and unicodedata.category(ch) != "Lm") or unicodedata.combining(ch) != 0
 
 
 def _stands_as_word(text: str, literal: str) -> bool:

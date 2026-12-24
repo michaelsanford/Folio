@@ -69,6 +69,7 @@ DEFAULT_RULES = [
     {"pattern": "SUNPASS", "pattern_type": RulePatternType.CONTAINS, "category_slug": "transportation", "normalized_payee": "SunPass Tolls", "priority": 3},
     {"pattern": "STM ", "pattern_type": RulePatternType.CONTAINS, "category_slug": "transportation", "normalized_payee": "STM Transit Montréal", "priority": 4},
     {"pattern": "OPUS", "pattern_type": RulePatternType.CONTAINS, "category_slug": "transportation", "normalized_payee": "Carte OPUS Transit", "priority": 4},
+    {"pattern": "OPUSENLIGNE", "pattern_type": RulePatternType.CONTAINS, "category_slug": "transportation", "normalized_payee": "Carte OPUS Transit", "priority": 4},
     {"pattern": "TTC ", "pattern_type": RulePatternType.CONTAINS, "category_slug": "transportation", "normalized_payee": "TTC Transit Toronto", "priority": 4},
     {"pattern": "PRESTO", "pattern_type": RulePatternType.CONTAINS, "category_slug": "transportation", "normalized_payee": "Presto Transit Card", "priority": 4},
     {"pattern": "COMMUNAUTO", "pattern_type": RulePatternType.CONTAINS, "category_slug": "transportation", "normalized_payee": "Communauto", "priority": 4},
@@ -164,6 +165,7 @@ DEFAULT_RULES = [
     {"pattern": "SUSHI", "pattern_type": RulePatternType.CONTAINS, "category_slug": "restaurants", "normalized_payee": "Sushi Restaurant", "priority": 7},
     {"pattern": "SHAWARMA", "pattern_type": RulePatternType.CONTAINS, "category_slug": "restaurants", "normalized_payee": "Shawarma Restaurant", "priority": 7},
     {"pattern": "PIZZA", "pattern_type": RulePatternType.CONTAINS, "category_slug": "restaurants", "normalized_payee": "Pizzeria", "priority": 8},
+    {"pattern": "PIZZERIA", "pattern_type": RulePatternType.REGEX, "category_slug": "restaurants", "normalized_payee": "Pizzeria", "priority": 8},
 
     # --- Coffee Shops & Bakeries (slug: "coffee-shops") ---
     {"pattern": "TIM HORTON", "pattern_type": RulePatternType.CONTAINS, "category_slug": "coffee-shops", "normalized_payee": "Tim Hortons", "priority": 4},
@@ -332,6 +334,7 @@ DEFAULT_RULES = [
     # --- Family, Pets & Care ---
     {"pattern": "GARDERIE", "pattern_type": RulePatternType.CONTAINS, "category_slug": "childcare", "normalized_payee": "Garderie / Daycare", "priority": 3},
     {"pattern": "CPE ", "pattern_type": RulePatternType.CONTAINS, "category_slug": "childcare", "normalized_payee": "CPE Daycare", "priority": 3},
+    {"pattern": "WWW.CPE", "pattern_type": RulePatternType.CONTAINS, "category_slug": "childcare", "normalized_payee": "CPE Daycare", "priority": 3},
     {"pattern": "PET VALU", "pattern_type": RulePatternType.CONTAINS, "category_slug": "pets", "normalized_payee": "Pet Valu", "priority": 3},
     {"pattern": "PETSMART", "pattern_type": RulePatternType.CONTAINS, "category_slug": "pets", "normalized_payee": "PetSmart", "priority": 3},
     {"pattern": "MONDOU", "pattern_type": RulePatternType.CONTAINS, "category_slug": "pets", "normalized_payee": "Mondou", "priority": 3},
