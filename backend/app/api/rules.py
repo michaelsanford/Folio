@@ -366,12 +366,17 @@ def seed_default_rules(db: Session):
     categories = db.query(Category).all()
     slug_map = {cat.slug: cat.id for cat in categories}
 
-    existing_patterns = {r.pattern.upper() for r in db.query(CategorizationRule).all()}
+    existing = db.query(CategorizationRule.id, CategorizationRule.pattern).all()
+    existing_ids = {rule_id for rule_id, _ in existing}
+    existing_patterns = {pattern.upper() for _, pattern in existing}
 
     new_rules = []
     for rule_def in DEFAULT_RULES:
         if rule_def["pattern"].upper() in existing_patterns:
             continue
+        rule_id = default_rule_id(rule_def["pattern_type"], rule_def["pattern"])
+        if rule_id in existing_ids:
+            continue  # a built-in rule whose pattern was edited: keep the edit
 
         cat_id = slug_map.get(rule_def["category_slug"])
         if not cat_id:
@@ -379,7 +384,7 @@ def seed_default_rules(db: Session):
 
         new_rules.append(
             CategorizationRule(
-                id=default_rule_id(rule_def["pattern_type"], rule_def["pattern"]),
+                id=rule_id,
                 category_id=cat_id,
                 priority=rule_def["priority"],
                 pattern_type=rule_def["pattern_type"],
