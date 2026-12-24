@@ -8,7 +8,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
@@ -68,6 +68,7 @@ from app.services.ingestion.deduplication import (
 )
 from app.services.ingestion.ofx_parser import parse_ofx_content
 from app.services.ingestion.pdf_parser import parse_pdf_content
+from app.services.ingestion.preview_common import StatementFormatError
 
 logger = logging.getLogger("folio.ingestion")
 
@@ -297,6 +298,8 @@ def upload_statement_preview(
             preview = _parse_statement(db, ext, resolved_account_id, content, safe_filename)
     except HTTPException:
         raise
+    except StatementFormatError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
     except (ValueError, UnicodeDecodeError, csv.Error) as e:
         logger.info("Statement %s could not be parsed: %s", safe_filename, e)
         raise HTTPException(
@@ -369,7 +372,40 @@ def _resolve_category(
     return cat.id if cat else None
 
 
-def _create_account(db: Session, res: IngestionAccountResolution, owners: list[HouseholdMember]) -> Account:
+_IMPORTED_ACCOUNT_NAMESPACE = uuid.UUID("0d6f2c5e-51a3-4c1b-8a1e-6b9b6a5f3d27")
+
+
+def _imported_account_id(actor: Actor, client_account_id: uuid.UUID) -> str:
+    """The id of the account a person's import creates under ``client_account_id``.
+
+    Derived from the person as well, so the value a client sends never names an
+    account directly: it can only lead back to one that same person created by
+    sending it before.
+    """
+    return str(uuid.uuid5(_IMPORTED_ACCOUNT_NAMESPACE, f"{actor.user_key}|{client_account_id}"))
+
+
+def _account_from_earlier_attempt(db: Session, res: IngestionAccountResolution, actor: Actor) -> Account | None:
+    """The account an earlier, interrupted try of this import already created."""
+    if res.client_account_id is None:
+        return None
+    # A visibility-filtered query: an account since hidden from this person is
+    # not returned, and creating it again then fails on its primary key (409).
+    account = db.query(Account).filter(Account.id == _imported_account_id(actor, res.client_account_id)).first()
+    if account is None:
+        return None
+    if account.type != res.type or account.currency != (res.currency or settings.DEFAULT_CURRENCY).upper():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f'This import already created the account "{account.name}" with a different type or currency. '
+            "Choose it as the destination, or edit it first.",
+        )
+    return account
+
+
+def _create_account(
+    db: Session, res: IngestionAccountResolution, owners: list[HouseholdMember], actor: Actor
+) -> Account:
     """A new account from an import's account resolution, owned by `owners` (flushed, not committed)."""
     icon, color = get_account_type_defaults(res.type)
     compounding = LoanCompounding.SEMI_ANNUAL if res.type == AccountType.MORTGAGE else LoanCompounding.MONTHLY
@@ -383,6 +419,8 @@ def _create_account(db: Session, res: IngestionAccountResolution, owners: list[H
         currency=(res.currency or settings.DEFAULT_CURRENCY).upper(),
         compounding=compounding,
     )
+    if res.client_account_id is not None:
+        account.id = _imported_account_id(actor, res.client_account_id)
     account.owners = list(owners)
     db.add(account)
     db.flush()
@@ -400,6 +438,7 @@ def commit_ingestion_batch(
     req: IngestionCommitRequest,
     actor: Actor = Depends(authorize),
     db: Session = Depends(get_db),
+    request: Request = None,  # absent when another service calls this directly
 ):
     new_account_owners: list[HouseholdMember] | None = None
     top_level_account: Account | None = None
@@ -443,6 +482,7 @@ def commit_ingestion_batch(
     # Rows dated in a closed year are skipped rather than failing the import.
     closed_boundary = locked_before(db)
     skipped_closed = 0
+    skipped_duplicates = 0
 
     resolutions_by_key = {r.source_account_key: r for r in req.accounts}
     referenced_keys = {it.source_account_key for it in req.items if it.source_account_key}
@@ -468,6 +508,15 @@ def commit_ingestion_batch(
     committed_per_file: dict[str, int] = {}
     saved_per_file: dict[str, int] = {}
     accounts_per_file: dict[str, set[str]] = {}
+
+    def _save() -> None:
+        """Commit, after which this request must not be replayed: it would import again."""
+        nonlocal saved_count, saved_per_file
+        db.commit()
+        saved_count = committed_count
+        saved_per_file = dict(committed_per_file)
+        if request is not None:
+            request.state.no_replay = True
 
     def _partial_note() -> str:
         if not saved_count:
@@ -515,10 +564,14 @@ def commit_ingestion_batch(
                     account_cache[existing.id] = existing
                 resolved_by_key[key] = existing
                 _track_account(existing)
+            elif earlier := _account_from_earlier_attempt(db, res, actor):
+                account_cache[earlier.id] = earlier
+                resolved_by_key[key] = earlier
+                _track_account(earlier)
             else:
                 if new_account_owners is None:
                     new_account_owners = default_owners(db, actor)
-                new_acc = _create_account(db, res, new_account_owners)
+                new_acc = _create_account(db, res, new_account_owners, actor)
                 account_cache[new_acc.id] = new_acc
                 resolved_by_key[key] = new_acc
                 created_account_ids.add(new_acc.id)
@@ -550,7 +603,9 @@ def commit_ingestion_batch(
 
             # Re-key SHA-256 content fingerprints to the resolved persisted account ID
             # while keeping bank-assigned OFX FITIDs or custom test hashes intact.
-            # Repeated identical rows keep distinct fingerprints via their ordinal.
+            # Repeated identical rows keep distinct fingerprints via their ordinal:
+            # the preview's own, since only some of the statement's rows may be
+            # sent, or else (older clients) the count within this request.
             canonical_hash = item.import_hash
             if item.source_account_key and (
                 not canonical_hash or _SHA256_HEX_RE.match(canonical_hash.strip())
@@ -558,8 +613,10 @@ def commit_ingestion_batch(
                 iso_date = parsed_dates[idx].strftime("%Y-%m-%d")
                 raw_name = (item.raw_payee or "Unknown Payee").strip()
                 base = generate_transaction_hash(target_account.id, iso_date, float(item.amount), raw_name)
-                ordinal = ordinals.get((target_account.id, base), 0)
-                ordinals[(target_account.id, base)] = ordinal + 1
+                ordinal = item.duplicate_ordinal
+                if ordinal is None:
+                    ordinal = ordinals.get((target_account.id, base), 0)
+                    ordinals[(target_account.id, base)] = ordinal + 1
                 canonical_hash = generate_transaction_hash(
                     target_account.id, iso_date, float(item.amount), raw_name, ordinal=ordinal
                 )
@@ -592,11 +649,12 @@ def commit_ingestion_batch(
 
             if canonical_hash:
                 seen_for_acc = seen_hashes_by_account.setdefault(target_account.id, set())
-                if canonical_hash in seen_for_acc:
+                if canonical_hash in seen_for_acc or canonical_hash in existing_by_account.get(
+                    target_account.id, ()
+                ):
+                    skipped_duplicates += 1
                     continue
                 seen_for_acc.add(canonical_hash)
-                if canonical_hash in existing_by_account.get(target_account.id, set()):
-                    continue
 
             raw_name = (item.raw_payee or "Unknown Payee").strip()
             norm_name = (item.normalized_payee or raw_name).strip()
@@ -644,9 +702,7 @@ def commit_ingestion_batch(
             if committed_count % IMPORT_BATCH_ROWS == 0:
                 # A large statement lands in batches. If a later batch fails,
                 # importing the file again skips the rows already saved.
-                db.commit()
-                saved_count = committed_count
-                saved_per_file = dict(committed_per_file)
+                _save()
 
             if cat_id:
                 note_key = (item.notes or "").strip() or None
@@ -654,9 +710,7 @@ def commit_ingestion_batch(
 
         if (committed_count - saved_count) * 2 + len(learned) > TRANSACTION_ROW_BUDGET:
             # Keep the learned rules out of a transaction that is already full.
-            db.commit()
-            saved_count = committed_count
-            saved_per_file = dict(committed_per_file)
+            _save()
         auto_learn_rules_bulk(db, learned)
 
         if committed_per_file:
@@ -672,6 +726,9 @@ def commit_ingestion_batch(
                     stmt_file.account_id = next(iter(file_accounts))
 
         db.commit()
+        if request is not None:
+            # What follows is derived data; a replay would only repeat the import.
+            request.state.no_replay = True
     except HTTPException:
         db.rollback()
         _settle_partial_import()
@@ -679,7 +736,13 @@ def commit_ingestion_batch(
     except DBAPIError as exc:
         db.rollback()
         if is_write_conflict(exc):
-            raise  # replayed by DbRetryMiddleware
+            if not saved_count:
+                raise  # replayed by DbRetryMiddleware
+            _settle_partial_import()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Someone else saved at the same moment, so the import stopped." + _partial_note(),
+            ) from exc
         _settle_partial_import()
         if isinstance(exc, IntegrityError):
             logger.warning("Import rejected by a database constraint", exc_info=True)
@@ -754,6 +817,7 @@ def commit_ingestion_batch(
         accounts=summaries,
         transfers_linked_count=transfers_linked,
         skipped_closed_count=skipped_closed,
+        skipped_duplicate_count=skipped_duplicates,
     )
 
 
@@ -794,8 +858,10 @@ def commit_holdings_import(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="Holdings can only go into an investment or registered account.",
                 )
-            account = _create_account(db, req.account, default_owners(db, actor))
-            created = True
+            account = _account_from_earlier_attempt(db, req.account, actor)
+            if account is None:
+                account = _create_account(db, req.account, default_owners(db, actor), actor)
+                created = True
 
         result = apply_holdings(
             db, account, req.as_of_date, req.positions, req.cash_total, req.remove_holding_ids
@@ -814,6 +880,11 @@ def commit_holdings_import(
         db.rollback()
         if is_write_conflict(exc):
             raise  # replayed by DbRetryMiddleware
+        if isinstance(exc, IntegrityError):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="The holdings conflict with existing records. Refresh the page and try again.",
+            ) from exc
         logger.exception("Failed to import holdings")
         raise HTTPException(status_code=500, detail="Failed to import the holdings.")
 
