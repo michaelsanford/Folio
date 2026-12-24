@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor, within } from "@testing-library/rea
 import React from "react";
 import { InvestmentsView } from "./InvestmentsView";
 import { ThemeProvider } from "../../context/ThemeContext";
+import { clearSession, setSession } from "../../utils/session";
 import { api } from "../../services/api";
 import type { Account, HoldingValuation, PerformanceResponse, ReturnHistoryResponse } from "../../types";
 
@@ -250,5 +251,18 @@ describe("InvestmentsView holdings on a phone", () => {
     fireEvent.click(within(sheet).getByRole("button", { name: "Delete BIG" }));
     fireEvent.click(await screen.findByRole("button", { name: "Delete for good" }));
     await waitFor(() => expect(remove).toHaveBeenCalledWith("BIG"));
+  });
+
+  it("offers a view-only person the details without Delete", async () => {
+    setSession({ user_key: "k", role: "VIEWER", can_edit: false, is_owner: false, can_manage_people: false }, []);
+    try {
+      renderView();
+      fireEvent.click(await screen.findByRole("button", { name: "BIG: details and actions" }));
+      const sheet = screen.getByRole("dialog", { name: "BIG" });
+      expect(within(sheet).getByText("Market value")).toBeDefined();
+      expect(within(sheet).queryByRole("button", { name: /Delete/ })).toBeNull();
+    } finally {
+      clearSession();
+    }
   });
 });

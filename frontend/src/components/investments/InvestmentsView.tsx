@@ -1568,14 +1568,18 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
           onClose={() => setSheetHolding(null)}
           title={sheetHolding.symbol}
           subtitle={sheetHolding.name}
-          actions={[
-            {
-              label: `Delete ${sheetHolding.symbol}`,
-              icon: Trash2,
-              destructive: true,
-              onSelect: () => requestDelete(sheetHolding),
-            },
-          ]}
+          actions={
+            canEdit
+              ? [
+                  {
+                    label: `Delete ${sheetHolding.symbol}`,
+                    icon: Trash2,
+                    destructive: true,
+                    onSelect: () => requestDelete(sheetHolding),
+                  },
+                ]
+              : []
+          }
         >
           <DetailList
             items={[
