@@ -16,8 +16,8 @@ Backfill, so balances already entered keep working:
   balance as of today, so the first import adds to it instead of replacing it.
 
 Households have a handful of accounts, far under the serverless database's
-3,000-rows-per-transaction limit. Each DDL statement is its own transaction
-there, and the data step commits before the next one.
+3,000-rows-per-transaction limit. Each statement is its own transaction there,
+and repeating any of them gives the same result.
 
 The downgrade drops both columns.
 """
@@ -90,12 +90,9 @@ _ANCHOR_UNTOUCHED = text(
 def upgrade() -> None:
     op.add_column("accounts", sa.Column("balance_anchor_cents", sa.Integer(), nullable=True))
     op.add_column("accounts", sa.Column("balance_anchor_date", sa.Date(), nullable=True))
-    bind = op.get_bind()
-    bind.execute(_ANCHOR_TERM_LOANS)
-    bind.execute(_REBALANCE_TERM_LOANS)
-    bind.execute(_ANCHOR_UNTOUCHED)
-    if bind.dialect.name == "auroradsql":
-        bind.connection.dbapi_connection.commit()
+    op.execute(_ANCHOR_TERM_LOANS)
+    op.execute(_REBALANCE_TERM_LOANS)
+    op.execute(_ANCHOR_UNTOUCHED)
 
 
 def downgrade() -> None:

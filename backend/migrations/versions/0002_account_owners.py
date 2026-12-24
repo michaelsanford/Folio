@@ -8,27 +8,21 @@ Revises: 0001
 - ``accounts.visibility``: HOUSEHOLD (or NULL), TOTALS or PRIVATE
   (core/visibility.py).
 
-Every statement stands alone: on the serverless database each schema change
-commits by itself and the data copy runs in its own transaction.
+Every statement stands alone: on the serverless database each one commits by
+itself, and a rerun after a failure repeats them. The copy is skipped once the
+old column is gone.
 """
 from typing import Sequence, Union
 
 import sqlalchemy as sa
 from alembic import op
 
+from app.core.migration_steps import column_exists
+
 revision: str = "0002"
 down_revision: Union[str, Sequence[str], None] = "0001"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
-
-
-def _commit_data_on_serverless() -> None:
-    """The serverless database refuses DDL in a transaction that changed rows:
-    commit the data step before the next schema change (Postgres keeps the
-    whole revision in one transaction)."""
-    bind = op.get_bind()
-    if bind.dialect.name == "auroradsql":
-        bind.connection.dbapi_connection.commit()
 
 
 def upgrade() -> None:
@@ -42,11 +36,12 @@ def upgrade() -> None:
     )
     op.create_index("ix_account_owners_member_id", "account_owners", ["member_id"], unique=False)
     op.add_column("accounts", sa.Column("visibility", sa.String(length=16), nullable=True))
-    op.execute(
-        "INSERT INTO account_owners (account_id, member_id) "
-        "SELECT id, owner_member_id FROM accounts WHERE owner_member_id IS NOT NULL"
-    )
-    _commit_data_on_serverless()
+    if column_exists("accounts", "owner_member_id"):
+        op.execute(
+            "INSERT INTO account_owners (account_id, member_id) "
+            "SELECT id, owner_member_id FROM accounts WHERE owner_member_id IS NOT NULL "
+            "ON CONFLICT DO NOTHING"
+        )
     op.drop_column("accounts", "owner_member_id")
 
 
@@ -57,7 +52,6 @@ def downgrade() -> None:
         "UPDATE accounts SET owner_member_id = ("
         "SELECT min(member_id) FROM account_owners WHERE account_owners.account_id = accounts.id)"
     )
-    _commit_data_on_serverless()
     op.create_foreign_key(
         "accounts_owner_member_id_fkey", "accounts", "household_members", ["owner_member_id"], ["id"], ondelete="SET NULL"
     )

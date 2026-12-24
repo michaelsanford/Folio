@@ -4,6 +4,15 @@ Revision ID: ${up_revision}
 Revises: ${down_revision | comma,n}
 Create Date: ${create_date}
 
+
+Write it so that the release now running keeps working on the new schema: add
+nullable columns, tables and indexes here, and drop what became unused in a
+later release. On the serverless database every statement commits on its own
+and an interrupted revision is run again from the top. Schema operations
+through ``op`` handle that themselves. Write data steps so that repeating them
+changes nothing, with ``op.execute`` or, for tables that can hold thousands of
+rows, ``app.core.migration_steps.execute_in_batches``; never
+``op.get_bind().execute``.
 """
 from typing import Sequence, Union
 

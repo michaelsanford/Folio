@@ -7,8 +7,10 @@
 Brings the schema to head, seeds the default categories and rules, and, on the
 serverless database, makes sure the app's own database role exists, may read
 and write every table, and is mapped to the Lambda's IAM role. deploy.ps1 runs
-it from the deployer's machine after `sam deploy`, signed in as the database
-admin; the app itself never changes the schema on AWS.
+it from the deployer's machine before `sam deploy` (after it on a first deploy,
+when the database does not exist yet), signed in as the database admin; the app
+itself never changes the schema on AWS. Running it again is harmless, and a run
+that stopped half way continues from where it stopped.
 
 Locally the same command migrates and seeds the DATABASE_URL database.
 
@@ -57,11 +59,17 @@ def ensure_app_role(engine, role: str, iam_role_arn: str | None) -> None:
 
     # Each statement in its own transaction: the serverless database allows one
     # DDL statement per transaction.
+    from app.core.dsql_ddl import run_alone
+
     with engine.connect() as conn:
         conn = conn.execution_options(isolation_level="AUTOCOMMIT")
+
+        def run(sql: str) -> None:
+            run_alone(conn, lambda: conn.execute(text(sql)))
+
         exists = conn.execute(text("SELECT 1 FROM pg_roles WHERE rolname = :r"), {"r": role}).first()
         if not exists:
-            conn.execute(text(f"CREATE ROLE {role} WITH LOGIN"))
+            run(f"CREATE ROLE {role} WITH LOGIN")
             logger.info("Created database role %s", role)
         # Every role may use the public schema already (it is a system entity
         # there and cannot be granted on); grant row access table by table.
@@ -71,14 +79,14 @@ def ensure_app_role(engine, role: str, iam_role_arn: str | None) -> None:
         for table in tables:
             if not _ROLE_RE.fullmatch(table):
                 continue
-            conn.execute(text(f'GRANT SELECT, INSERT, UPDATE, DELETE ON public."{table}" TO {role}'))
+            run(f'GRANT SELECT, INSERT, UPDATE, DELETE ON public."{table}" TO {role}')
         if iam_role_arn:
             mapped = conn.execute(
                 text("SELECT 1 FROM sys.iam_pg_role_mappings WHERE pg_role_name = :r AND arn = :a"),
                 {"r": role, "a": iam_role_arn},
             ).first()
             if not mapped:
-                conn.execute(text(f"AWS IAM GRANT {role} TO '{iam_role_arn}'"))
+                run(f"AWS IAM GRANT {role} TO '{iam_role_arn}'")
                 logger.info("Mapped database role %s to %s", role, iam_role_arn)
 
 
@@ -111,6 +119,11 @@ def migrate(app_role_arn: str | None = None) -> None:
     engine = _admin_engine()
     try:
         if settings.is_dsql:
+            from app.core.dsql_ddl import wait_for_indexes
+
+            # Also catches an index a past release left unbuilt.
+            with engine.connect() as conn:
+                wait_for_indexes(conn)
             ensure_app_role(engine, settings.DSQL_USER, app_role_arn)
         seed(engine)
     finally:
