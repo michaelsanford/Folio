@@ -1,5 +1,5 @@
 """Write conflicts, request replay and bounded transactions."""
-import logging
+from logging import ERROR, LogRecord
 
 import psycopg
 import pytest
@@ -130,8 +130,8 @@ def test_database_errors_do_not_carry_or_log_the_saved_values(db_session, sample
         )
         db_session.flush()
     assert "INSERT INTO transactions" in str(caught.value)
-    record = logging.LogRecord(
-        "folio", logging.ERROR, "", 0, "failed", None, (type(caught.value), caught.value, caught.value.__traceback__)
+    record = LogRecord(
+        "folio", ERROR, "", 0, "failed", None, (type(caught.value), caught.value, caught.value.__traceback__)
     )
     logged = JsonFormatter().format(record)
     assert "null value in column" in logged
