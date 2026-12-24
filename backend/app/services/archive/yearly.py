@@ -2,8 +2,9 @@
 
 The archive is a small SQLite database holding that year's transactions and
 splits, its budgets, its month-end balance snapshots, and the accounts,
-categories and household members they refer to, plus an ``archive_info``
-row. It is built from the live session with the app's own table definitions
+categories and household members they refer to, who owned each account
+(``account_owners``, so it can still be opened after an account is deleted),
+plus an ``archive_info`` row. It is built from the live session with the app's own table definitions
 (so it opens in any SQLite tool and matches the vault's schema), then
 compressed with zstd and checksummed.
 
@@ -24,6 +25,7 @@ from sqlalchemy import Column, Integer, MetaData, String, Table, create_engine, 
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.visibility import current_viewer, is_restricted, unrestricted, visible_account_ids
 from app.core.archive_store import (
     ARCHIVE_PREFIX,
     compress_file,
@@ -32,7 +34,7 @@ from app.core.archive_store import (
     safe_path,
     upload_archive,
 )
-from app.models.account import Account
+from app.models.account import Account, AccountVisibility, account_owners
 from app.models.budget import Budget, BudgetItem
 from app.models.category import Category
 from app.models.household import HouseholdMember
@@ -70,6 +72,7 @@ def build_archive_file(db: Session, year: int, closed_by: str | None, dest: Path
     copies: list[tuple[str, Table, object]] = [
         ("household_members", HouseholdMember.__table__, None),
         ("accounts", Account.__table__, None),
+        ("account_owners", account_owners, None),
         ("categories", Category.__table__, None),
         ("transactions", Transaction.__table__, in_year),
         ("transaction_splits", TransactionSplit.__table__, TransactionSplit.transaction_id.in_(year_txn_ids)),
@@ -164,8 +167,20 @@ def read_year_archive(key: str) -> bytes:
     return target.read_bytes()
 
 
-def archive_account_ids(data: bytes) -> set[str]:
-    """Ids of the accounts in a stored (compressed) archive."""
+@dataclass(frozen=True)
+class ArchivedAccount:
+    """Who could see an account when its year was archived."""
+
+    household: bool
+    owner_ids: frozenset[str]
+
+
+def archived_accounts(data: bytes) -> dict[str, ArchivedAccount]:
+    """The accounts in a stored (compressed) archive, by id.
+
+    Archives made by earlier releases don't record owners, so only their
+    household accounts are known to be open to anyone else.
+    """
     import sqlite3
 
     with tempfile.TemporaryDirectory(prefix="folio-archive-read-") as tmp:
@@ -175,6 +190,40 @@ def archive_account_ids(data: bytes) -> set[str]:
         decompress_file(packed, plain)
         conn = sqlite3.connect(plain)
         try:
-            return {row[0] for row in conn.execute("SELECT id FROM accounts")}
+            tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(accounts)")}
+            owners: dict[str, set[str]] = {}
+            if "account_owners" in tables:
+                for account_id, member_id in conn.execute("SELECT account_id, member_id FROM account_owners"):
+                    owners.setdefault(account_id, set()).add(member_id)
+            # Without the column there is no telling who could see the account.
+            visibility = "visibility" if "visibility" in columns else "'UNKNOWN'"
+            return {
+                account_id: ArchivedAccount(
+                    household=value in (None, AccountVisibility.HOUSEHOLD.value),
+                    owner_ids=frozenset(owners.get(account_id, ())),
+                )
+                for account_id, value in conn.execute(f"SELECT id, {visibility} FROM accounts")
+            }
         finally:
             conn.close()
+
+
+def can_open_archive(db: Session, data: bytes) -> bool:
+    """Whether the viewer may download this archive, which holds every account.
+
+    An account that still exists must be visible to them now. A deleted one is
+    judged as it was when the year was archived: a household account, or one
+    they owned.
+    """
+    if not is_restricted():
+        return True
+    accounts = archived_accounts(data)
+    hidden = set(accounts) - visible_account_ids(db)
+    if not hidden:
+        return True
+    with unrestricted():
+        if db.scalars(select(Account.id).where(Account.id.in_(hidden)).limit(1)).first() is not None:
+            return False
+    member_id = current_viewer().member_id
+    return all(accounts[i].household or member_id in accounts[i].owner_ids for i in hidden)
