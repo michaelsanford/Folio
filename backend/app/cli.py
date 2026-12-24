@@ -1,8 +1,8 @@
 """Deploy-time database tasks.
 
     uv run python -m app.cli migrate [--app-role-arn ARN]
-    uv run python -m app.cli export folio-backup.db.zst
-    uv run python -m app.cli import folio-backup.db.zst
+    uv run python -m app.cli export <dir outside the repo>/folio-backup.db.zst
+    uv run python -m app.cli import <dir outside the repo>/folio-backup.db.zst
 
 Brings the schema to head, seeds the default categories and rules, and, on the
 serverless database, makes sure the app's own database role exists, may read

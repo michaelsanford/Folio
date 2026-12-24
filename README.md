@@ -694,8 +694,8 @@ For a single household the deployment typically costs a few dollars a month:
 
 `teardown.ps1` deletes the stack (waiting for the CloudFront distribution to be removed, which can take several minutes) and then offers to delete what the stack leaves behind: the database and its backup vault, the archive bucket, the Cognito user pool, the stack's secrets, the SAM ECR companion stack and images, and legacy log groups. Parameters: `-Region`, `-StackName` (default `folio-prod`), `-Environment`, `-Profile`, `-DeleteAll`, `-Force`, `-SkipVaultBackup`.
 
-- **Database export first**: Before the database is deleted, every table is exported with `python -m app.cli export` to `.\folio-db-backup-<cluster>-<yyyyMMdd-HHmmss>.db.zst` in the current directory (uv is required). If the export fails, the database is kept, even with `-Force`. The backup vault and its recovery points are deleted only together with the database.
-- **Archive backup first**: Before an archive bucket is emptied, closed-year archives (`archives/`) are downloaded to `.\folio-vault-backup-<bucket>-<yyyyMMdd-HHmmss>-archives\`, and a `database/folio.db.zst` left by a release that kept the vault in S3 is downloaded beside it. If a download fails, the bucket is kept, even with `-Force`. Pass `-SkipVaultBackup` to skip the exports and downloads on purpose.
+- **Database export first**: Before the database is deleted, every table is exported with `python -m app.cli export` to `folio-db-backup-<cluster>-<yyyyMMdd-HHmmss>.db.zst` in the `Folio-backups` folder in your home directory, created if missing (uv is required). If the export fails, the database is kept, even with `-Force`. The backup vault and its recovery points are deleted only together with the database.
+- **Archive backup first**: Before an archive bucket is emptied, closed-year archives (`archives/`) are downloaded to `folio-vault-backup-<bucket>-<yyyyMMdd-HHmmss>-archives\` in the same folder, and a `database/folio.db.zst` left by a release that kept the vault in S3 is downloaded beside it. If a download fails, the bucket is kept, even with `-Force`. Pass `-SkipVaultBackup` to skip the exports and downloads on purpose.
 - **Typed confirmation**: Deleting the database requires typing its cluster id, and deleting an archive bucket its exact name, including with `-DeleteAll`. Only `-Force` skips this. A database matched only by its `Name` tag, not by the stack, is never deleted by `-DeleteAll` or `-Force`.
 - **Reused buckets are protected**: A bucket attached through `ExistingVaultBucketName` predates the stack and is never selected by `-DeleteAll` or `-Force`; it can only be deleted interactively.
 - **Cognito user pool**: The stack retains the pool with deletion protection on. When you choose to delete it (or use `-DeleteAll` / `-Force`), the script turns deletion protection off and deletes the pool with all of its users. Users must then be re-invited and re-enrol MFA. A pool matched only by name, not by the stack, is never deleted by `-DeleteAll` or `-Force`.
@@ -714,21 +714,24 @@ For a single household the deployment typically costs a few dollars a month:
 
 **Export and import** (any install; on AWS, set `DSQL_ENDPOINT` and use credentials allowed `dsql:DbConnectAdmin`):
 
+Exports are unencrypted copies of your financial data, so keep them outside the repository folder.
+
 ```powershell
 cd backend
-uv run python -m app.cli export ..\folio-backup.db.zst   # local Postgres (DATABASE_URL)
+New-Item -ItemType Directory -Force "$HOME\Folio-backups" | Out-Null
+uv run python -m app.cli export "$HOME\Folio-backups\folio-backup.db.zst"   # local Postgres (DATABASE_URL)
 
 $env:DSQL_ENDPOINT = "<DatabaseEndpoint output>"
-uv run python -m app.cli export ..\folio-backup.db.zst   # the AWS database, as its admin role
+uv run python -m app.cli export "$HOME\Folio-backups\folio-backup.db.zst"   # the AWS database, as its admin role
 
-uv run python scripts/vault_zstd.py decompress ..\folio-backup.db.zst ..\folio-backup.db   # open in a SQLite tool
+uv run python scripts/vault_zstd.py decompress "$HOME\Folio-backups\folio-backup.db.zst" "$HOME\Folio-backups\folio-backup.db"   # open in a SQLite tool
 ```
 
 `python -m app.cli import <file>.db.zst` loads an export into a freshly migrated database (it replaces the default categories and rules, and refuses a database that already has transactions or other rows). Import before anyone signs in. Use it to restore after a teardown, or to move a household between Docker and AWS.
 
 **Restore from AWS Backup**: AWS Backup restores a recovery point into a **new** cluster (console: AWS Backup > Backup vaults > `folio-<env>-<region>` > the recovery point > Restore). Then either point the app at it, or export from the new cluster and import into the stack's own database:
 
-1. Export from the restored cluster: `$env:DSQL_ENDPOINT = "<restored cluster endpoint>"; uv run python -m app.cli export ..\restore.db.zst`.
+1. Export from the restored cluster (create the `Folio-backups` folder first, as above): `$env:DSQL_ENDPOINT = "<restored cluster endpoint>"; uv run python -m app.cli export "$HOME\Folio-backups\restore.db.zst"`.
 2. Empty the stack's database and import. One way is to delete the stack's cluster (`teardown.ps1`, which exports it first), deploy again (a new, empty, migrated database), then run `import` against the new `DatabaseEndpoint` before anyone signs in.
 
 Expect any edit made between the recovery point and now to be lost.
