@@ -1,7 +1,9 @@
 """Finding the security a typed or imported symbol means."""
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models.investment import AssetClass, Security
+from app.core.visibility import detail_scope, is_restricted, unrestricted
+from app.models.investment import AssetClass, Holding, Security
 from app.services.investments.symbols import quote_candidates
 
 # Uninvested cash in an account is held as a position in one of these, valued
@@ -12,6 +14,22 @@ CASH_SYMBOL_PREFIX = "$"
 
 def cash_symbol(currency: str) -> str:
     return f"{CASH_SYMBOL_PREFIX}{currency.strip().upper()}"
+
+
+def hidden_security_ids(db: Session) -> set[str]:
+    """Securities held only in accounts the viewer can't see in detail.
+
+    Naming one would reveal what those accounts hold. Securities nobody holds
+    are neutral reference data. (Holding rows are filtered to visible accounts
+    by the request's viewer.)
+    """
+    if not is_restricted():
+        return set()
+    with detail_scope():
+        visible = set(db.scalars(select(Holding.security_id).distinct()))
+    with unrestricted():
+        held_anywhere = set(db.scalars(select(Holding.security_id).distinct()))
+    return held_anywhere - visible
 
 
 def find_security(db: Session, symbol: str, currency: str | None = None) -> Security | None:

@@ -174,7 +174,10 @@ async def oauth_revoke(request: Request, db: Session = Depends(get_db)):
     else:
         form = await request.form()
         token = str(form.get("token") or "")
-    revoke_token(db, token)
+    try:
+        revoke_token(db, token)
+    except OAuthError as exc:
+        return _oauth_error_response(exc)
     return Response(status_code=status.HTTP_200_OK, headers={"Cache-Control": "no-store"})
 
 

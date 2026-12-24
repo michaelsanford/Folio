@@ -4,6 +4,10 @@ import React from "react";
 import { App, startupPolicy } from "./App";
 import { api, ApiError } from "./services/api";
 import { emitWriteConflict, notify } from "./services/notifications";
+import { getAvatarPref, setAvatarPref } from "./utils/avatarPref";
+import { getHiddenAccounts, setHiddenAccounts } from "./utils/dashboardFilter";
+import { getSession } from "./utils/session";
+import { setTableColumns } from "./utils/tableColumnsPref";
 import type { BootstrapResponse } from "./types";
 
 vi.mock("./components/common/LazyChart", () => ({
@@ -278,5 +282,188 @@ describe("App start-up", () => {
     }
 
     await waitFor(() => expect(screen.getAllByText("RBC Chequing").length).toBeGreaterThan(0));
+  });
+});
+
+describe("App when one person follows another on the same tab", () => {
+  const person = (key: string, name: string, account: string): BootstrapResponse => ({
+    ...bootstrap,
+    accounts: [{ ...bootstrap.accounts[0], id: `acc-${key}`, name: account }],
+    me: {
+      user_key: key,
+      email: `${key}@example.com`,
+      display_name: name,
+      role: "OWNER",
+      can_edit: true,
+      member_id: null,
+      needs_welcome: false,
+      can_manage_people: false,
+      shared_household: true,
+    } as BootstrapResponse["me"],
+    preferences: { preferences: {}, updated_at: null },
+  });
+  const alex = person("alex", "Alex", "Alex Chequing");
+  const blair = person("blair", "Blair", "Blair Savings");
+
+  const json = (code: number, body: unknown) =>
+    new Response(JSON.stringify(body), { status: code, headers: { "Content-Type": "application/json" } });
+
+  /** A small server: who the cookie belongs to, and answers that can be held back. */
+  let signedInAs: BootstrapResponse | null;
+  let bootstrapGate: Promise<void> | null;
+  let saved: { by: string; body: Record<string, unknown> }[];
+
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    setHiddenAccounts([]);
+    setAvatarPref(null);
+    setTableColumns({});
+    signedInAs = alex;
+    bootstrapGate = null;
+    saved = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const as = signedInAs;
+        const status = { authenticated: !!as, auth_required: true, auth_mode: "master_password", cognito_enabled: false };
+        if (url === "/api/auth/status") return json(200, status);
+        if (url === "/api/auth/login") {
+          signedInAs = blair;
+          return json(200, { access_token: "blair-token" });
+        }
+        if (url === "/api/auth/logout") {
+          signedInAs = null;
+          return new Response(null, { status: 204 });
+        }
+        if (url === "/api/auth/refresh") return json(as ? 200 : 401, {});
+        if (url.startsWith("/api/bootstrap")) {
+          if (bootstrapGate) await bootstrapGate;
+          return as ? json(200, as) : json(401, { detail: "Unauthorized" });
+        }
+        if (!as) return json(401, { detail: "Unauthorized" });
+        if (url === "/api/me/preferences" && init?.method === "PUT") {
+          saved.push({ by: as.me!.user_key, body: JSON.parse(String(init.body)) });
+          return json(200, { preferences: {}, updated_at: "2026-11-24T00:00:00Z" });
+        }
+        if (url.startsWith("/api/accounts")) return json(200, as.accounts);
+        return json(200, as.analytics);
+      })
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    localStorage.clear();
+    setHiddenAccounts([]);
+    setAvatarPref(null);
+    setTableColumns({});
+  });
+
+  const waitForText = (text: string) =>
+    waitFor(() => expect(screen.getAllByText(text).length).toBeGreaterThan(0), { timeout: 5000 });
+
+  /** Alex signs in and makes some choices of their own. */
+  const alexAtWork = async () => {
+    render(<App />);
+    await waitForText("Alex Chequing");
+    act(() => {
+      setHiddenAccounts(["acc-alex"]);
+      setAvatarPref({ style: "glyph", glyph: "Leaf", tint: 2 });
+      setTableColumns({ ledger: ["notes"] });
+    });
+  };
+
+  const expire = async () => {
+    signedInAs = null;
+    await act(async () => {
+      await api.getAccounts().catch(() => {});
+    });
+    await screen.findByLabelText("Master passphrase");
+  };
+
+  const blairSignsIn = async () => {
+    fireEvent.change(screen.getByLabelText("Master passphrase"), { target: { value: "a long passphrase" } });
+    await act(async () => {
+      fireEvent.submit(screen.getByLabelText("Master passphrase").closest("form")!);
+    });
+  };
+
+  const leave = {
+    "the session expires": expire,
+    "they sign out": async () => {
+      await act(async () => {
+        fireEvent.click(screen.getAllByRole("button", { name: "Sign out" })[0]);
+      });
+      await screen.findByLabelText("Master passphrase");
+    },
+  };
+
+  it.each(Object.entries(leave))("shows nothing of the first person's after %s", async (_how, go) => {
+    await alexAtWork();
+    localStorage.setItem("folio:last-email", "alex@example.com");
+    localStorage.setItem("folio-theme", "nord");
+    await go();
+
+    expect(getSession().me).toBeNull();
+    expect(getHiddenAccounts()).toEqual([]);
+    expect(getAvatarPref()).toBeNull();
+    // Choices that belong to the device stay.
+    expect(localStorage.getItem("folio:last-email")).toBe("alex@example.com");
+    expect(localStorage.getItem("folio-theme")).toBe("nord");
+
+    let open = () => {};
+    bootstrapGate = new Promise((r) => (open = r));
+    await blairSignsIn();
+    // Until Blair's data arrives: no accounts of Alex's, and no claim that the vault is empty.
+    expect(screen.queryByText("Alex Chequing")).toBeNull();
+    expect(screen.queryByText("Welcome to Folio")).toBeNull();
+    expect(screen.queryByLabelText("Master passphrase")).toBeNull();
+
+    await act(async () => open());
+    await waitForText("Blair Savings");
+    expect(screen.queryByText("Alex Chequing")).toBeNull();
+  });
+
+  it("does not fill the next person's empty profile with the first person's choices", async () => {
+    await alexAtWork();
+    await expire();
+    await blairSignsIn();
+    await waitForText("Blair Savings");
+    await waitFor(() => expect(saved.some((s) => s.by === "blair")).toBe(true));
+    for (const { body } of saved.filter((s) => s.by === "blair")) {
+      expect(body.dashboard_hidden_account_ids).toEqual([]);
+      expect(body.avatar).toBeUndefined();
+      expect(body.table_columns).toBeUndefined();
+    }
+  });
+
+  it("drops a reply that belongs to the session that ended", async () => {
+    await alexAtWork();
+    // A reload of Alex's data is under way when the session expires.
+    let answerAlex = () => {};
+    bootstrapGate = new Promise((r) => (answerAlex = r));
+    act(() => emitWriteConflict());
+    await expire();
+
+    let answerBlair = () => {};
+    bootstrapGate = new Promise((r) => (answerBlair = r));
+    await blairSignsIn();
+    await act(async () => answerAlex());
+    expect(screen.queryByText("Alex Chequing")).toBeNull();
+    expect(screen.queryByText("Welcome to Folio")).toBeNull();
+    expect(getSession().me).toBeNull();
+
+    await act(async () => answerBlair());
+    await waitForText("Blair Savings");
+    expect(getSession().me?.user_key).toBe("blair");
+  });
+
+  it("clears personal choices left in a browser whose session is already over", async () => {
+    setAvatarPref({ style: "candles", seed: "abc123" });
+    signedInAs = null;
+    render(<App />);
+    await screen.findByLabelText("Master passphrase");
+    await waitFor(() => expect(getAvatarPref()).toBeNull());
   });
 });

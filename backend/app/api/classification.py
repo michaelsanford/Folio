@@ -36,6 +36,8 @@ def evaluate_transaction(
     3. Semantic Heuristics
     4. AWS Bedrock AI Recourse (if enabled)
     5. Fallback Unclassified
+
+    A preview: nothing is saved, not even a rule learned from an AI answer.
     """
     res = ClassificationEngine.classify_transaction(
         db=db,
@@ -46,6 +48,7 @@ def evaluate_transaction(
         enable_bedrock=req.enable_bedrock,
         min_confidence=req.min_confidence,
         notes=req.notes,
+        persist=False,
     )
     return ClassificationEvaluateResponse(
         matched=res.matched,
@@ -67,7 +70,7 @@ def evaluate_batch(
 ):
     """
     Evaluates a batch of transactions against the 4-tier waterfall with in-memory
-    optimizations and batched AWS Bedrock AI calls.
+    optimizations and batched AWS Bedrock AI calls. A preview: nothing is saved.
     """
     items = [t.model_dump() for t in req.transactions]
     results = ClassificationEngine.classify_batch(
@@ -75,6 +78,7 @@ def evaluate_batch(
         items=items,
         enable_bedrock=req.enable_bedrock,
         min_confidence=req.min_confidence,
+        persist=False,
     )
 
     tier_counts: dict[str, int] = {tier.value: 0 for tier in ClassificationTier}
@@ -165,6 +169,7 @@ def auto_classify_uncategorized(
             items=items,
             enable_bedrock=req.enable_bedrock,
             min_confidence=req.threshold,
+            persist=not req.dry_run,
         )
 
         with batched_commits(db) as batch:

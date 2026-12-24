@@ -1,14 +1,15 @@
 """Things one household member does must not leak private data to the others."""
-from datetime import datetime
+from datetime import UTC, date, datetime
 
 import pytest
 
+import app.services.investments.quote_fetcher as qf
 from app.services.categorization.rule_learning import auto_learn_rule, auto_learn_rules_bulk
 from app.models.account import Account, AccountType
 from app.models.app_user import AppUser
 from app.models.category import Category
 from app.models.household import HouseholdMember
-from app.models.investment import Holding, Security
+from app.models.investment import Holding, Lot, PriceQuote, Security
 from app.models.rule import CategorizationRule
 from app.models.transaction import Transaction, TransactionSplit
 from tests.test_people_and_roles import as_person  # noqa: F401 - fixture
@@ -154,6 +155,66 @@ def test_securities_list_hides_tickers_held_only_in_hidden_accounts(as_person, w
 
     alex = {s["symbol"] for s in as_person("alex-sub", "alex@example.com").get("/api/investments/securities").json()}
     assert {"SHARED1", "SECRET1", "BOTH1", "ORPHAN1"} <= alex
+
+
+@pytest.fixture
+def held(world, db_session):
+    """SECRET1 is held only in Alex's private account, SHARED1 in the joint one."""
+    for symbol, account in (("SHARED1", "Joint"), ("SECRET1", "Secret")):
+        sec = Security(symbol=symbol, currency="USD")
+        db_session.add(sec)
+        db_session.flush()
+        holding = Holding(account_id=world[account], security_id=sec.id)
+        db_session.add(holding)
+        db_session.flush()
+        db_session.add(Lot(holding_id=holding.id, trade_date=date(2025, 1, 2), quantity=1, cost_basis_cents=100))
+        db_session.add(PriceQuote(security_id=sec.id, as_of_date=date(2026, 1, 5), price_cents=1000, source="YAHOO"))
+    db_session.commit()
+    return world
+
+
+def test_prices_leave_out_symbols_held_only_in_hidden_accounts(as_person, held):
+    blair = as_person("blair-sub", "blair@example.com")
+    assert {p["symbol"] for p in blair.get("/api/investments/prices").json()} == {"SHARED1"}
+    assert blair.get("/api/investments/prices?symbol=SECRET1").json() == []
+    alex = as_person("alex-sub", "alex@example.com")
+    assert {p["symbol"] for p in alex.get("/api/investments/prices").json()} == {"SHARED1", "SECRET1"}
+
+
+@pytest.mark.parametrize("outcome", ["updated", "failed", "recent", "manual"])
+def test_refreshing_prices_does_not_name_hidden_holdings(as_person, held, db_session, monkeypatch, outcome):
+    fetched = []
+
+    def quote(symbol, *args, **kwargs):
+        fetched.append(symbol)
+        if outcome == "failed":
+            return None, "not found"
+        return qf.Quote(symbol=symbol, price=12.0, source="YAHOO", quoted_at=datetime.now(UTC), timezone="America/New_York"), None
+
+    monkeypatch.setattr(qf, "fetch_yahoo_quote", quote)
+    monkeypatch.setattr(qf, "fetch_tmx_quote", lambda *a, **k: (None, "not found"))
+    monkeypatch.setattr(qf, "fetch_boc_usdcad_rate", lambda *a, **k: None)
+    monkeypatch.setattr(qf, "should_fetch", lambda *a, **k: True)
+    if outcome in ("recent", "manual"):
+        today = datetime.now(UTC)
+        for sec in db_session.query(Security):
+            db_session.add(PriceQuote(
+                security_id=sec.id, as_of_date=today.date(), price_cents=1000,
+                source="MANUAL" if outcome == "manual" else "YAHOO", fetched_at=today,
+            ))
+        db_session.commit()
+
+    res = as_person("blair-sub", "blair@example.com").post("/api/investments/quotes/fetch-automated", json=None)
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert "SECRET1" not in res.text
+    assert "SHARED1" in res.text
+    assert body["updated_count"] + body["failed_count"] + body["skipped_count"] == 1
+    if outcome == "updated":
+        # Still refreshed for the person who holds it.
+        assert "SECRET1" in fetched
+        secret = db_session.query(Security).filter(Security.symbol == "SECRET1").one()
+        assert db_session.query(PriceQuote).filter(PriceQuote.security_id == secret.id, PriceQuote.price_cents == 1200).count() == 1
 
 
 # ------------------------------------------------------------------- PDF pages

@@ -37,6 +37,7 @@ from app.services.investments.market_hours import (
     trading_date,
 )
 from app.services.investments.performance import load_holdings, value_holdings
+from app.services.investments.securities import hidden_security_ids
 from app.services.investments.symbols import is_canadian_listing, quote_candidates, tmx_symbol
 from app.services.snapshots.balance_history import record_snapshot
 
@@ -483,6 +484,10 @@ def update_quotes_for_securities(
         clean = [s.strip().upper() for s in symbols if s.strip()]
         query = query.filter(Security.symbol.in_(clean) | Security.quote_symbol.in_(clean))
     securities = query.all()
+    # Every security is refreshed, but the answer (counts included) leaves out
+    # those held only in accounts the viewer can't see.
+    hidden_ids = hidden_security_ids(db)
+    hidden = {s.symbol for s in securities if s.id in hidden_ids}
 
     latest = _latest_quotes(db, [s.id for s in securities])
 
@@ -591,6 +596,13 @@ def update_quotes_for_securities(
 
     # Revalue all investment accounts to update balances and balance snapshots
     accounts_revalued, _ = revalue_accounts(db=db, as_of=as_of)
+
+    updated = [q for q in updated if q["symbol"] not in hidden]
+    failures = [f for f in failures if f["symbol"] not in hidden]
+    skipped_closed, skipped_recent, skipped_manual = (
+        [s for s in group if s not in hidden] for group in (skipped_closed, skipped_recent, skipped_manual)
+    )
+    timed_out = timed_out and (not hidden or any(f["reason"] == "timed out" for f in failures))
 
     skipped = sorted(set(skipped_closed + skipped_recent + skipped_manual))
     return {

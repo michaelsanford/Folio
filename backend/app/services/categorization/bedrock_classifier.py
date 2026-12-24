@@ -31,6 +31,10 @@ MAX_PARALLEL_CHUNKS = 4
 # (zero confidence), exactly like a failed chunk. Patched in tests.
 BATCH_DEADLINE_SECONDS = 20.0
 
+# Longest merchant name and explanation accepted from the model.
+MAX_PAYEE_LENGTH = 100
+MAX_REASONING_LENGTH = 500
+
 _client_lock = threading.Lock()
 _clients: dict[str, Any] = {}
 
@@ -120,6 +124,30 @@ def _omitted(reason: str) -> BedrockClassificationResult:
     )
 
 
+def _to_result(item: dict[str, Any]) -> BedrockClassificationResult:
+    """One model answer, checked: anything malformed counts as no answer."""
+    slug = item.get("category_slug")
+    confidence = item.get("confidence", 0.70)
+    if not isinstance(slug, str) or isinstance(confidence, bool):
+        return _omitted("AI returned an unusable answer for this transaction")
+    try:
+        confidence = float(confidence)
+    except (TypeError, ValueError):
+        confidence = -1.0
+    # Written so NaN fails too.
+    if not 0.0 <= confidence <= 1.0:
+        return _omitted("AI returned an unusable answer for this transaction")
+
+    payee = item.get("normalized_payee")
+    payee = " ".join(payee.split()) if isinstance(payee, str) else ""
+    return BedrockClassificationResult(
+        category_slug=slug,
+        confidence=confidence,
+        reasoning=str(item.get("reasoning") or "Classified by AI")[:MAX_REASONING_LENGTH],
+        normalized_payee=payee if 0 < len(payee) <= MAX_PAYEE_LENGTH else None,
+    )
+
+
 def _parse_results(raw_output: str, count: int) -> list[BedrockClassificationResult] | None:
     """Parse one chunk's model output; ``None`` means the whole chunk is unusable."""
     try:
@@ -140,14 +168,8 @@ def _parse_results(raw_output: str, count: int) -> list[BedrockClassificationRes
             slug = item.get("category_slug")
             if slug is None:
                 continue
-            result_obj = BedrockClassificationResult(
-                category_slug=str(slug),
-                confidence=float(item.get("confidence", 0.70)),
-                reasoning=str(item.get("reasoning", "Classified by AI")),
-                normalized_payee=item.get("normalized_payee"),
-            )
             if idx is not None and isinstance(idx, int):
-                indexed_results[idx] = result_obj
+                indexed_results[idx] = _to_result(item)
 
         if indexed_results:
             return [
@@ -158,14 +180,7 @@ def _parse_results(raw_output: str, count: int) -> list[BedrockClassificationRes
         results = []
         for item in parsed:
             if isinstance(item, dict) and "category_slug" in item:
-                results.append(
-                    BedrockClassificationResult(
-                        category_slug=str(item["category_slug"]),
-                        confidence=float(item.get("confidence", 0.70)),
-                        reasoning=str(item.get("reasoning", "Classified by AI")),
-                        normalized_payee=item.get("normalized_payee"),
-                    )
-                )
+                results.append(_to_result(item))
         return results[:count]
     except (TypeError, ValueError) as e:
         logger.warning("Error processing Bedrock classification results: %s", e)
