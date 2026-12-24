@@ -1,3 +1,6 @@
+from decimal import Decimal
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 from app.core.database import get_db
@@ -13,31 +16,39 @@ from app.schemas.goal import (
     EmergencyFundCalcResponse,
     CraSummaryResponse,
 )
+from app.services.fx import household_amount_cents, load_rates, unconverted
 from app.services.goals.cra_rules import calculate_emergency_fund, get_cra_contribution_summary
 
 router = APIRouter(prefix="/goals", tags=["Goals"])
 
 
-def _goal_context(goals: list[Goal], db: Session) -> tuple[dict[str, Account], set[str]]:
-    """Linked accounts (one IN lookup) and the visible account ids (one query) for ``goals``."""
+def _goal_context(goals: list[Goal], db: Session) -> tuple[dict[str, Account], set[str], dict[str, Decimal]]:
+    """Linked accounts (one IN lookup), the visible account ids and the exchange
+    rates (one query each) for ``goals``."""
     linked_ids = {g.linked_account_id for g in goals if g.linked_account_id}
     if not linked_ids:
-        return {}, set()
+        return {}, set(), {}
     accounts = {a.id: a for a in db.query(Account).filter(Account.id.in_(linked_ids)).all()}
-    return accounts, visible_account_ids(db)
+    return accounts, visible_account_ids(db), load_rates(db)
 
 
 def _to_goal_response(
     goal: Goal,
     db: Session,
-    context: tuple[dict[str, Account], set[str]] | None = None,
+    context: tuple[dict[str, Account], set[str], dict[str, Decimal]] | None = None,
 ) -> GoalResponse:
-    accounts, visible = context if context is not None else _goal_context([goal], db)
+    accounts, visible, rates = context if context is not None else _goal_context([goal], db)
     # If linked to an account, current balance is drawn from the account
+    no_rate_for: str | None = None
     if goal.linked_account_id:
         acc = accounts.get(goal.linked_account_id)
-        effective_current = float(acc.current_balance) if acc else 0.0
-        if acc and goal.type == GoalType.DEBT_PAYOFF and acc.type in LIABILITY_TYPES:
+        # The target is in the household currency, so the balance is converted.
+        missing = unconverted([acc.currency], rates) if acc else []
+        no_rate_for = missing[0] if missing else None
+        effective_current = (
+            float(from_cents(household_amount_cents(acc.current_balance_cents, acc.currency, rates))) if acc else 0.0
+        )
+        if acc and not missing and goal.type == GoalType.DEBT_PAYOFF and acc.type in LIABILITY_TYPES:
             # The target is the debt to clear and the balance is what is still
             # owed, so progress is what has been paid off so far.
             effective_current = max(0.0, float(from_cents(goal.target_amount_cents)) - effective_current)
@@ -55,6 +66,7 @@ def _to_goal_response(
         current_amount=float(from_cents(goal.current_amount_cents)) if goal.current_amount_cents is not None else None,
         effective_current_amount=round(effective_current, 2),
         progress_percentage=min(progress, 999.0),
+        unconverted_currency=no_rate_for if goal.linked_account_id in visible else None,
         target_date=goal.target_date,
         emergency_fund_months=goal.emergency_fund_months,
         excluded_category_ids=split_category_ids(goal.excluded_category_ids) or None,
@@ -71,12 +83,15 @@ def _to_goal_response(
 @router.get("", response_model=list[GoalResponse])
 def list_goals(
     owner_member_id: str | None = None,
+    goal_type: Annotated[GoalType | None, Query(alias="type")] = None,
     db: Session = Depends(get_db),
 ):
     """Lists all household savings and CRA tracking goals."""
     query = db.query(Goal)
     if owner_member_id:
         query = query.filter(Goal.owner_member_id == owner_member_id)
+    if goal_type:
+        query = query.filter(Goal.type == goal_type)
     goals = query.order_by(Goal.created_at.asc()).all()
     context = _goal_context(goals, db)
     return [_to_goal_response(g, db, context) for g in goals]

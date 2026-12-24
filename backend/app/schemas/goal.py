@@ -41,6 +41,8 @@ class GoalResponse(BaseModel):
     current_amount: float | None = None
     effective_current_amount: float
     progress_percentage: float
+    # The linked account's currency when it has no exchange rate, so its balance isn't counted.
+    unconverted_currency: str | None = None
     target_date: date | None = None
     emergency_fund_months: int | None = None
     excluded_category_ids: list[str] | None = None

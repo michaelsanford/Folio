@@ -820,6 +820,11 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                   {/* Target date and notes */}
                   <div className="mt-4 flex flex-col gap-1 text-sm text-sub">
                     {!g.linked_account_id && <div>Manual tracking, no linked account</div>}
+                    {g.unconverted_currency && (
+                      <div className="break-words">
+                        No exchange rate for {g.unconverted_currency} yet, so the linked balance isn't counted.
+                      </div>
+                    )}
 
                     {g.target_date && (
                       <div className="flex items-center gap-2">

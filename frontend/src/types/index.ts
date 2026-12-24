@@ -1044,6 +1044,8 @@ export interface Goal extends Attributed {
   current_amount: number;
   effective_current_amount: number;
   progress_percentage: number;
+  /** The linked account's currency when it has no exchange rate, so its balance isn't counted. */
+  unconverted_currency?: string | null;
   target_date?: string | null;
   emergency_fund_months?: number | null;
   excluded_category_ids?: string[] | null;

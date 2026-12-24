@@ -383,7 +383,8 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
         found.push(...res.items);
         if (res.items.length === 0 || found.length >= res.total) break;
       }
-      setDrilldownTransactions(found);
+      // As in the category's total: a linked transfer between own accounts isn't spending.
+      setDrilldownTransactions(found.filter((t) => !t.transfer_transaction_id));
     } catch (err) {
       if (requestId === latestDrilldown.current) setDrilldownError(errorMessage(err));
     } finally {
