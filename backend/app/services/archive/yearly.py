@@ -197,13 +197,17 @@ def archived_accounts(data: bytes) -> dict[str, ArchivedAccount]:
                 for account_id, member_id in conn.execute("SELECT account_id, member_id FROM account_owners"):
                     owners.setdefault(account_id, set()).add(member_id)
             # Without the column there is no telling who could see the account.
-            visibility = "visibility" if "visibility" in columns else "'UNKNOWN'"
+            query = (
+                "SELECT id, visibility FROM accounts"
+                if "visibility" in columns
+                else "SELECT id, 'UNKNOWN' FROM accounts"
+            )
             return {
                 account_id: ArchivedAccount(
                     household=value in (None, AccountVisibility.HOUSEHOLD.value),
                     owner_ids=frozenset(owners.get(account_id, ())),
                 )
-                for account_id, value in conn.execute(f"SELECT id, {visibility} FROM accounts")
+                for account_id, value in conn.execute(query)
             }
         finally:
             conn.close()
