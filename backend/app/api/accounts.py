@@ -13,7 +13,14 @@ from app.models.investment import Holding, InvestmentActivity, Lot
 from app.models.snapshot import AccountBalanceSnapshot
 from app.models.statement_file import StatementFile
 from app.models.transaction import Transaction, TransactionSplit
-from app.models.account import Account, AccountType, AccountVisibility, LoanCompounding, PaymentFrequency
+from app.models.account import (
+    LIABILITY_TYPES,
+    Account,
+    AccountType,
+    AccountVisibility,
+    LoanCompounding,
+    PaymentFrequency,
+)
 from app.models.loan_term import LoanPrepayment, LoanTerm
 from app.schemas.account import AccountCreate, AccountUpdate, AccountResponse
 from app.services.ledger.transactions import anchor_account_balance, recalculate_account_balances
@@ -299,6 +306,7 @@ def update_account(
     owner_ids = update_data.pop("owner_member_ids", None)
     visibility = update_data.pop("visibility", None)
     members, visibility = _check_ownership(db, actor, account, owner_ids, visibility)
+    was_liability = account.type in LIABILITY_TYPES
     if members is not None:
         account.owners = members
     if visibility is not None:
@@ -307,6 +315,8 @@ def update_account(
         setattr(account, field, value)
 
     reanchor = False
+    if (account.type in LIABILITY_TYPES) != was_liability:
+        reanchor = _keep_balance_across_sign_change(db, account)
     if account_in.current_term is not None and account.type in TERM_LOAN_TYPES:
         ct = account_in.current_term
         term = account.current_term
@@ -355,6 +365,21 @@ def update_account(
     db.commit()
     db.refresh(account)
     return account
+
+
+def _keep_balance_across_sign_change(db: Session, account: Account) -> bool:
+    """An account moved between something owned and something owed: the balance
+    the person entered keeps its value ("2,000" is then 2,000 owed), so the
+    anchor, stored in ledger sign, flips. True when the balance needs
+    recalculating."""
+    if account.balance_anchor_date is not None:
+        account.balance_anchor_cents = -(account.balance_anchor_cents or 0)
+        return True
+    with unrestricted():
+        has_transactions = db.query(Transaction.id).filter(Transaction.account_id == account.id).first() is not None
+    if not has_transactions and account.current_balance_cents:
+        anchor_account_balance(account, account.current_balance_cents)
+    return True
 
 
 @router.delete("/{account_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -430,8 +455,9 @@ def _delete_account_rows(db: Session, account: Account) -> None:
     db.query(Goal).filter(Goal.linked_account_id == account_id).update(
         {Goal.linked_account_id: None}, synchronize_session=False
     )
-    account.owners = []
-    db.commit()
+    # Left uncommitted, so the caller removes the account row (and with it the
+    # owner links) in the same commit: a conflict there can't leave a private
+    # account with no owner, visible to nobody.
     db.expire(account)
 
 
