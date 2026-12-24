@@ -65,10 +65,13 @@ def test_a_statement_with_very_long_text_and_bank_ids_imports(client, sample_che
 def test_blank_rule_patterns_are_refused_on_create_and_update(client, db_session, pattern):
     category = db_session.query(Category).first()
     body = {"category_id": category.id, "pattern": pattern}
-    assert client.post("/api/rules", json=body).status_code == 422
+    response = client.post("/api/rules", json=body)
+    assert response.status_code == 422
     rule = client.post("/api/rules", json={**body, "pattern": "CORNER SHOP"}).json()
-    assert client.put(f"/api/rules/{rule['id']}", json={"pattern": pattern}).status_code == 422
-    assert client.put(f"/api/rules/{rule['id']}", json={"pattern": ""}).status_code == 422
+    response = client.put(f"/api/rules/{rule['id']}", json={"pattern": pattern})
+    assert response.status_code == 422
+    response = client.put(f"/api/rules/{rule['id']}", json={"pattern": ""})
+    assert response.status_code == 422
 
 
 def _pdf(content: bytes) -> bytes:
