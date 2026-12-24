@@ -1,11 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import React from "react";
 import { BudgetingView } from "./BudgetingView";
 import { ThemeProvider } from "../../context/ThemeContext";
 import { api } from "../../services/api";
 import { mockViewport } from "../../test/viewport";
-import type { Budget, Category } from "../../types";
+import type { Budget, Category, Transaction } from "../../types";
 
 vi.mock("../common/LazyChart", () => ({
   LazyChart: ({ ariaLabel }: { ariaLabel: string }) => <div data-testid="mock-chart" aria-label={ariaLabel} />,
@@ -147,5 +147,103 @@ describe("Budget states and accessibility", () => {
     expect(screen.getByRole("heading", { level: 1, name: "Budget" })).toBeDefined();
     unmount();
     expect(document.title).toBe("Before");
+  });
+});
+
+describe("Budget month and category details", () => {
+  beforeEach(() => {
+    mockViewport("desktop");
+    vi.useFakeTimers({ now: new Date(2026, 11, 15), toFake: ["Date"] });
+    vi.spyOn(api, "getBudget").mockResolvedValue(budget);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const monthBudget = (month: number, name: string): Budget => ({
+    ...budget,
+    id: `budget-${month}`,
+    month,
+    items: [{ category_id: name, planned_amount: 100, actual_amount: 10, remaining_amount: 90 }],
+  });
+  const rows = () => document.querySelector("table")?.textContent ?? "";
+
+  it("clears the old month at once and drops its late reply", async () => {
+    renderView();
+    await waitFor(() => expect(rows()).toContain("Rent"));
+    const replies = new Map<number, (b: Budget) => void>();
+    vi.mocked(api.getBudget).mockImplementation((_y, m) => new Promise((r) => replies.set(m!, r)));
+
+    fireEvent.click(screen.getByRole("button", { name: "Previous month" }));
+    expect(rows()).toBe("");
+    fireEvent.click(screen.getByRole("button", { name: "Previous month" }));
+    await act(async () => replies.get(10)!(monthBudget(10, "cat-rent")));
+    await act(async () => replies.get(11)!(monthBudget(11, "cat-groceries")));
+    expect(rows()).toContain("Rent");
+    expect(rows()).not.toContain("Groceries");
+  });
+
+  it("does not bring a month back when a save there finishes after moving on", async () => {
+    let finish: () => void = () => {};
+    vi.spyOn(api, "upsertBudgetItem").mockReturnValue(new Promise((r) => (finish = () => r({} as never))));
+    renderView();
+    await waitFor(() => expect(rows()).toContain("Groceries"));
+    fireEvent.click(screen.getByRole("button", { name: /Edit the Groceries target/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Save the Groceries target" }));
+    vi.mocked(api.getBudget).mockResolvedValue(monthBudget(11, "cat-rent"));
+    fireEvent.click(screen.getByRole("button", { name: "Previous month" }));
+    await waitFor(() => expect(rows()).toContain("Rent"));
+    await act(async () => finish());
+    expect(vi.mocked(api.getBudget).mock.calls.at(-1)).toEqual([2026, 11]);
+  });
+
+  it("names currencies left out of the figures", async () => {
+    vi.mocked(api.getBudget).mockResolvedValue({ ...budget, unconverted_currencies: ["USD"] });
+    renderView();
+    expect(await screen.findByText("Not included: amounts in USD (no exchange rate yet).")).toBeDefined();
+  });
+
+  const purchase = (id: string, amount: number, split = amount): Transaction => ({
+    id,
+    account_id: "acc-1",
+    transaction_date: "2026-12-05T00:00:00",
+    raw_payee: `SHOP ${id}`,
+    amount,
+    currency: "CAD",
+    status: "CLEARED",
+    created_at: "2026-12-05T00:00:00Z",
+    updated_at: "2026-12-05T00:00:00Z",
+    splits: [
+      { category_id: "cat-groceries", amount: split },
+      ...(split === amount ? [] : [{ category_id: "cat-rent", amount: amount - split }]),
+    ],
+  });
+
+  it("lists every transaction, with the category's share of a split and refunds as refunds", async () => {
+    const all = [
+      purchase("whole", -20),
+      purchase("part", -100, -30),
+      purchase("back", 15),
+      ...Array.from({ length: 220 }, (_, i) => purchase(`n${i}`, -1)),
+    ];
+    const get = vi.spyOn(api, "getTransactions").mockImplementation(async (params) => {
+      const { page = 1, page_size = 50 } = params!;
+      return { items: all.slice((page - 1) * page_size, page * page_size), total: all.length, page, page_size };
+    });
+    renderView();
+    await waitFor(() => expect(rows()).toContain("Groceries"));
+    fireEvent.click(screen.getByRole("button", { name: /transactions.*Groceries|Groceries.*transactions/i }));
+    const dialog = await screen.findByRole("dialog", { name: /transactions/ });
+    expect(await within(dialog).findByText("223")).toBeDefined();
+    expect(get.mock.calls[0][0]).toMatchObject({ start_date: "2026-12-01", end_date: "2026-12-31T23:59:59" });
+
+    const row = (id: string) => within(dialog).getByText(`SHOP ${id}`, { selector: ".text-main" }).closest("li")!;
+    expect(row("whole").querySelector(".money")!.textContent).toBe("$20.00");
+    expect(row("part").querySelector(".money")!.textContent).toBe("$30.00");
+    expect(row("part").textContent).toContain("Part of $100.00");
+    expect(row("back").querySelector(".money")!.textContent).toBe("+$15.00");
+    expect(row("back").textContent).toContain("Refund");
   });
 });
