@@ -57,7 +57,6 @@ _AMOUNT = (
 )
 # The description, the amount and, on some statements, the running balance.
 _AMOUNTS_AT_END_RE = re.compile(rf"^(.*?\S)??\s*(?<!\S)({_AMOUNT})(?:\s+({_AMOUNT}))?\s*$", re.IGNORECASE)
-_MONEY_RE = re.compile(rf"(?<!\S){_AMOUNT}(?!\S)", re.IGNORECASE)
 
 # A row that states a balance, as opposed to a shop with "balance" in its name.
 _BALANCE_ROW_RE = re.compile(
