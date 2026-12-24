@@ -23,7 +23,7 @@ from app.core.batching import update_in_batches
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.db_retry import is_write_conflict, retry_on_conflict
-from app.core.period_lock import locked_before, open_period
+from app.core.period_lock import PeriodClosedError, locked_before, open_period
 from app.core.visibility import unrestricted
 from app.models.account import INVESTMENT_ACCOUNT_TYPES, Account, AccountType, LoanCompounding
 from app.models.category import Category
@@ -732,7 +732,7 @@ def commit_ingestion_batch(
         if request is not None:
             # What follows is derived data; a replay would only repeat the import.
             request.state.no_replay = True
-    except HTTPException:
+    except (HTTPException, PeriodClosedError):
         db.rollback()
         _settle_partial_import()
         raise

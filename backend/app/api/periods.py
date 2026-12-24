@@ -8,6 +8,7 @@ anyone signed in can see which years are closed and download an archive.
 from __future__ import annotations
 
 import logging
+import time
 from datetime import date, datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -16,7 +17,7 @@ from pydantic import BaseModel
 from sqlalchemy import extract, func, select
 from sqlalchemy.orm import Session
 
-from app.core import clock
+from app.core import clock, period_lock
 from app.core.actor import Actor, attribution_labels, require_owner
 from app.core.database import get_db
 from app.core.log_safety import safe
@@ -128,6 +129,8 @@ def close_year(
     row.reopened_at = None
     row.reopened_by = None
     db.commit()
+    # A change that passed its last check just before the lock is still landing.
+    time.sleep(period_lock.SETTLE_SECONDS)
 
     try:
         # Complete whoever closes it: the archive is the household's record.
