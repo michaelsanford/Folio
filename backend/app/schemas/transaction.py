@@ -83,7 +83,7 @@ class TransactionListResponse(BaseModel):
 class BatchCategorizeRequest(BaseModel):
     transaction_ids: list[str]
     category_id: str
-    normalized_payee: str | None = None
+    normalized_payee: str | None = Field(None, max_length=255)
     create_rule: bool = False
     rule_pattern: str | None = None
 

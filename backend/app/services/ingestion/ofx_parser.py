@@ -1,3 +1,4 @@
+import hashlib
 import io
 import logging
 import re
@@ -5,6 +6,7 @@ from datetime import datetime
 from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.models.account import Account, AccountType
+from app.models.transaction import Transaction
 from app.schemas.ingestion import (
     DetectedAccountPreview,
     ParsedRowError,
@@ -52,6 +54,14 @@ def _safe_getattr(obj: object, attr: str) -> object | None:
         return getattr(obj, attr, None)
     except Exception:
         return None
+
+
+def _fitid_hash(fitid: str) -> str:
+    """The bank's row id as an import fingerprint. One too long for the column
+    is hashed, with a marker so the commit doesn't take it for a content hash."""
+    if len(fitid) <= Transaction.import_hash.type.length:
+        return fitid
+    return "x" + hashlib.sha256(fitid.encode("utf-8")).hexdigest()[:63]
 
 
 def _ofx_amount(raw: str) -> float | None:
@@ -262,7 +272,7 @@ def _build_single_account_ofx_preview(
         stmt_currency = stmt["currency"]
         for iso_date, dt_obj, amt, payee, fitid in stmt["transactions"]:
             item_hash, ordinal = (
-                (fitid, None) if fitid else sequencer.next_entry(account_id, iso_date, amt, payee)
+                (_fitid_hash(fitid), None) if fitid else sequencer.next_entry(account_id, iso_date, amt, payee)
             )
             hashes.append(item_hash)
 
@@ -383,7 +393,7 @@ def _build_auto_detected_ofx_preview(
 
         for iso_date, dt_obj, amt, payee, fitid in stmt["transactions"]:
             item_hash, ordinal = (
-                (fitid, None) if fitid else sequencer.next_entry(hash_scope, iso_date, amt, payee)
+                (_fitid_hash(fitid), None) if fitid else sequencer.next_entry(hash_scope, iso_date, amt, payee)
             )
             if matched_id:
                 hashes_by_matched_account.setdefault(matched_id, []).append(item_hash)

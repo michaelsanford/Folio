@@ -433,6 +433,8 @@ def _create_account(
 # Rows saved per database transaction. Each row is a transaction plus its split,
 # so a batch stays well under the serverless database's 3,000-row limit.
 IMPORT_BATCH_ROWS = 1000
+# A row's note is also its split's memo, a shorter column.
+MEMO_LENGTH = TransactionSplit.memo.type.length
 TRANSACTION_ROW_BUDGET = 2500
 
 
@@ -691,7 +693,7 @@ def commit_ingestion_batch(
                 TransactionSplit(
                     category_id=cat_id,
                     amount=float(item.amount),
-                    memo=item.notes,
+                    memo=item.notes[:MEMO_LENGTH] if item.notes else item.notes,
                 )
             )
 
