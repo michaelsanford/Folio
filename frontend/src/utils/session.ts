@@ -23,6 +23,7 @@ const EMPTY: SessionState = Object.freeze({
 });
 
 let current: SessionState = EMPTY;
+let epoch = 0;
 const listeners = new Set<() => void>();
 
 export const getSession = (): SessionState => current;
@@ -42,7 +43,14 @@ export const setSession = (
   listeners.forEach((l) => l());
 };
 
+/**
+ * Changes each time a session ends. Work started in one session compares it
+ * before using a reply, which may arrive after someone else has signed in.
+ */
+export const sessionEpoch = (): number => epoch;
+
 export const clearSession = (): void => {
+  epoch += 1;
   current = EMPTY;
   listeners.forEach((l) => l());
 };

@@ -22,7 +22,8 @@ import { usePreferencesSync } from "./hooks/usePreferencesSync";
 import { useHiddenAccounts } from "./hooks/useHiddenAccounts";
 import { setHiddenAccounts } from "./utils/dashboardFilter";
 import { takeInitialView } from "./utils/initialView";
-import { clearSession, setSession } from "./utils/session";
+import { clearPersonalPrefs } from "./utils/personalPrefs";
+import { clearSession, sessionEpoch, setSession } from "./utils/session";
 import { useCanEdit, useSession } from "./hooks/useSession";
 import { WelcomeDialog } from "./components/household/WelcomeDialog";
 import { ShellLoading, StartupSplash, RETURNING_SPLASH_DELAY_MS } from "./components/common/StartupSplash";
@@ -238,7 +239,10 @@ function AppContent() {
         const status = await api.auth.getStatus();
         const mode = status.auth_mode || "master_password";
         if (status.authenticated) writeSessionHint({ auth_mode: mode });
-        else clearSessionHint();
+        else {
+          clearSessionHint();
+          if (status.auth_required) clearPersonalPrefs();
+        }
         setAuthStatus({
           authenticated: status.authenticated,
           auth_required: status.auth_required,
@@ -275,6 +279,7 @@ function AppContent() {
   }, []);
 
   const loadAllData = useCallback(async () => {
+    const epoch = sessionEpoch();
     try {
       applyBootstrap(await api.getBootstrap(hiddenRef.current));
     } catch (err) {
@@ -282,7 +287,8 @@ function AppContent() {
       // A 401 has already switched to the sign-in screen; anything else is worth saying.
       if (!(err instanceof ApiError && err.status === 401)) setLoadFailed(true);
     } finally {
-      setIsLoading(false);
+      // If the session ended meanwhile, the next one is still loading.
+      if (epoch === sessionEpoch()) setIsLoading(false);
     }
   }, [applyBootstrap]);
 
@@ -344,17 +350,42 @@ function AppContent() {
     // analyticsAttempt: Retry runs it again.
   }, [activeTab, isAnalyticsStale, analyticsKey, analyticsAttempt]);
 
+  /**
+   * The session is over, whether it expired or the person signed out: forget
+   * everything of theirs, since someone else may sign in on this tab next. The
+   * data counts as loading until the next person's has arrived.
+   */
+  const endSession = useCallback(() => {
+    clearSession();
+    clearSessionHint();
+    setAuthStatus((prev) => ({
+      ...prev,
+      authenticated: false,
+      auth_required: true,
+      is_loading: false,
+      confirmed: true,
+    }));
+    setAccounts([]);
+    setCategories([]);
+    setHouseholdMembers([]);
+    setAnalytics(null);
+    setAnalyticsError(null);
+    setIsAnalyticsStale(false);
+    setProfilePrefs(undefined);
+    setIsLoading(true);
+    setLoadFailed(false);
+    setIsHouseholdModalOpen(false);
+    setWelcomeSkipped(false);
+    try {
+      sessionStorage.removeItem(WELCOME_SKIPPED_KEY);
+    } catch {
+      // Private mode: nothing was stored.
+    }
+    clearPersonalPrefs();
+  }, []);
+
   useEffect(() => {
-    setOnUnauthorized(() => {
-      clearSessionHint();
-      setAuthStatus((prev) => ({
-        ...prev,
-        authenticated: false,
-        auth_required: true,
-        is_loading: false,
-        confirmed: true,
-      }));
-    });
+    setOnUnauthorized(endSession);
     void checkAuth();
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- mount-only startup auth check; checkAuth is re-run explicitly via retry/unlock
   }, []);
@@ -381,18 +412,7 @@ function AppContent() {
     } catch {
       // Clear local session state even if server logout fails
     }
-    setAccounts([]);
-    setCategories([]);
-    setHouseholdMembers([]);
-    setAnalytics(null);
-    setProfilePrefs(undefined);
-    clearSession();
-    clearSessionHint();
-    setAuthStatus((prev) => ({
-      ...prev,
-      authenticated: false,
-      auth_required: true,
-    }));
+    endSession();
   };
 
   const showStartupSplash = !splashExited || authStatus.unreachable;

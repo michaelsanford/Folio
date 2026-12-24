@@ -12,6 +12,7 @@ import {
   errorMessage,
   reportError,
 } from "./api";
+import { clearSession } from "../utils/session";
 import { onWriteConflict, subscribeToNotifications } from "./notifications";
 
 describe("API Service Auth and Storage Helpers", () => {
@@ -370,5 +371,52 @@ describe("session refresh on 401", () => {
     await expect(api.auth.getStatus()).rejects.toMatchObject({ status: 401 });
     expect(urls()).toEqual(["/api/auth/status"]);
     expect(unauthorized).not.toHaveBeenCalled();
+  });
+});
+
+describe("requests from a session that has ended", () => {
+  const fetchMock = vi.fn();
+  const onUnauthorized = vi.fn();
+  beforeEach(() => {
+    fetchMock.mockReset();
+    onUnauthorized.mockReset();
+    vi.stubGlobal("fetch", fetchMock);
+    setOnUnauthorized(onUnauthorized);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    setOnUnauthorized(() => {});
+  });
+
+  it.each([200, 401, 409])("ignores a late %i reply", async (status) => {
+    let answer: (r: Response) => void = () => {};
+    fetchMock.mockReturnValueOnce(new Promise((r) => (answer = r)));
+    const reload = vi.fn();
+    const unsubscribe = onWriteConflict(reload);
+    const pending = api.getAccounts();
+    clearSession(); // signed out; someone else may be signed in by now
+    answer(jsonResponse(status, { detail: { code: "write_conflict", message: "x" } }));
+    await expect(pending).rejects.toMatchObject({ status: 401, reported: true });
+    unsubscribe();
+    // It neither signs the new person out nor reloads or repeats anything.
+    expect(onUnauthorized).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not repeat a waiting save as the next person", async () => {
+    vi.useFakeTimers();
+    try {
+      fetchMock.mockResolvedValueOnce(jsonResponse(429, { detail: "Slow down" }, { "Retry-After": "2" }));
+      const pending = api.preferences.put({ theme: "nord" });
+      const outcome = expect(pending).rejects.toMatchObject({ status: 401 });
+      await vi.advanceTimersByTimeAsync(1000);
+      clearSession();
+      await vi.advanceTimersByTimeAsync(2000);
+      await outcome;
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

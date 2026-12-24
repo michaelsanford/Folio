@@ -64,6 +64,7 @@ import type {
   McpTokenCreateResponse,
 } from "../types";
 import { emitWriteConflict, notify } from "./notifications";
+import { sessionEpoch } from "../utils/session";
 
 /** What a loan's payment would be, as the schedule computes it. */
 export interface LoanPaymentEstimateQuery {
@@ -299,12 +300,24 @@ function refreshSession(signal?: AbortSignal | null): Promise<boolean> {
 }
 
 /**
+ * Stops a request whose session has ended: its reply belongs to the person who
+ * left, and sending it again would act as whoever signed in since.
+ */
+function assertSameSession(epoch: number): void {
+  if (epoch === sessionEpoch()) return;
+  const error = new ApiError("You have been signed out.", 401);
+  error.reported = true;
+  throw error;
+}
+
+/**
  * Sends a request with auth, the retry policy, and the app-wide handling of 401,
  * 409 write conflicts and 403 role errors. Resolves with the successful
  * Response; throws ApiError for any other non-2xx status.
  */
 async function send(path: string, init: RequestInit = {}): Promise<Response> {
   const method = (init.method ?? "GET").toUpperCase();
+  const epoch = sessionEpoch();
 
   // Headers are built per call so a retry after a refresh reads the current token.
   const attemptRequest = async (): Promise<Response> => {
@@ -321,8 +334,10 @@ async function send(path: string, init: RequestInit = {}): Promise<Response> {
         method,
         headers,
       });
+      assertSameSession(epoch);
       if (attempt >= retryPolicy.maxAttempts || !isRetryable(r.status, method)) break;
       await sleep(retryDelayMs(attempt, r.headers.get("Retry-After")), init.signal);
+      assertSameSession(epoch);
     }
     return r;
   };
@@ -332,8 +347,10 @@ async function send(path: string, init: RequestInit = {}): Promise<Response> {
   const canRefresh = !path.startsWith("/auth/");
   // The access token lives an hour; the refresh cookie far longer. Renew quietly
   // and retry once before sending the person to the lock screen.
-  if (res.status === 401 && canRefresh && (await refreshSession(init.signal))) {
-    res = await attemptRequest();
+  if (res.status === 401 && canRefresh) {
+    const renewed = await refreshSession(init.signal);
+    assertSameSession(epoch);
+    if (renewed) res = await attemptRequest();
   }
 
   if (res.status === 401 && canRefresh) {
@@ -362,6 +379,7 @@ async function send(path: string, init: RequestInit = {}): Promise<Response> {
 }
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
+  const epoch = sessionEpoch();
   const res = await send(path, {
     ...options,
     headers: {
@@ -375,7 +393,9 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     return undefined as T;
   }
 
-  return res.json();
+  const body: T = await res.json();
+  assertSameSession(epoch);
+  return body;
 }
 
 /** `?exclude_account_id=a&exclude_account_id=b`, or "" when nothing is excluded. */

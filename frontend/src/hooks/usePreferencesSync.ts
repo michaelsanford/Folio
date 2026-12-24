@@ -41,7 +41,9 @@ const fromServerFormat = (p: NumberFormatPreferences): NumberFormatPrefs =>
  *
  * localStorage still paints the first frame (the sign-in screen included).
  * Once `enabled` (signed in), the profile copy is fetched and applied; if the
- * profile has none yet, this device's settings become its starting point.
+ * profile has none yet, this device's settings become its starting point. (The
+ * personal ones, such as the avatar, are cleared when a session ends, so they
+ * never come from someone else.)
  * After that every change is saved, debounced so a burst of changes is one
  * request. A failed save is silent and retried with the next change.
  *
