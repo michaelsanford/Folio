@@ -10,11 +10,13 @@ from app.core import clock
 from app.core.database import get_db
 from app.core.visibility import detail_scope
 from app.core.money import from_cents
+from app.models.account import Account
 from app.models.budget import Budget, BudgetItem
 from app.models.category import Category, CategoryType
 from app.models.transaction import Transaction, TransactionSplit
 from app.services.analytics.classification import split_kind_case
 from app.services.budgeting.rollover_engine import calculate_rollovers_cents
+from app.services.fx import household_amount_cents, load_rates, unconverted
 from app.schemas.budget import (
     BudgetCreate,
     BudgetUpdate,
@@ -28,6 +30,13 @@ router = APIRouter(prefix="/budgets", tags=["Budgets"])
 
 
 _BUDGET_NAMESPACE = uuid.UUID("6f1d8a52-3c47-4e0b-9b8e-2d5a7c9e4f13")
+
+
+def check_month(year: int, month: int) -> None:
+    """Refuse a month no budget can be for. Rows from before this check may
+    still hold one, so it also guards budgets looked up by id."""
+    if not (2000 <= year <= 2100 and 1 <= month <= 12):
+        raise HTTPException(status_code=422, detail="Year must be 2000-2100 and month 1-12.")
 
 
 def budget_id_for(year: int, month: int) -> str:
@@ -57,6 +66,8 @@ def _virtual_budget_months() -> dict[str, tuple[int, int]]:
 def _find_budget(db: Session, budget_id: str, *, create: bool) -> Budget | None:
     """Look a budget up by id, materializing a not-yet-saved month on writes."""
     budget = db.query(Budget).filter(Budget.id == budget_id).first()
+    if budget:
+        check_month(budget.year, budget.month)
     if budget or not create:
         return budget
     ym = _virtual_budget_months().get(budget_id)
@@ -87,25 +98,28 @@ def _budget_response(db: Session, year: int, month: int, budget: Budget | None) 
         db.query(
             kind,
             TransactionSplit.category_id.label("category_id"),
+            Account.currency.label("currency"),
             func.sum(TransactionSplit.amount_cents).label("total_cents"),
         )
         .join(Transaction, TransactionSplit.transaction_id == Transaction.id)
+        .join(Account, Transaction.account_id == Account.id)
         .outerjoin(Category, TransactionSplit.category_id == Category.id)
         .filter(
             Transaction.transaction_date >= start_of_month,
             Transaction.transaction_date < end_of_month,
         )
-        .group_by(kind, TransactionSplit.category_id)
+        .group_by(kind, TransactionSplit.category_id, Account.currency)
         .all()
     )
 
+    rates = load_rates(db)
     # Exact integer cents throughout; converted to dollars only at the response.
     actuals_by_cat: dict[str, int] = {}
     income_cents = 0
     expense_cents = 0
 
     for row in rows:
-        total = row.total_cents or 0
+        total = household_amount_cents(row.total_cents or 0, row.currency, rates)
         if row.kind == "TRANSFER":
             continue
         if row.kind == "INCOME":
@@ -152,7 +166,7 @@ def _budget_response(db: Session, year: int, month: int, budget: Budget | None) 
                 present.add(cat.id)
 
     rollover_ids = [cid for _, cid, _, cat in lines if cat is not None and cat.is_rollover]
-    rollovers = calculate_rollovers_cents(db, rollover_ids, year, month)
+    rollovers = calculate_rollovers_cents(db, rollover_ids, year, month, rates)
 
     items_resp: list[BudgetItemResponse] = []
     for item_id, category_id, planned_cents, category in lines:
@@ -190,6 +204,7 @@ def _budget_response(db: Session, year: int, month: int, budget: Budget | None) 
         items=items_resp,
         total_actual_income=float(from_cents(income_cents)),
         total_actual_expense=float(from_cents(expense_cents)),
+        unconverted_currencies=unconverted((row.currency for row in rows if row.kind != "TRANSFER"), rates),
     )
 
 
@@ -229,8 +244,7 @@ def get_current_budget(db: Session = Depends(get_db)):
 @router.get("/{year}/{month}", response_model=BudgetResponse)
 def get_budget_by_month(year: int, month: int, db: Session = Depends(get_db)):
     """A month's budget. Read-only: an unsaved month is computed, not created."""
-    if not (2000 <= year <= 2100 and 1 <= month <= 12):
-        raise HTTPException(status_code=422, detail="Year must be 2000-2100 and month 1-12")
+    check_month(year, month)
     budget = db.query(Budget).filter(Budget.year == year, Budget.month == month).first()
     return _budget_response(db, year, month, budget)
 
@@ -285,6 +299,7 @@ def upsert_budget_item(
     db: Session = Depends(get_db),
 ):
     """Adds or updates a category budget target for a specific month and marks the category as budgeted."""
+    check_month(year, month)
     budget = (
         db.query(Budget)
         .options(selectinload(Budget.items))
@@ -323,6 +338,7 @@ def delete_budget_item(budget_id: str, category_id: str, db: Session = Depends(g
             raise HTTPException(status_code=404, detail="Budget not found")
         # A month that was never saved has no stored items to remove.
         return _budget_response(db, ym[0], ym[1], None)
+    check_month(budget.year, budget.month)
 
     item = db.query(BudgetItem).filter(BudgetItem.budget_id == budget_id, BudgetItem.category_id == category_id).first()
     if item:

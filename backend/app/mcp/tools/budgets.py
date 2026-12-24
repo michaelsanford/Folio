@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.api.budgets import (
     budget_id_for,
+    check_month,
     delete_budget_item as api_delete_budget_item,
     get_budget_by_month as api_get_budget,
     get_cash_flow_forecast as api_get_forecast,
@@ -24,11 +25,6 @@ from app.schemas.budget import BudgetItemCreate
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 WRITE_IDEMPOTENT = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 WRITE_DESTRUCTIVE = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=False)
-
-
-def _check_month(year: int, month: int) -> None:
-    if not (2000 <= year <= 2100 and 1 <= month <= 12):
-        raise ValueError("Year must be 2000-2100 and month 1-12.")
 
 
 def _month_budget(db: Session, year: int, month: int) -> Budget | None:
@@ -124,7 +120,7 @@ def register_budget_tools(mcp: MCPServer) -> None:
     )
     def remove_budget_item(year: int, month: int, category_id: str) -> dict[str, Any]:
         def work():
-            _check_month(year, month)
+            check_month(year, month)
             with mcp_db_session(write=True, totals=True) as (db, _principal):
                 budget = _month_budget(db, year, month)
                 if budget is None or all(it.category_id != category_id for it in budget.items):
@@ -151,8 +147,8 @@ def register_budget_tools(mcp: MCPServer) -> None:
         overwrite: bool = False,
     ) -> dict[str, Any]:
         def work():
-            _check_month(from_year, from_month)
-            _check_month(to_year, to_month)
+            check_month(from_year, from_month)
+            check_month(to_year, to_month)
             if (from_year, from_month) == (to_year, to_month):
                 raise ValueError("Source and destination are the same month.")
             with mcp_db_session(write=True, totals=True) as (db, _principal):

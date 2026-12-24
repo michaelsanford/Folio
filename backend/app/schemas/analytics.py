@@ -52,5 +52,5 @@ class DashboardAnalyticsResponse(BaseModel):
     category_spending: list[CategorySpendPoint]
     sankey: SankeyData
     # Currencies of included accounts with no stored rate: those amounts are
-    # added as they are, not converted.
+    # left out of every figure.
     unconverted_currencies: list[str] = []

@@ -1,7 +1,10 @@
-from datetime import date, datetime, timedelta
+from calendar import monthrange
+from datetime import date, timedelta
+from logging import getLogger
+
 from sqlalchemy.orm import Session, selectinload
 from app.core import clock
-from app.core.money import from_cents
+from app.core.money import from_cents, to_cents
 from app.models.account import REVOLVING_TYPES, Account, AccountType
 from app.schemas.budget import (
     CashFlowForecastEvent,
@@ -13,8 +16,9 @@ from app.services.loans.amortization import (
     generate_revolving_schedule,
 )
 from app.services.fx import household_amount_cents, load_rates, unconverted
-from app.services.analytics.engine import monthly_income_expense_cents
+from app.services.analytics.engine import average_monthly_cash_flow
 
+logger = getLogger("folio.forecast")
 
 LIQUID_ACCOUNT_TYPES = {
     AccountType.CHECKING,
@@ -33,6 +37,56 @@ LOAN_ACCOUNT_TYPES = {
 }
 
 
+# Default categories a loan's payments are filed under. Once the loan's own
+# schedule is in the forecast, spending in them would count the payments twice.
+LOAN_PAYMENT_SLUGS = {
+    AccountType.MORTGAGE: ("mortgage-principal", "mortgage-interest"),
+    AccountType.VEHICLE_LOAN: ("vehicle-loan-principal", "vehicle-loan-interest"),
+}
+ESCROW_SLUG = "escrow"
+
+# Everyday income and spending are averaged over this many complete months.
+AVERAGED_MONTHS = 3
+
+
+def _add_months(day: date, months: int, on_day: int) -> date:
+    """``on_day`` of the month ``months`` after ``day``'s, or its last day if shorter."""
+    index = day.year * 12 + day.month - 1 + months
+    year, month = index // 12, index % 12 + 1
+    return date(year, month, min(on_day, monthrange(year, month)[1]))
+
+
+def _month_end(day: date) -> date:
+    return _add_months(day, 0, 31)
+
+
+def _default_pay_date(today: date, pay_cycle: str) -> date:
+    """The next payday when none is given: the 15th or month end if paid twice
+    a month, otherwise Friday. Always after today, whose pay is in the balance."""
+    if pay_cycle == "SEMI_MONTHLY":
+        if today.day < 15:
+            return today.replace(day=15)
+        month_end = _month_end(today)
+        return month_end if today < month_end else _add_months(today, 1, 15)
+    return today + timedelta(days=(4 - today.weekday()) % 7 or 7)  # 4 = Friday
+
+
+def _pay_dates(first: date, today: date, end_date: date, pay_cycle: str) -> set[date]:
+    dates: set[date] = set()
+    cursor, step = first, 0
+    while cursor <= end_date:
+        if cursor >= today:
+            dates.add(cursor)
+        step += 1
+        if pay_cycle == "BI_WEEKLY":
+            cursor += timedelta(days=14)
+        elif pay_cycle == "SEMI_MONTHLY":  # 15th and last day of the month
+            cursor = _month_end(cursor) if cursor.day <= 15 else _add_months(cursor, 1, 15)
+        else:  # MONTHLY: counted from the first, so the 31st survives a short month
+            cursor = _add_months(first, step, first.day)
+    return dates
+
+
 def project_cash_flow(
     db: Session,
     days: int = 60,
@@ -43,7 +97,11 @@ def project_cash_flow(
     """
     Simulates day-by-day cash flow for the household over the requested horizon.
     Factors in Canadian bi-weekly or semi-monthly payroll cycles, scheduled mortgage
-    and vehicle loan amortization dates, and recurring envelope outflows.
+    and vehicle loan amortization dates, and everyday spending.
+
+    Pay (unless given) and everyday spending come from the average of the last
+    complete months (``average_monthly_cash_flow``). With no complete month yet
+    both are zero, and ``averaged_months`` is 0 so the page can say so.
     """
     today = clock.today()
     end_date = today + timedelta(days=days)
@@ -60,84 +118,87 @@ def project_cash_flow(
     )
     current_running_balance = float(from_cents(starting_balance_cents))
 
-    # This month's income and spending, computed directly (one grouped query).
-    income_cents, expenses_cents = monthly_income_expense_cents(db)
-
-    # 2. Estimate payroll if not provided ("NONE": no paycheque at all)
-    if pay_cycle == "NONE":
-        pay_amount = 0.0
-    elif pay_amount is None or pay_amount <= 0:
-        monthly_income = float(from_cents(income_cents))
-        if monthly_income > 0:
-            if pay_cycle == "BI_WEEKLY":
-                pay_amount = round((monthly_income * 12.0) / 26.0, 2)
-            elif pay_cycle == "SEMI_MONTHLY":
-                pay_amount = round(monthly_income / 2.0, 2)
-            else:
-                pay_amount = round(monthly_income, 2)
-        else:
-            pay_amount = 0.0
-
-    # Next pay date default: upcoming Friday or next day
-    if next_pay_date is None:
-        days_ahead = (4 - today.weekday()) % 7  # 4 = Friday
-        if days_ahead == 0:
-            days_ahead = 7
-        next_pay = today + timedelta(days=days_ahead)
-    else:
-        next_pay = next_pay_date
-
-    # Build scheduled pay dates
-    pay_dates: set[date] = set()
-    cursor_pay = next_pay
-    while pay_cycle != "NONE" and cursor_pay <= end_date:
-        if cursor_pay >= today:
-            pay_dates.add(cursor_pay)
-        if pay_cycle == "BI_WEEKLY":
-            cursor_pay += timedelta(days=14)
-        elif pay_cycle == "SEMI_MONTHLY":
-            # 15th and last day of month
-            if cursor_pay.day <= 15:
-                # Next is last day of current month
-                next_month = cursor_pay.month % 12 + 1
-                year_adj = cursor_pay.year + (1 if cursor_pay.month == 12 else 0)
-                cursor_pay = date(year_adj, next_month, 1) - timedelta(days=1)
-            else:
-                # Next is 15th of next month
-                next_month = cursor_pay.month % 12 + 1
-                year_adj = cursor_pay.year + (1 if cursor_pay.month == 12 else 0)
-                cursor_pay = date(year_adj, next_month, 15)
-        else:  # MONTHLY
-            next_month = cursor_pay.month % 12 + 1
-            year_adj = cursor_pay.year + (1 if cursor_pay.month == 12 else 0)
-            cursor_pay = date(year_adj, next_month, min(cursor_pay.day, 28))
-
-    # 3. Scheduled loan / mortgage payments
+    # 2. Scheduled loan / mortgage payments. A loan with nothing owed is paid off.
     loans = (
         db.query(Account)
         .options(selectinload(Account.terms), selectinload(Account.prepayments))
-        .filter(Account.is_active.is_(True), Account.type.in_(LOAN_ACCOUNT_TYPES))
+        .filter(
+            Account.is_active.is_(True),
+            Account.type.in_(LOAN_ACCOUNT_TYPES),
+            Account.current_balance_cents != 0,
+        )
         .all()
     )
     scheduled_loan_payments: dict[date, list[tuple[str, float, str, str, str | None]]] = {}
+    failed_loans: list[str] = []
+    scheduled_account_ids: set[str] = set()
+    scheduled_slugs: set[str] = set()
     for loan in loans:
+        revolving = loan.type in REVOLVING_TYPES
+        if not revolving and loan.current_balance_cents < 0:
+            continue  # Overpaid: the lender owes, not the household.
         try:
             sched_resp = (
                 generate_revolving_schedule(loan, months=days // 28 + 2)
-                if loan.type in REVOLVING_TYPES
+                if revolving
                 else generate_amortization_schedule(loan)
             )
-            for row in sched_resp.schedule:
-                row_date = datetime.strptime(row.payment_date, "%Y-%m-%d").date()
-                if today <= row_date <= end_date:
-                    scheduled_loan_payments.setdefault(row_date, []).append(
-                        (loan.name, row.total_payment, loan.type, row.row_type, row.note)
-                    )
+            upcoming = [
+                (day, row)
+                for row in sched_resp.schedule
+                if (day := date.fromisoformat(row.payment_date)) >= today
+            ]
         except Exception:
+            # One loan that can't be computed must not take the forecast down,
+            # but the forecast is wrong without it: say which one is missing.
+            logger.exception("Loan %s left out of the cash flow forecast", loan.id)
+            failed_loans.append(loan.name)
             continue
+        if not upcoming or unconverted([loan.currency], rates):
+            continue
+        scheduled_slugs.update(LOAN_PAYMENT_SLUGS.get(loan.type, ()))
+        if any(row.escrow for _, row in upcoming):
+            scheduled_slugs.add(ESCROW_SLUG)
+        if not revolving:
+            # Payments received and interest charged on the loan's own ledger
+            # are the other side of the same payments.
+            scheduled_account_ids.add(loan.id)
+        for day, row in upcoming:
+            if day <= end_date:
+                payment_cents = household_amount_cents(to_cents(row.total_payment), loan.currency, rates)
+                scheduled_loan_payments.setdefault(day, []).append(
+                    (loan.name, float(from_cents(payment_cents)), loan.type, row.row_type, row.note)
+                )
+
+    # 3. A typical month, without the loan payments scheduled above
+    average = average_monthly_cash_flow(
+        db,
+        rates,
+        AVERAGED_MONTHS,
+        exclude_account_ids=scheduled_account_ids,
+        exclude_expense_slugs=scheduled_slugs,
+    )
+
+    # Estimate payroll if not provided ("NONE": no paycheque at all)
+    if pay_cycle == "NONE":
+        pay_amount = 0.0
+    elif pay_amount is None or pay_amount <= 0:
+        monthly_income = max(0.0, float(from_cents(average.income_cents)))
+        if pay_cycle == "BI_WEEKLY":
+            pay_amount = round((monthly_income * 12.0) / 26.0, 2)
+        elif pay_cycle == "SEMI_MONTHLY":
+            pay_amount = round(monthly_income / 2.0, 2)
+        else:
+            pay_amount = round(monthly_income, 2)
+
+    pay_dates = (
+        set()
+        if pay_cycle == "NONE"
+        else _pay_dates(next_pay_date or _default_pay_date(today, pay_cycle), today, end_date, pay_cycle)
+    )
 
     # 4. Daily baseline non-debt expenses
-    monthly_expenses = float(from_cents(expenses_cents))
+    monthly_expenses = float(from_cents(average.expenses_cents))
     daily_spend = round(monthly_expenses / 30.0, 2) if monthly_expenses > 0 else 0.0
 
     # 5. Project day-by-day
@@ -213,5 +274,9 @@ def project_cash_flow(
         is_overdraft_risk=lowest_balance < 0.0,
         points=points,
         events=events,
-        unconverted_currencies=unconverted((a.currency for a in liquid_accounts), rates),
+        unconverted_currencies=unconverted(
+            [*(a.currency for a in (*liquid_accounts, *loans)), *average.currencies], rates
+        ),
+        averaged_months=average.months,
+        loans_not_included=sorted(failed_loans),
     )

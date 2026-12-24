@@ -97,7 +97,7 @@ def net_worth_series(
     For each month the most recent snapshot at or before month end is used, so a
     month with no activity carries the last known balance forward rather than
     dropping to zero. Other-currency accounts are converted with ``rates``
-    (the stored rates; none stored leaves them as they are).
+    (the stored rates); an account whose currency has none is left out.
     """
     excluded = set(exclude_account_ids)
     accounts = [

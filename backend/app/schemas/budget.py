@@ -54,6 +54,8 @@ class BudgetResponse(BudgetBase):
     items: list[BudgetItemResponse] = []
     total_actual_income: float = 0.0
     total_actual_expense: float = 0.0
+    # Currencies with no stored exchange rate: their amounts are left out of the actuals.
+    unconverted_currencies: list[str] = []
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -85,4 +87,10 @@ class CashFlowForecastResponse(BaseModel):
     is_overdraft_risk: bool
     points: list[CashFlowForecastPoint]
     events: list[CashFlowForecastEvent] = []
+    # Currencies with no stored exchange rate: those amounts are left out.
     unconverted_currencies: list[str] = []
+    # Complete months behind the estimated pay and everyday spending; 0 when
+    # there is no complete month yet and neither is estimated.
+    averaged_months: int = 0
+    # Names of loans whose payments could not be computed and are missing here.
+    loans_not_included: list[str] = []
