@@ -81,7 +81,7 @@ def test_updating_and_batch_categorizing_private_transactions_learns_no_rule(as_
 
     r = alex.put(f"/api/transactions/{t1}", json={"splits": [{"category_id": world["cat"], "amount": -5.0}]})
     assert r.status_code == 200, r.text
-    r = alex.post("/api/transactions/batch-categorize", json={"transaction_ids": [t2], "category_id": world["cat"]})
+    r = alex.post("/api/transactions/batch-categorize", json={"transaction_ids": [t2], "category_id": world["cat"], "create_rule": True})
     assert r.status_code == 200
     assert not _learned(db_session, "OKAPILAWYERS")
     assert not _learned(db_session, "PANGOLINPHARMA")
