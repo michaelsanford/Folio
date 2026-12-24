@@ -27,9 +27,6 @@ yarn-debug.log*
 yarn-error.log*
 
 # Database & Uploads
-backend/data/*.db
-backend/data/*.db-wal
-backend/data/*.db-shm
 backend/data/.*
 backend/data/*.log
 backend/data/uploads/*
@@ -67,9 +64,14 @@ Thumbs.db
 # Per-environment deploy settings written by deploy.ps1 (holds the passphrase hash and alarm email)
 samconfig.toml
 
-# Vault backups (pre-migration copies and teardown downloads) contain financial data
+# Databases, exports and backups hold financial data and never belong in Git
+*.db
+*.db.zst
+*.db-wal
+*.db-shm
+folio-*-backup-*
+*-archives/
 *.pre-migrate-*.bak
-folio-vault-backup-*.db
 
 # Local database exports (python -m app.cli export)
 backups/

@@ -16,8 +16,8 @@
 
     Database safety rules:
     - Before the database is deleted, every table is exported with `python -m app.cli export`
-      (uv, backend/) to .\folio-db-backup-<cluster>-<yyyyMMdd-HHmmss>.db.zst in the current
-      directory: a compressed SQLite file that `python -m app.cli import` loads into a fresh
+      (uv, backend/) to Folio-backups\folio-db-backup-<cluster>-<yyyyMMdd-HHmmss>.db.zst in your
+      home directory: a compressed SQLite file that `python -m app.cli import` loads into a fresh
       install. If the export fails the database is preserved, even with -Force. The database
       has deletion protection on; it is turned off just before deleting it.
     - Deleting the database requires typing its cluster id, including with -DeleteAll. Only
@@ -28,8 +28,9 @@
     Archive bucket safety rules:
     - Before an archive bucket is emptied, the vault (database/folio.db.zst, or the plain
       database/folio.db of older releases) is downloaded to
-      .\folio-vault-backup-<bucket>-<yyyyMMdd-HHmmss>.db.zst (or .db) in the current directory, and
-      closed-year archives (archives/) to .\folio-vault-backup-<bucket>-<yyyyMMdd-HHmmss>-archives\. If that
+      Folio-backups\folio-vault-backup-<bucket>-<yyyyMMdd-HHmmss>.db.zst (or .db) in your home
+      directory, and closed-year archives (archives/) to
+      Folio-backups\folio-vault-backup-<bucket>-<yyyyMMdd-HHmmss>-archives\. If that
       download fails the bucket is preserved, even with -Force. Use -SkipVaultBackup to skip
       the download deliberately. Releases that kept the database itself in S3 left
       database/folio.db.zst there; it is downloaded too when present.
@@ -166,6 +167,13 @@ function Confirm-TypedName {
     return ($reply.Trim() -ceq $Expected)
 }
 
+function Get-BackupDirectory {
+    # Exports and downloads hold financial data, so they are kept out of the working tree.
+    $directory = Join-Path $HOME "Folio-backups"
+    New-Item -ItemType Directory -Path $directory -Force | Out-Null
+    return $directory
+}
+
 function Backup-VaultDatabase {
     # Downloads the vault: database/folio.db.zst (zstd-compressed SQLite), or the plain
     # database/folio.db an older release wrote. Returns Ok=$false (bucket must be preserved)
@@ -188,7 +196,7 @@ function Backup-VaultDatabase {
 
     $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
     $extension = if ($key.EndsWith(".zst")) { ".db.zst" } else { ".db" }
-    $path = Join-Path (Get-Location).Path "folio-vault-backup-$BucketName-$stamp$extension"
+    $path = Join-Path (Get-BackupDirectory) "folio-vault-backup-$BucketName-$stamp$extension"
     $get = Invoke-Aws -Arguments @("s3api", "get-object", "--bucket", $BucketName, "--key", $key, $path, "--output", "json") -AllowFailure
     if ($get.ExitCode -ne 0 -or -not (Test-Path $path) -or (Get-Item $path).Length -ne $expectedLength) {
         Remove-Item $path -Force -ErrorAction SilentlyContinue
@@ -213,7 +221,7 @@ function Backup-VaultArchives {
     }
 
     $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
-    $folder = Join-Path (Get-Location).Path "folio-vault-backup-$BucketName-$stamp-archives"
+    $folder = Join-Path (Get-BackupDirectory) "folio-vault-backup-$BucketName-$stamp-archives"
     $sync = Invoke-Aws -Arguments @("s3", "sync", "s3://$BucketName/archives/", $folder, "--only-show-errors") -AllowFailure
     $saved = if (Test-Path $folder) { @(Get-ChildItem -Path $folder -Recurse -File).Count } else { 0 }
     if ($sync.ExitCode -ne 0 -or $saved -lt $count) {
@@ -231,7 +239,7 @@ function Backup-FolioDatabase {
         return [pscustomobject]@{ Ok = $false; Path = $null; Note = "uv is not installed (winget install astral-sh.uv)" }
     }
     $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
-    $path = Join-Path (Get-Location).Path "folio-db-backup-$ClusterId-$stamp.db.zst"
+    $path = Join-Path (Get-BackupDirectory) "folio-db-backup-$ClusterId-$stamp.db.zst"
     $vars = @{ DSQL_ENDPOINT = $Endpoint; AWS_REGION = $Region; FOLIO_SKIP_STARTUP_TASKS = "1" }
     if ($Profile) { $vars["AWS_PROFILE"] = $Profile }
     $saved = @{}

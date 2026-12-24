@@ -5,8 +5,12 @@
 # Financial data. Never build this into an image.
 backend/data/
 **/*.db
+**/*.db.zst
 **/*.db-wal
 **/*.db-shm
+**/*.bak
+**/folio-*-backup-*
+**/*-archives/
 
 # Virtualenvs: large, and built for the wrong platform.
 backend/.venv/
@@ -50,6 +54,3 @@ dev.ps1
 test.ps1
 docker-compose.yml
 samconfig.toml
-.aws-sam/
-*.bak
-folio-vault-backup-*.db
