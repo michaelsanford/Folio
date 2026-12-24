@@ -157,7 +157,7 @@ Folio is architected for Canadian legal, tax, and banking realities:
   - Quotes refresh by themselves once per browser session when Investments opens, then only when you press Refresh prices, with the time of the last refresh shown. A listing is not fetched outside its trading hours once its close is recorded (TSX and US regular hours 9:30-16:00 ET, US pre-market from 4:00 and after hours to 20:00), nor twice within 10 minutes. A price you type in for a day is never overwritten by a fetched one.
   - Delayed prices carry a small "D" marker, US pre-market and after-hours prices a "Pre" or "Post" marker (with the regular close beside them); the marker's tooltip names the source and quote time. Hand-entered prices carry none.
   - Integration with the official **Bank of Canada Valet API** for daily USD/CAD exchange rates (`FXUSDCAD`) and automated portfolio revaluation.
-  - **Mixed currencies**: an account in another currency (a USD account in a CAD household, say) is converted to the household currency in net worth, dashboard totals, analytics and the cash flow forecast. Rates are kept in the `fx_rates` table, saved whenever quotes refresh or USD/CAD is fetched. A currency with no stored rate is left out of the totals instead of being added at face value, and the dashboard and forecast say so: "Not included: balances in USD (no exchange rate yet)."
+  - **Mixed currencies**: an account in another currency (a USD account in a CAD household, say) is converted to the household currency in net worth, dashboard totals, analytics, budgets and the cash flow forecast. The Accounts page shows each account in its own currency. Rates are kept in the `fx_rates` table, saved whenever quotes refresh or USD/CAD is fetched. A currency with no stored rate is left out of the totals instead of being added at face value, and the page says so: "Not included: balances in USD (no exchange rate yet)."
   - Privacy-preserving: no financial aggregators or API keys; requests carry only ticker symbols.
 
 ---
@@ -169,10 +169,12 @@ Folio provides statutory tracking for Canadian tax-advantaged accounts:
 - **CRA Statutory Contribution Limits**:
   - **TFSA (Tax-Free Savings Account)**: Tracks the statutory annual limit per tax year ($7,000 for 2026, $7,500 for 2027) with historical room accounting; later years use the newest published limit.
   - **FHSA (First Home Savings Account)**: Tracks the $8,000 annual contribution room and $40,000 lifetime cap.
-  - Overcontribution warning indicators alerting users before triggering the CRA 1%/month penalty tax.
+  - Contributions are money put in: buys, sales, dividends, interest and transfers between two of your own accounts of the same kind don't count. For the whole household, the limit is one person's limit times the people with such an account.
+  - When someone puts in more than the year's amount, Folio suggests checking their room with the CRA. It calls it an excess only when it is certain (an FHSA over $16,000 in a year or $40,000 in a lifetime), because it doesn't know the room carried forward from earlier years.
+- **Debt goals**: a debt payoff goal linked to a loan or card shows what has been paid off: the debt to clear, less what is still owed.
 
 - **Interactive Emergency Fund Auto-Calculator**:
-  - Models **3, 6, 9, or 12 months** of survival cash cushion based on trailing historical monthly expenses.
+  - Models **3, 6, 9, or 12 months** of survival cash cushion based on the average of the last complete months of spending, net of refunds.
   - **Discretionary Category Exclusion**: Interactive checkboxes allow toggling off non-essential lifestyle categories (Dining Out, Travel, Shopping) to model lean survival targets versus standard lifestyle targets.
   - Links directly to liquid cash accounts (e.g. High Interest Savings Accounts).
 
@@ -189,6 +191,7 @@ Folio provides statutory tracking for Canadian tax-advantaged accounts:
 
 - **30/60/90-Day Cash Flow Trajectory Simulation**:
   - Dynamic forward-looking trajectory modeling Canadian 26-pay-period bi-weekly, semi-monthly, and monthly payroll cycles alongside debt and mortgage amortization schedules.
+  - Everyday spending is the average of up to the last three complete months. Loan payments come from their schedules and are not counted twice; a loan whose payments can't be worked out is named instead of silently left out.
   - Real-time zero-liquidity floor detection and advance cash deficit warning alerts.
 
 - **Interactive Sankey Cashflow Diagram**:
@@ -284,7 +287,7 @@ Folio provides statutory tracking for Canadian tax-advantaged accounts:
 - **Your avatar** (sidebar, or the phone header and menu): pick an emblem from Folio's line icons in one of eight tints, or a drawing made from your email: a **card stack** from the Folio icon, a banknote **guilloché rosette**, or a rising **hollow-candle** chart. **Roll** deals random versions of any drawing. Avatars are drawn in the browser in your theme's colours, nothing is uploaded, and only the choice (never your email) is saved with your appearance settings. Until you choose, you get a card stack from your email.
 - Ten colour themes, each in light and dark: Folio Emerald (default; warm umber and cream paper), Bloomberg Terminal, Editorial, Catppuccin, Nord, Gruvbox, Tokyo Night, Dracula, **Campbell** (the Windows console's PowerShell blue with the Campbell terminal colours) and **High contrast** (black and white with bold colours, every label at 7:1 or more, clear borders and a heavy focus ring; chosen automatically on a new device set to ask for more contrast). In every theme, body, secondary and muted text meet WCAG AAA (7:1) on every background they sit on, so supporting text is never greyed out; accent and gain/loss colours meet at least AA (4.5:1). A test checks it; where a published palette fell short, only its lightness was adjusted.
 - Multi-split transactions (e.g. mortgage payment split between principal, interest, and escrow).
-- **Automated Transfer Pairing**: Identifies offsetting transactions between accounts (e.g. Chequing debit and Visa credit), linking them via `transfer_transaction_id` so they do not artificially inflate income or expenses.
+- **Automated Transfer Pairing**: Identifies offsetting transactions between accounts (e.g. Chequing debit and Visa credit), linking them via `transfer_transaction_id` so they do not artificially inflate income or expenses. Editing one side so the two no longer offset unlinks them, unless the other side is in a closed year: then the edit is refused.
 - Inline category editing, merchant pattern rules creation, and batch categorization.
 - **Closed years** (Ledger > Closed years): once a year is over, an owner can close it. Its transactions are then locked: they cannot be added, changed, deleted or moved in or out of the year, by anyone or anything. Rule application, auto-classification and transfer pairing pass over them, imports skip rows dated in a closed year and say how many, and the ledger shows a lock instead of the edit buttons. Closing a year also locks every year before it. Closing writes a read-only archive of the year: a SQLite file with that year's transactions, splits, budgets and month-end balances, plus the accounts, categories and household members they refer to. It is compressed and checksummed and kept in long-term storage. Anyone can download an archive, and an owner can reopen a closed year, which keeps its archive, but only the most recent one: reopen later years first. Nothing is removed from the live database.
 
