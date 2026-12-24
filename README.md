@@ -778,25 +778,45 @@ Folio includes a built-in **Model Context Protocol (MCP)** server (enabled by de
 
 ### Connecting Clients
 
-1. **ChatGPT & Claude (web / Desktop / Claude Code)** — *OAuth 2.1*:
-   - Add a custom remote MCP server / connector with URL `https://<AppUrl>/mcp`.
-   - The client discovers `/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server` (RFC 9728 / RFC 8414), registers automatically via **Dynamic Client Registration (RFC 7591)**, and opens Folio's sign-in (Passkey / TOTP MFA / passphrase) followed by the **Connect AI assistant to Folio** consent screen.
-2. **Antigravity (`agy`) / CLI clients** — *Personal Access Token*:
-   - Open **Your profile → AI & MCP** in Folio and create a **Personal Access Token (`folio_pat_...`)** with `mcp:read` (and optionally `mcp:write`).
-   - Add to `~/.gemini/config/mcp_config.json`:
+Open **Your profile → AI & MCP** in Folio for copy-ready setup commands tailored to your deployment URL.
 
-     ```json
-     {
-       "mcpServers": {
-         "folio": {
-           "url": "https://<AppUrl>/mcp",
-           "headers": {
-             "Authorization": "Bearer folio_pat_YOUR_TOKEN"
-           }
-         }
-       }
-     }
+1. **Claude Code** — *OAuth 2.1 (recommended)*:
+
+   ```bash
+   claude mcp add --transport http folio https://<AppUrl>/mcp
+   ```
+
+   Run `/mcp` inside Claude Code to sign in with Folio and approve access. For a static Personal Access Token instead:
+
+   ```bash
+   claude mcp add --transport http folio https://<AppUrl>/mcp --header "Authorization: Bearer folio_pat_YOUR_TOKEN"
+   ```
+
+2. **Codex CLI & Codex desktop app** — *OAuth 2.1 (recommended)*:
+
+   ```bash
+   codex mcp add folio --url https://<AppUrl>/mcp
+   codex mcp login folio
+   ```
+
+   Configures `~/.codex/config.toml` for both the CLI and desktop app. For a static Personal Access Token instead, set `FOLIO_MCP_TOKEN` in your environment and run:
+
+   ```bash
+   codex mcp add folio --url https://<AppUrl>/mcp --bearer-token-env-var FOLIO_MCP_TOKEN
+   ```
+
+3. **Antigravity (`agy`) CLI & desktop app** — *Personal Access Token*:
+   - Create a **Personal Access Token (`folio_pat_...`)** with `mcp:read` (and optionally `mcp:write`) in **Your profile → AI & MCP**, then run (or copy the pre-filled command shown under your new token):
+
+     ```bash
+     agy mcp add --header "Authorization: Bearer folio_pat_YOUR_TOKEN" folio https://<AppUrl>/mcp
      ```
+
+   - This writes `~/.gemini/config/mcp_config.json` for both the `agy` CLI and the Antigravity desktop app. Flags must appear before the server name (`folio`).
+
+4. **Desktop & web apps**:
+   - **Claude (web / Desktop) & ChatGPT** — *OAuth 2.1*: Add a custom remote MCP connector in **Settings → Connectors** with URL `https://<AppUrl>/mcp`. The client discovers `/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server` (RFC 9728 / RFC 8414), registers automatically via **Dynamic Client Registration (RFC 7591)**, and opens Folio's sign-in (Passkey / TOTP MFA / passphrase) followed by the **Connect AI assistant to Folio** consent screen.
+   - **Cursor & other JSON clients** — *Personal Access Token*: Add `mcpServers.folio` (with `url` and `headers.Authorization: "Bearer folio_pat_YOUR_TOKEN"`) to `~/.cursor/mcp.json`. For VS Code (`.vscode/mcp.json`), use a top-level `"servers"` object with `"type": "http"`.
 
 ### Security Model
 

@@ -190,4 +190,129 @@ describe("McpAccessPanel", () => {
       });
     });
   });
+
+  it("switches client setup tabs with clicks and keyboard and copies each command", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    vi.spyOn(api.mcp, "getAccess").mockResolvedValue({ grants: [], tokens: [] });
+
+    const endpoint = `${window.location.origin}/mcp`;
+    render(<McpAccessPanel />);
+    await waitFor(() => expect(screen.getByRole("tablist", { name: "MCP client setup" })).toBeDefined());
+
+    // Default tab: Claude Code
+    const claudeTab = screen.getByRole("tab", { name: "Claude Code" });
+    const codexTab = screen.getByRole("tab", { name: "Codex" });
+    const agyTab = screen.getByRole("tab", { name: "Antigravity (Agy)" });
+    const desktopTab = screen.getByRole("tab", { name: "Desktop apps" });
+
+    expect(claudeTab.getAttribute("aria-selected")).toBe("true");
+    const claudeCmd = `claude mcp add --transport http folio ${endpoint}`;
+    expect(screen.getByText(claudeCmd)).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Copy Claude Code install command" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(claudeCmd));
+
+    // ArrowRight -> Codex
+    fireEvent.keyDown(claudeTab, { key: "ArrowRight" });
+    expect(codexTab.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(codexTab);
+    const codexAddCmd = `codex mcp add folio --url ${endpoint}`;
+    const codexLoginCmd = "codex mcp login folio";
+    expect(screen.getByText(codexAddCmd)).toBeDefined();
+    expect(screen.getByText(codexLoginCmd)).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Copy Codex add command" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(codexAddCmd));
+    fireEvent.click(screen.getByRole("button", { name: "Copy Codex login command" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(codexLoginCmd));
+
+    // Click -> Antigravity (Agy)
+    fireEvent.click(agyTab);
+    expect(agyTab.getAttribute("aria-selected")).toBe("true");
+    const agyCmd = `agy mcp add --header "Authorization: Bearer folio_pat_YOUR_TOKEN" folio ${endpoint}`;
+    expect(screen.getByText(agyCmd)).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Copy Antigravity install command" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(agyCmd));
+
+    // End -> Desktop apps, Home -> Claude Code
+    fireEvent.keyDown(agyTab, { key: "End" });
+    expect(desktopTab.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByText(/Cursor & other JSON clients/i)).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Copy desktop JSON configuration" }));
+    await waitFor(() => {
+      const lastArg = writeText.mock.calls.at(-1)?.[0] as string;
+      expect(JSON.parse(lastArg).mcpServers.folio.url).toBe(endpoint);
+    });
+
+    fireEvent.keyDown(desktopTab, { key: "Home" });
+    expect(claudeTab.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("renders one-button-copy install sections under a newly created token", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    vi.spyOn(api.mcp, "getAccess").mockResolvedValue({ grants: [], tokens: [] });
+    const mintedToken = "folio_pat_minted_value_xyz";
+    vi.spyOn(api.mcp, "createToken").mockResolvedValueOnce({
+      id: "tok-new",
+      token: mintedToken,
+      label: "CLI token",
+      token_prefix: "folio_pat_minted",
+      scopes: ["mcp:read"],
+      created_at: "2026-12-20T10:00:00Z",
+      expires_at: "2027-03-20T10:00:00Z",
+      last_used_at: null,
+    });
+
+    const endpoint = `${window.location.origin}/mcp`;
+    render(<McpAccessPanel />);
+    await waitFor(() => expect(screen.getByLabelText("Token label")).toBeDefined());
+
+    fireEvent.change(screen.getByLabelText("Token label"), { target: { value: "CLI token" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create token" }));
+
+    await waitFor(() => expect(screen.getByText(mintedToken)).toBeDefined());
+
+    expect(screen.getByRole("heading", { name: "Install for Claude" })).toBeDefined();
+    expect(screen.getByRole("heading", { name: "Install for Antigravity (Agy)" })).toBeDefined();
+    expect(screen.getByRole("heading", { name: "Install for Codex" })).toBeDefined();
+
+    const claudeTokenCmd = `claude mcp add --transport http folio ${endpoint} --header "Authorization: Bearer ${mintedToken}"`;
+    const agyTokenCmd = `agy mcp add --header "Authorization: Bearer ${mintedToken}" folio ${endpoint}`;
+    const codexTokenCmd = `codex mcp add folio --url ${endpoint} --bearer-token-env-var FOLIO_MCP_TOKEN`;
+
+    const claudeCopyBtn = screen.getByRole("button", { name: "Copy Install for Claude command" });
+    fireEvent.click(claudeCopyBtn);
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(claudeTokenCmd);
+      expect(claudeCopyBtn.textContent).toContain("Copied");
+    });
+
+    const agyCopyBtn = screen.getByRole("button", { name: "Copy Install for Antigravity command" });
+    fireEvent.click(agyCopyBtn);
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(agyTokenCmd);
+      expect(agyCopyBtn.textContent).toContain("Copied");
+    });
+
+    const codexCopyBtn = screen.getByRole("button", { name: "Copy Install for Codex command" });
+    fireEvent.click(codexCopyBtn);
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(codexTokenCmd);
+      expect(codexCopyBtn.textContent).toContain("Copied");
+    });
+
+    const codexTomlCopyBtn = screen.getByRole("button", { name: "Copy Codex config.toml snippet" });
+    fireEvent.click(codexTomlCopyBtn);
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(
+        `[mcp_servers.folio]\nurl = "${endpoint}"\nhttp_headers = { Authorization = "Bearer ${mintedToken}" }`
+      );
+    });
+  });
 });

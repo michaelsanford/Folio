@@ -80,7 +80,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) =
   const description = onPasskeys
     ? "Passkeys let you unlock Folio in one step with your device."
     : onMcp
-      ? "Connect ChatGPT, Claude, or Antigravity to Folio and manage access."
+      ? "Connect Claude, Codex, Antigravity, or desktop apps to Folio and manage access."
       : "Shown beside your name across Folio, on every device.";
 
   return (

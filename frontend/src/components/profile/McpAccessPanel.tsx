@@ -1,18 +1,92 @@
-import React, { useCallback, useEffect, useId, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Check, Copy, Eye, KeyRound, Pencil, Plug, Trash2 } from "lucide-react";
 import { api, errorMessage } from "../../services/api";
 import { useCanEdit } from "../../hooks/useSession";
 import { formatDate, localIsoDate } from "../../utils/format";
+import {
+  CODEX_TOKEN_ENV_VAR,
+  buildAgyTokenCommand,
+  buildClaudeOAuthCommand,
+  buildClaudeTokenCommand,
+  buildCodexOAuthAddCommand,
+  buildCodexOAuthLoginCommand,
+  buildCodexTokenCommand,
+  buildCodexTomlSnippet,
+  buildDesktopJsonSnippet,
+} from "../../utils/mcpInstallCommands";
 import type { McpAccessResponse } from "../../types";
 import {
   checkboxClass,
+  chipTab,
   fieldLabel,
   hairline,
   inputClass,
   primaryButton,
   secondaryButton,
   sectionSub,
+  segmentTrack,
 } from "../common/ui";
+
+type SetupClientTab = "claude" | "codex" | "agy" | "desktop";
+
+const SETUP_CLIENT_TABS: ReadonlyArray<readonly [SetupClientTab, string]> = [
+  ["claude", "Claude Code"],
+  ["codex", "Codex"],
+  ["agy", "Antigravity (Agy)"],
+  ["desktop", "Desktop apps"],
+];
+
+interface CommandCopyBoxProps {
+  id: string;
+  value: string;
+  copiedId: string | null;
+  onCopy: (id: string, value: string) => Promise<void>;
+  copyLabel: string;
+  multiline?: boolean;
+}
+
+const CommandCopyBox: React.FC<CommandCopyBoxProps> = ({
+  id,
+  value,
+  copiedId,
+  onCopy,
+  copyLabel,
+  multiline = false,
+}) => (
+  <div
+    className={`rounded-lg border border-subtle bg-surface p-2.5 flex flex-wrap justify-between gap-2 ${
+      multiline ? "items-start" : "items-center"
+    }`}
+  >
+    {multiline ? (
+      <pre className="flex-1 min-w-0 font-mono text-xs sm:text-sm text-main whitespace-pre-wrap break-all m-0">
+        {value}
+      </pre>
+    ) : (
+      <code className="flex-1 min-w-0 font-mono text-xs sm:text-sm text-main whitespace-pre-wrap break-all">
+        {value}
+      </code>
+    )}
+    <button
+      type="button"
+      onClick={() => void onCopy(id, value)}
+      className={secondaryButton}
+      aria-label={copyLabel}
+    >
+      {copiedId === id ? (
+        <>
+          <Check className="size-4" aria-hidden="true" />
+          Copied
+        </>
+      ) : (
+        <>
+          <Copy className="size-4" aria-hidden="true" />
+          Copy
+        </>
+      )}
+    </button>
+  </div>
+);
 
 const EXPIRY_PRESETS: ReadonlyArray<{ label: string; days: number | null }> = [
   { label: "30 days", days: 30 },
@@ -57,6 +131,13 @@ export const McpAccessPanel: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [setupTab, setSetupTab] = useState<SetupClientTab>("claude");
+  const setupTabRefs = useRef<Record<SetupClientTab, HTMLButtonElement | null>>({
+    claude: null,
+    codex: null,
+    agy: null,
+    desktop: null,
+  });
 
   const [label, setLabel] = useState("");
   const [allowWrite, setAllowWrite] = useState(false);
@@ -85,12 +166,26 @@ export const McpAccessPanel: React.FC = () => {
 
   const copyText = async (id: string, value: string) => {
     try {
-      await navigator.clipboard.writeText(value);
+      await navigator.clipboard?.writeText(value);
       setCopiedId(id);
       window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 2000);
     } catch {
       // Clipboard may be blocked in non-HTTPS contexts; text remains selectable.
     }
+  };
+
+  const onSetupTabKey = (e: React.KeyboardEvent) => {
+    const order = SETUP_CLIENT_TABS.map(([t]) => t);
+    const i = order.indexOf(setupTab);
+    let next: SetupClientTab | null = null;
+    if (e.key === "ArrowRight") next = order[(i + 1) % order.length];
+    else if (e.key === "ArrowLeft") next = order[(i - 1 + order.length) % order.length];
+    else if (e.key === "Home") next = order[0];
+    else if (e.key === "End") next = order[order.length - 1];
+    if (!next) return;
+    e.preventDefault();
+    setSetupTab(next);
+    setupTabRefs.current[next]?.focus();
   };
 
   const handleCreateToken = async (e: React.FormEvent) => {
@@ -147,18 +242,8 @@ export const McpAccessPanel: React.FC = () => {
     }
   };
 
-  const agySnippet = JSON.stringify(
-    {
-      mcpServers: {
-        folio: {
-          url: endpointUrl,
-          headers: { Authorization: "Bearer folio_pat_YOUR_TOKEN" },
-        },
-      },
-    },
-    null,
-    2
-  );
+  const setupTabId = (t: SetupClientTab) => `${baseId}-setup-tab-${t}`;
+  const setupPanelId = (t: SetupClientTab) => `${baseId}-setup-panel-${t}`;
 
   const tokens = access?.tokens ?? [];
   const grants = access?.grants ?? [];
@@ -176,7 +261,7 @@ export const McpAccessPanel: React.FC = () => {
         <div>
           <h3 className="text-base font-semibold text-main">Remote MCP endpoint</h3>
           <p className={sectionSub}>
-            Connect ChatGPT, Claude, or Antigravity using Streamable HTTP.
+            Connect Claude, Codex, Antigravity, ChatGPT, or other MCP clients using Streamable HTTP.
           </p>
         </div>
 
@@ -201,27 +286,133 @@ export const McpAccessPanel: React.FC = () => {
           </button>
         </div>
 
-        <details className="rounded-lg bg-surface-subtle p-3">
-          <summary className="text-sm font-semibold text-main cursor-pointer">
-            Client setup examples (ChatGPT, Claude, Antigravity)
-          </summary>
-          <div className="mt-3 space-y-3 text-sm text-sub break-words">
-            <p>
-              <strong className="text-main">ChatGPT &amp; Claude (web / Desktop):</strong> Add a
-              custom remote MCP connector with the URL above and complete the Folio sign-in and
-              consent prompt (OAuth 2.1).
-            </p>
-            <div>
-              <p className="mb-1.5">
-                <strong className="text-main">Antigravity (mcp_config.json):</strong> Create a
-                Personal Access Token below and add:
-              </p>
-              <pre className="p-3 rounded-lg bg-surface text-xs text-main whitespace-pre-wrap break-all">
-                {agySnippet}
-              </pre>
-            </div>
+        <div className="space-y-3 pt-1">
+          <div role="tablist" aria-label="MCP client setup" className={segmentTrack}>
+            {SETUP_CLIENT_TABS.map(([t, tabLabel]) => (
+              <button
+                key={t}
+                ref={(el) => {
+                  setupTabRefs.current[t] = el;
+                }}
+                type="button"
+                role="tab"
+                id={setupTabId(t)}
+                aria-selected={setupTab === t}
+                aria-controls={setupPanelId(t)}
+                tabIndex={setupTab === t ? 0 : -1}
+                onClick={() => setSetupTab(t)}
+                onKeyDown={onSetupTabKey}
+                className={`-mb-px ${chipTab(setupTab === t)}`}
+              >
+                {tabLabel}
+              </button>
+            ))}
           </div>
-        </details>
+
+          <div
+            role="tabpanel"
+            id={setupPanelId(setupTab)}
+            aria-labelledby={setupTabId(setupTab)}
+            className="rounded-xl bg-surface-subtle p-3.5 sm:p-4 space-y-3 text-sm text-sub break-words"
+          >
+            {setupTab === "claude" && (
+              <>
+                <p className="text-main">Add Folio via OAuth 2.1 (recommended):</p>
+                <CommandCopyBox
+                  id="setup-claude"
+                  value={buildClaudeOAuthCommand(endpointUrl)}
+                  copiedId={copiedId}
+                  onCopy={copyText}
+                  copyLabel="Copy Claude Code install command"
+                />
+                <p>
+                  Then run <code className="font-mono text-main">/mcp</code> inside Claude Code to
+                  sign in with Folio. Prefer a static token? Create a Personal Access Token below.
+                </p>
+              </>
+            )}
+
+            {setupTab === "codex" && (
+              <>
+                <p className="text-main">Add Folio and sign in via OAuth 2.1:</p>
+                <CommandCopyBox
+                  id="setup-codex-add"
+                  value={buildCodexOAuthAddCommand(endpointUrl)}
+                  copiedId={copiedId}
+                  onCopy={copyText}
+                  copyLabel="Copy Codex add command"
+                />
+                <CommandCopyBox
+                  id="setup-codex-login"
+                  value={buildCodexOAuthLoginCommand()}
+                  copiedId={copiedId}
+                  onCopy={copyText}
+                  copyLabel="Copy Codex login command"
+                />
+                <p>
+                  Configures both Codex CLI and the Codex desktop app (
+                  <code className="font-mono text-main">~/.codex/config.toml</code>). Prefer a
+                  static token? Create a Personal Access Token below.
+                </p>
+              </>
+            )}
+
+            {setupTab === "agy" && (
+              <>
+                <p className="text-main">Install with a Personal Access Token:</p>
+                <CommandCopyBox
+                  id="setup-agy"
+                  value={buildAgyTokenCommand(endpointUrl)}
+                  copiedId={copiedId}
+                  onCopy={copyText}
+                  copyLabel="Copy Antigravity install command"
+                />
+                <p>
+                  Create a Personal Access Token below for a ready-to-run command with your token
+                  filled in. Writes{" "}
+                  <code className="font-mono text-main">~/.gemini/config/mcp_config.json</code> for
+                  both the <code className="font-mono text-main">agy</code> CLI and the Antigravity
+                  app.
+                </p>
+              </>
+            )}
+
+            {setupTab === "desktop" && (
+              <>
+                <p>
+                  <strong className="text-main">Claude (Desktop &amp; web) &amp; ChatGPT:</strong>{" "}
+                  Add a custom remote MCP connector in Settings &rarr; Connectors with the endpoint
+                  URL above, then sign in and approve access on Folio&apos;s consent screen (OAuth
+                  2.1).
+                </p>
+                <p>
+                  <strong className="text-main">Codex &amp; Antigravity desktop apps:</strong>{" "}
+                  Share config with their CLIs &mdash; use the Codex or Antigravity (Agy) tab above
+                  (or the commands shown after creating a token below).
+                </p>
+                <div className="space-y-1.5">
+                  <p className="text-main font-semibold">
+                    Cursor &amp; other JSON clients (Personal Access Token):
+                  </p>
+                  <CommandCopyBox
+                    id="setup-desktop-json"
+                    value={buildDesktopJsonSnippet(endpointUrl)}
+                    copiedId={copiedId}
+                    onCopy={copyText}
+                    copyLabel="Copy desktop JSON configuration"
+                    multiline
+                  />
+                  <p className="text-xs text-sub">
+                    For VS Code (<code className="font-mono text-main">.vscode/mcp.json</code>),
+                    use a top-level <code className="font-mono text-main">&quot;servers&quot;</code>{" "}
+                    object and add{" "}
+                    <code className="font-mono text-main">&quot;type&quot;: &quot;http&quot;</code>.
+                  </p>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
       </section>
 
       {/* Connected OAuth Apps */}
@@ -310,35 +501,93 @@ export const McpAccessPanel: React.FC = () => {
         <div>
           <h3 className="text-base font-semibold text-main">Personal Access Tokens</h3>
           <p className={sectionSub}>
-            For Antigravity, Claude Code, or scripts that send an Authorization Bearer header.
+            For Antigravity, Claude Code, Codex, or scripts that send an Authorization Bearer
+            header.
           </p>
         </div>
 
         {createdToken && (
-          <div role="status" className="rounded-lg bg-warning-subtle p-4 space-y-2">
-            <div className="flex items-center gap-2 text-sm font-semibold text-main">
-              <KeyRound className="size-4 shrink-0" aria-hidden="true" />
-              <span>Copy your new token now — it will not be shown again.</span>
+          <div role="status" className="rounded-lg bg-warning-subtle p-4 space-y-4">
+            <div className="space-y-2">
+              <div className="flex items-center gap-2 text-sm font-semibold text-main">
+                <KeyRound className="size-4 shrink-0" aria-hidden="true" />
+                <span>Copy your new token now — it will not be shown again.</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <code className="flex-1 min-w-0 text-sm text-main break-all">{createdToken}</code>
+                <button
+                  type="button"
+                  onClick={() => void copyText("new-token", createdToken)}
+                  className={secondaryButton}
+                >
+                  {copiedId === "new-token" ? (
+                    <>
+                      <Check className="size-4" aria-hidden="true" />
+                      Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="size-4" aria-hidden="true" />
+                      Copy
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <code className="flex-1 min-w-0 text-sm text-main break-all">{createdToken}</code>
-              <button
-                type="button"
-                onClick={() => void copyText("new-token", createdToken)}
-                className={secondaryButton}
-              >
-                {copiedId === "new-token" ? (
-                  <>
-                    <Check className="size-4" aria-hidden="true" />
-                    Copied
-                  </>
-                ) : (
-                  <>
-                    <Copy className="size-4" aria-hidden="true" />
-                    Copy
-                  </>
-                )}
-              </button>
+
+            <div className="pt-3 border-t border-subtle space-y-3">
+              <div className="space-y-1.5">
+                <h4 className="text-sm font-semibold text-main">Install for Claude</h4>
+                <CommandCopyBox
+                  id="token-install-claude"
+                  value={buildClaudeTokenCommand(endpointUrl, createdToken)}
+                  copiedId={copiedId}
+                  onCopy={copyText}
+                  copyLabel="Copy Install for Claude command"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <h4 className="text-sm font-semibold text-main">Install for Antigravity (Agy)</h4>
+                <CommandCopyBox
+                  id="token-install-agy"
+                  value={buildAgyTokenCommand(endpointUrl, createdToken)}
+                  copiedId={copiedId}
+                  onCopy={copyText}
+                  copyLabel="Copy Install for Antigravity command"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <h4 className="text-sm font-semibold text-main">Install for Codex</h4>
+                <CommandCopyBox
+                  id="token-install-codex"
+                  value={buildCodexTokenCommand(endpointUrl)}
+                  copiedId={copiedId}
+                  onCopy={copyText}
+                  copyLabel="Copy Install for Codex command"
+                />
+                <p className="text-xs text-main">
+                  Set <code className="font-mono">{CODEX_TOKEN_ENV_VAR}</code> to the token above in
+                  your shell environment, or paste the config below into{" "}
+                  <code className="font-mono">~/.codex/config.toml</code>.
+                </p>
+                <details className="pt-1 space-y-2">
+                  <summary className="text-xs font-semibold text-main cursor-pointer">
+                    Or paste into ~/.codex/config.toml
+                  </summary>
+                  <div className="pt-1.5">
+                    <CommandCopyBox
+                      id="token-install-codex-toml"
+                      value={buildCodexTomlSnippet(endpointUrl, createdToken)}
+                      copiedId={copiedId}
+                      onCopy={copyText}
+                      copyLabel="Copy Codex config.toml snippet"
+                      multiline
+                    />
+                  </div>
+                </details>
+              </div>
             </div>
           </div>
         )}
