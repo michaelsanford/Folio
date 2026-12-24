@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Folio personal finance tracking, statement ingestion, and household budgeting backend"
 requires-python = ">=3.15,<3.16"
 dependencies = [
-    "fastapi>=0.168.1",
+    "fastapi>=0.168.4",
     "uvicorn[standard]>=0.57.0",
     "sqlalchemy>=2.1.10",
     "alembic>=1.20.1",
@@ -14,20 +14,20 @@ dependencies = [
     "pdfplumber>=0.11.11",
     "pypdf>=7.4.0",
     "python-dateutil>=4.0.0",
-    "ofxtools>=1.2.0",
+    "ofxtools>=1.2.1",
     "httpx>=0.29.0",
     "pyjwt[crypto]>=2.15.1",
     "bcrypt>=5.1.0",
     # S3 database snapshots.
-    "boto3>=1.45.0",
+    "boto3>=1.45.8",
     "segno>=1.6.6",
     "tzdata>=2026.6",
-    "psycopg[binary]>=3.3.10",
+    "psycopg[binary]>=3.3.11",
     "aurora-dsql-sqlalchemy[psycopg]>=1.3.0",
     "aurora-dsql-python-connector[psycopg]>=0.2.7",
     "certifi>=2026.11.20",
     "google-re2>=1.1.20261208",
-    "mcp>=2.4.0",
+    "mcp>=2.4.1",
 ]
 
 [dependency-groups]
