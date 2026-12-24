@@ -32,6 +32,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from app.core import clock
 from app.core.money import from_cents, to_cents
+from app.core.period_lock import TransferPartnerClosedError, locked_before
 from app.core.visibility import unrestricted
 from app.models.account import Account
 from app.models.category import Category
@@ -376,6 +377,8 @@ def update_transaction(db: Session, transaction_id: str, data: TransactionUpdate
         # Collection assignment, not a bulk DELETE: the replaced splits are
         # removed through the ORM, so the closed-year lock sees the change.
         txn.splits = new_splits
+    if changes.keys() & {"amount", "account_id"}:
+        _unlink_if_not_offsetting(db, txn)
     db.flush()
 
     _learn_from(db, txn)
@@ -408,6 +411,8 @@ def _detach_partners(db: Session, txns: Sequence[Transaction]) -> None:
 
     Partners may sit in accounts the viewer cannot see; the link to them is
     already known to the viewer, and only the pointer back is cleared.
+    Refused when a partner is in a closed year: without its link it would
+    count as income or spending there.
     """
     ids = {t.id for t in txns}
     partner_ids = {t.transfer_transaction_id for t in txns if t.transfer_transaction_id} - ids
@@ -420,9 +425,35 @@ def _detach_partners(db: Session, txns: Sequence[Transaction]) -> None:
             )
             .all()
         )
-    for other in stale:
-        if other.transfer_transaction_id in ids:
-            other.transfer_transaction_id = None
+    linked = [other for other in stale if other.transfer_transaction_id in ids]
+    boundary = locked_before(db)
+    for other in linked:
+        if boundary is not None and other.transaction_date < boundary:
+            raise TransferPartnerClosedError(other.transaction_date.year)
+    for other in linked:
+        other.transfer_transaction_id = None
+
+
+def _offset(one: Transaction, other: Transaction) -> bool:
+    """Whether two transactions can be the two sides of one transfer."""
+    return (
+        one.account_id != other.account_id
+        and one.amount_cents != 0
+        and one.amount_cents == -other.amount_cents
+    )
+
+
+def _unlink_if_not_offsetting(db: Session, txn: Transaction) -> None:
+    """Undo a transfer an edit has broken, so the difference shows up as income
+    or spending instead of staying hidden in two linked rows."""
+    if txn.transfer_transaction_id is None:
+        return
+    with unrestricted(), db.no_autoflush:
+        partner = db.query(Transaction).filter(Transaction.id == txn.transfer_transaction_id).first()
+        if partner is not None and _offset(txn, partner):
+            return
+        _detach_partners(db, [txn])
+    txn.transfer_transaction_id = None
 
 
 def link_transfer(db: Session, source_id: str, target_id: str) -> Transaction:
@@ -435,7 +466,7 @@ def link_transfer(db: Session, source_id: str, target_id: str) -> Transaction:
         raise LedgerError(BAD_REQUEST, "Cannot link a transaction to itself")
     if source.account_id == target.account_id:
         raise LedgerError(UNPROCESSABLE, "A transfer moves money between two different accounts.")
-    if source.amount_cents == 0 or source.amount_cents != -target.amount_cents:
+    if not _offset(source, target):
         raise LedgerError(
             UNPROCESSABLE, "The two sides of a transfer must be the same amount, one out and one in."
         )
