@@ -243,3 +243,20 @@ def test_migration_keeps_one_rule_per_pattern(scratch_db):
             "SELECT indexname FROM pg_indexes WHERE tablename = 'categorization_rules'"
         )).scalars().all()
     assert "uq_categorization_rules_pattern" not in indexes
+
+
+def test_seeding_keeps_a_built_in_rule_whose_pattern_was_edited(db_session):
+    from app.api.rules import seed_default_rules
+    from app.models.rule import CategorizationRule
+
+    seed_default_rules(db_session)
+    count = db_session.query(CategorizationRule).count()
+    rule = db_session.query(CategorizationRule).filter(CategorizationRule.pattern == "UDIO").one()
+    rule_id = rule.id
+    rule.pattern = "UDIO MUSIC INC"
+    db_session.commit()
+
+    seed_default_rules(db_session)
+
+    assert db_session.query(CategorizationRule).count() == count
+    assert db_session.get(CategorizationRule, rule_id).pattern == "UDIO MUSIC INC"

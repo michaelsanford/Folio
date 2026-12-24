@@ -55,6 +55,7 @@ class ClassificationResult:
 
 SLUG_SYNONYMS: dict[str, str] = {
     "income-salary": "salary",
+    "tax-refunds": "other-income",  # when the household has no such category
     "fast-food": "restaurants",
     "alcohol-bars": "restaurants",
     "personal-care": "personal",

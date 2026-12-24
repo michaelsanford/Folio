@@ -133,6 +133,7 @@ def test_batch_categorize_query_count_is_flat(client, db_session):
         resp = client.post("/api/transactions/batch-categorize", json={
             "transaction_ids": ids,
             "category_id": groceries.id,
+            "create_rule": True,
         })
     assert resp.status_code == 200
     assert resp.json()["updated_count"] == 40

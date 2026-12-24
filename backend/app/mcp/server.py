@@ -15,9 +15,12 @@ from app.mcp.context import open_db_session, reset_mcp_principal, set_mcp_princi
 from app.mcp.prompts import register_prompts
 from app.mcp.resources import register_resources
 from app.mcp.tools.accounts import register_account_tools
+from app.mcp.tools.analysis import register_analysis_tools
 from app.mcp.tools.budgets import register_budget_tools
+from app.mcp.tools.categories import register_category_tools
 from app.mcp.tools.classification import register_classification_tools
 from app.mcp.tools.goals import register_goal_tools
+from app.mcp.tools.imports import register_import_tools
 from app.mcp.tools.investments import register_investment_tools
 from app.mcp.tools.overview import register_overview_tools
 from app.mcp.tools.transactions import register_transaction_tools
@@ -38,7 +41,10 @@ SERVER_INSTRUCTIONS = (
     "Liability balances (credit cards, loans, lines of credit, mortgages) are stored as positive amounts owed. "
     "Closed tax years are immutable — check list_closed_years before modifying historical transactions. "
     "Household privacy settings (PRIVATE / TOTALS / HOUSEHOLD) and role permissions (OWNER / MEMBER / VIEWER) "
-    "are enforced strictly on every call. Write operations require mcp:write scope and an edit-capable role."
+    "are enforced strictly on every call. Write operations require mcp:write scope and an edit-capable role. "
+    "For spending questions prefer analyze_spending over paging through search_transactions. "
+    "Tools with confirm or dry_run preview by default: show the user the preview and get their agreement "
+    "before calling again to apply it."
 )
 
 
@@ -54,9 +60,12 @@ def create_mcp_server() -> MCPServer:
     register_account_tools(mcp)
     register_transaction_tools(mcp)
     register_classification_tools(mcp)
+    register_category_tools(mcp)
     register_budget_tools(mcp)
     register_goal_tools(mcp)
     register_investment_tools(mcp)
+    register_analysis_tools(mcp)
+    register_import_tools(mcp)
     register_resources(mcp)
     register_prompts(mcp)
     return mcp

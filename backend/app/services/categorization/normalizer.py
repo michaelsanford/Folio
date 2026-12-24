@@ -173,6 +173,30 @@ KNOWN_MERCHANT_MAP = {
 }
 
 
+# Short names that also occur inside other words ("CIGALE", "Mobile", "La Belle"):
+# these need a word end after them, the rest only a word start before them.
+_WHOLE_WORD_KEYS = frozenset({"iga", "metro", "maxi", "mobil", "opus", "rona", "saq", "target", "shell"})
+
+# "Bell" is also a surname ("GARAGE BELL ET FILS"), so the phone company
+# must lead the payee or be named in full.
+# Saint-Hubert is also a town: same idea for the rotisserie chain.
+_KEY_PATTERNS = {
+    "bell": r"^bell(?![a-z])|\bbell (?:canada|mobil|media|fibe)",
+    "st-hubert": r"^st-hubert|\br[oô]tisseries?\s+st-hubert",
+    "saint-hubert": r"^saint-hubert|\br[oô]tisseries?\s+saint-hubert",
+}
+
+
+def _merchant_pattern(key: str) -> re.Pattern[str]:
+    if key in _KEY_PATTERNS:
+        return re.compile(_KEY_PATTERNS[key])
+    end = r"(?![^\W\d_])" if key in _WHOLE_WORD_KEYS else ""
+    return re.compile(rf"(?<![^\W\d_]){re.escape(key)}{end}")
+
+
+_KNOWN_MERCHANTS = [(_merchant_pattern(key), name) for key, name in KNOWN_MERCHANT_MAP.items()]
+
+
 def normalize_payee(raw_payee: str) -> str:
     """
     Cleans raw bank statement payee descriptions into human-readable merchant names.
@@ -185,10 +209,10 @@ def normalize_payee(raw_payee: str) -> str:
     for pattern in COMPILED_NOISE:
         cleaned = pattern.sub("", cleaned).strip()
 
-    # Check known merchant substrings
+    # Check known merchant names
     lower_cleaned = cleaned.lower()
-    for key, normalized in KNOWN_MERCHANT_MAP.items():
-        if key in lower_cleaned:
+    for pattern, normalized in _KNOWN_MERCHANTS:
+        if pattern.search(lower_cleaned):
             return normalized
 
     # Clean multiple spaces and special punctuation

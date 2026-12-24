@@ -84,11 +84,11 @@ flowchart TD
   - Dynamically calculates the empirical probability distribution $P(\text{Category} \mid \text{Payee})$ across your ledger history.
   - Scales confidence by sample size:
     $$N=1 \rightarrow 85\%, \quad N=2 \rightarrow 90\%, \quad N \ge 3 \rightarrow 95\%-98\%$$
-  - Includes fallback token-overlap matching for recurring merchants with branch/terminal numbers (e.g. `TIM HORTONS #4122` matches `TIM HORTONS #102`).
+  - Falls back to the past merchant with the most similar name, so branch or terminal numbers don't matter (e.g. `TIM HORTONS #4122` matches `TIM HORTONS #102`). Cities, provinces, bank wording and reference numbers are ignored: two merchants in the same town are not a match.
 
 - **Tier 3 — Multi-Signal Canadian & US Household Heuristics**:
   - 22 granular Canadian and US household categories with bilingual English and French keyword dictionaries.
-  - Token-set fuzzy **Jaccard distance** matching with typo tolerance (e.g., `COSTMART` or `WAL-MRTT`).
+  - Token-set fuzzy **Jaccard distance** matching with typo tolerance for words of six letters or more. Place names are ignored, so `SAINT-LAMBERT` never decides a category.
   - Cashflow directional validation: distinguishes positive inflows (payroll, government benefits, GST credits) from negative outflows (utilities, subscriptions, bank fees).
 
 - **Tier 4 — Optional AWS Bedrock AI Recourse (Zero Recurring Cost)**:
@@ -99,7 +99,7 @@ flowchart TD
 #### Interactive Sandbox & Batch Operations
 
 - **Classification Engine & Sandbox Tab**: Located in the Rules Manager, providing a real-time diagnostic playground with a live confidence meter, tier badges, matched pattern preview, and decision explanations.
-- **1-Click Batch Auto-Classification**: Detects all uncategorized ledger transactions and classifies them in bulk with configurable minimum confidence thresholds (e.g. auto-assign $\ge 0.75$, flag $< 0.75$ for review).
+- **1-Click Batch Auto-Classification**: Detects all uncategorized ledger transactions and classifies them in bulk with configurable minimum confidence thresholds (e.g. auto-assign $\ge 0.75$, flag $< 0.75$ for review). Through the API and MCP, a dry run also lists up to 200 proposed categories with the reason for each, least certain first.
 
 ---
 
@@ -786,7 +786,7 @@ Open **Your profile → AI & MCP** in Folio for copy-ready setup commands tailor
    claude mcp add --transport http folio https://<AppUrl>/mcp
    ```
 
-   Run `/mcp` inside Claude Code to sign in with Folio and approve access. For a static Personal Access Token instead:
+   Run `/mcp` inside Claude Code to sign in with Folio and approve access. Claude Code asks for read access only, so tick **Create, edit and delete data** on the consent screen if it should also make changes. For a static Personal Access Token instead:
 
    ```bash
    claude mcp add --transport http folio https://<AppUrl>/mcp --header "Authorization: Bearer folio_pat_YOUR_TOKEN"
@@ -818,13 +818,26 @@ Open **Your profile → AI & MCP** in Folio for copy-ready setup commands tailor
    - **Claude (web / Desktop) & ChatGPT** — *OAuth 2.1*: Add a custom remote MCP connector in **Settings → Connectors** with URL `https://<AppUrl>/mcp`. The client discovers `/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server` (RFC 9728 / RFC 8414), registers automatically via **Dynamic Client Registration (RFC 7591)**, and opens Folio's sign-in (Passkey / TOTP MFA / passphrase) followed by the **Connect AI assistant to Folio** consent screen.
    - **Cursor & other JSON clients** — *Personal Access Token*: Add `mcpServers.folio` (with `url` and `headers.Authorization: "Bearer folio_pat_YOUR_TOKEN"`) to `~/.cursor/mcp.json`. For VS Code (`.vscode/mcp.json`), use a top-level `"servers"` object with `"type": "http"`.
 
+### Tools
+
+Tools marked ✎ change data: they need the `mcp:write` scope and an owner or member role. Tools marked ⧉ preview by default and change data only when told to (`confirm=true` or `dry_run=false`); the preview works with read-only access.
+
+- **Overview**: `get_dashboard_summary`, `analyze_spending` (totals by category, payee, member, account or month over any dates; counts only accounts you can see), `list_household_members`, `list_closed_years`
+- **Accounts & loans**: `list_accounts`, `get_account_details`, `upsert_account` ✎, `get_loan_amortization`, `estimate_loan_payment`, `manage_loan_prepayment` ✎, `manage_loan_term` ✎ (listing terms and drafting a renewal are read-only)
+- **Transactions**: `search_transactions`, `get_transaction`, `create_transaction` ✎, `update_transaction` ✎, `delete_transaction` ✎, `batch_categorize_transactions` ✎, `manage_transfer_link` ✎, `import_transactions` ⧉ (up to 500 rows; skips what is already imported)
+- **Categories**: `list_categories`, `create_category` ✎, `update_category` ✎, `delete_category` ⧉, `merge_categories` ⧉
+- **Classification**: `list_categorization_rules`, `upsert_categorization_rule` ✎, `delete_categorization_rule` ✎, `test_classification`, `auto_classify_uncategorized` ⧉
+- **Budgets**: `get_budget`, `set_budget_item` ✎, `remove_budget_item` ✎, `copy_budget` ✎, `get_cash_flow_forecast`
+- **Goals**: `list_goals`, `upsert_goal` ✎, `delete_goal` ✎, `get_cra_contribution_limits`, `calculate_emergency_fund`
+- **Investments**: `get_investment_portfolio`, `get_investment_performance`, `list_investment_activities`, `record_investment_activity` ✎, `upsert_holding` ✎, `delete_holding` ⧉, `refresh_market_quotes` ✎
+
 ### Security Model
 
 - **Scoped & Revocable**: Tokens carry `mcp:read` (and optional `mcp:write`), are stored solely as SHA-256 hashes in `mcp_tokens`, support OAuth refresh token rotation with replay family revocation, and can be revoked immediately under **Your profile → AI & MCP**.
 - **Privacy & Role Enforcement**: Every MCP call runs through Folio's existing `actor.py`, `visibility.py` (`PRIVATE` / `TOTALS` / `HOUSEHOLD`), and `period_lock.py` rules. `VIEWER` users can only grant or use `mcp:read`, and disabled users are blocked immediately.
 - **No Ambient Cookie Auth**: `/mcp` strictly requires `Authorization: Bearer <token>` and ignores browser session cookies.
 - **Browser-Only Admin Operations**: Household member/invite management, passkeys, closed-year close/reopen, vault export/import, destructive maintenance, and account deletion are intentionally excluded from MCP.
-- **CORS & Edge Routing**: Permissive credential-free CORS (`Access-Control-Allow-Origin: *`, `Cross-Origin-Resource-Policy: cross-origin`) is applied strictly to `/mcp`, `/mcp/*`, `/.well-known/*`, `/oauth/token`, `/oauth/register`, and `/oauth/revoke`. On AWS, CloudFront forwards `X-Forwarded-Host` and MCP protocol headers via `FolioMcpHostHeaderFunction` and `FolioMcpOriginRequestPolicy`. Because Lambda Function URLs rename origin `WWW-Authenticate` headers to `x-amzn-Remapped-www-authenticate` and CloudFront Functions skip `viewer-response` on `>= 400` origin responses, `FolioMcpHostHeaderFunction` (`viewer-request`) answers unauthenticated `/mcp` and `/mcp/*` requests (missing `Authorization: Bearer ...`, excluding `OPTIONS` preflights) directly at the edge with `401 Unauthorized`, `WWW-Authenticate: Bearer resource_metadata=".../.well-known/oauth-protected-resource", scope="mcp:read"`, and MCP CORS headers so RFC 9728 OAuth discovery works reliably without requiring a cross-region `us-east-1` Lambda@Edge function.
+- **CORS & Edge Routing**: Permissive credential-free CORS (`Access-Control-Allow-Origin: *`, `Cross-Origin-Resource-Policy: cross-origin`) is applied strictly to `/mcp`, `/mcp/*`, `/.well-known/*`, `/oauth/token`, `/oauth/register`, and `/oauth/revoke`. On AWS, CloudFront forwards `X-Forwarded-Host` and MCP protocol headers via `FolioMcpHostHeaderFunction` and `FolioMcpOriginRequestPolicy`. The consent API (`/api/oauth/*`) has its own CloudFront behavior, ahead of `/api/*`, so it sees the same public host as the discovery documents. Because Lambda Function URLs rename origin `WWW-Authenticate` headers to `x-amzn-Remapped-www-authenticate` and CloudFront Functions skip `viewer-response` on `>= 400` origin responses, `FolioMcpHostHeaderFunction` (`viewer-request`) answers unauthenticated `/mcp` and `/mcp/*` requests (missing `Authorization: Bearer ...`, excluding `OPTIONS` preflights) directly at the edge with `401 Unauthorized`, `WWW-Authenticate: Bearer resource_metadata=".../.well-known/oauth-protected-resource", scope="mcp:read"`, and MCP CORS headers so RFC 9728 OAuth discovery works reliably without requiring a cross-region `us-east-1` Lambda@Edge function.
 
 ---
 

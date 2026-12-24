@@ -9,7 +9,7 @@ from app.api.accounts import list_accounts as api_list_accounts
 from app.api.budgets import get_current_budget as api_get_current_budget
 from app.api.categories import list_categories as api_list_categories
 from app.api.goals import get_cra_limits as api_get_cra_limits
-from app.mcp.context import mcp_db_session, run_mcp_tool
+from app.mcp.context import mcp_db_session, run_mcp_tool, serialize_value
 from app.schemas.account import AccountResponse
 from app.schemas.category import CategoryResponse
 from app.services.analytics.engine import get_dashboard_analytics
@@ -42,9 +42,9 @@ def register_resources(mcp: MCPServer) -> None:
     def resource_accounts() -> str:
         def work():
             with mcp_db_session() as (db, _principal):
-                return api_list_accounts(db=db)
+                return serialize_value(api_list_accounts(db=db), schema=AccountResponse)
 
-        return _json_dumps(run_mcp_tool(work, schema=AccountResponse))
+        return _json_dumps(run_mcp_tool(work))
 
     @mcp.resource(
         "folio://categories",
@@ -55,9 +55,9 @@ def register_resources(mcp: MCPServer) -> None:
     def resource_categories() -> str:
         def work():
             with mcp_db_session() as (db, _principal):
-                return api_list_categories(db=db)
+                return serialize_value(api_list_categories(db=db), schema=CategoryResponse)
 
-        return _json_dumps(run_mcp_tool(work, schema=CategoryResponse))
+        return _json_dumps(run_mcp_tool(work))
 
     @mcp.resource(
         "folio://budget/current",

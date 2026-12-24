@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from pydantic import BaseModel, Field
 from app.services.categorization.engine import ClassificationTier
 
@@ -48,11 +50,30 @@ class AutoClassifyUncategorizedRequest(BaseModel):
     dry_run: bool = Field(False, description="If true, returns results without committing changes to the database")
 
 
+class ProposedClassification(BaseModel):
+    transaction_id: str
+    transaction_date: datetime
+    raw_payee: str
+    amount: float
+    category_id: str
+    category_name: str | None = None
+    confidence: float
+    tier: ClassificationTier
+    reason: str
+
+
+# Most proposals a dry run lists; the counts always cover every transaction.
+MAX_PROPOSALS = 200
+
+
 class AutoClassifyUncategorizedResponse(BaseModel):
     total_uncategorized: int
     classified_count: int
     tier_counts: dict[str, int]
     dry_run: bool = False
+    # Dry runs only: what would be assigned, least certain first.
+    proposals: list[ProposedClassification] = []
+    proposals_truncated: bool = False
 
 
 class ClassificationStatusResponse(BaseModel):

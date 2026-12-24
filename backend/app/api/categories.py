@@ -1,18 +1,17 @@
 import re
 import uuid
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 from app.core.batching import batched_commits
 from app.core.database import get_db
-from app.core.period_lock import locked_before
 from app.core.visibility import unrestricted
 from app.models.budget import BudgetItem
 from app.models.category import Category, CategoryType
 from app.models.goal import Goal
 from app.models.rule import CategorizationRule
-from app.models.transaction import Transaction, TransactionSplit
+from app.models.transaction import TransactionSplit
 from app.schemas.category import CategoryCreate, CategoryUpdate, CategoryResponse
+from app.services.categories.merge import closed_year_refusal, closed_year_using
 
 router = APIRouter(prefix="/categories", tags=["Categories"])
 
@@ -165,27 +164,9 @@ def delete_category(category_id: str, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Category not found")
 
     with unrestricted():
-        boundary = locked_before(db)
-        if boundary is not None:
-            locked = db.scalar(
-                select(TransactionSplit.id)
-                .join(Transaction, TransactionSplit.transaction_id == Transaction.id)
-                .where(TransactionSplit.category_id == category_id, Transaction.transaction_date < boundary)
-                .limit(1)
-            )
-            if locked is not None:
-                year = boundary.year - 1
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail={
-                        "code": "period_closed",
-                        "message": (
-                            f"Transactions through {year} are closed and some use this category, "
-                            "so it can't be deleted. An owner can reopen the year."
-                        ),
-                        "year": year,
-                    },
-                )
+        year = closed_year_using(db, category_id)
+        if year is not None:
+            raise closed_year_refusal(year, "deleted")
 
         # Each change goes through the ORM so the closed-year check sees it,
         # committed in bounded batches (a heavily used category can have more

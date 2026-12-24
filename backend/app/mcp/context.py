@@ -122,10 +122,15 @@ def mcp_db_session(*, write: bool = False, totals: bool = False) -> Iterator[tup
         reset_current_actor(actor_token)
 
 
-def run_mcp_tool(fn: Callable[[], T], schema: type[BaseModel] | None = None) -> Any:
-    """Execute a tool body and map domain/security errors into safe ``ToolError`` messages."""
+def run_mcp_tool(fn: Callable[[], T]) -> Any:
+    """Execute a tool body and map domain/security errors into safe ``ToolError`` messages.
+
+    ``fn`` closes its database session before returning, so it must serialize ORM
+    rows itself (``serialize_value(row, schema=...)``) while the session is open:
+    a relationship first read here would fail after the change was saved.
+    """
     try:
-        return serialize_value(fn(), schema=schema)
+        return serialize_value(fn())
     except ToolError:
         raise
     except PermissionError as exc:

@@ -9,7 +9,7 @@ from mcp.types import ToolAnnotations
 from app.api.categories import list_categories as api_list_categories
 from app.api.household import list_household_members as api_list_members
 from app.api.periods import list_periods as api_list_periods
-from app.mcp.context import mcp_db_session, run_mcp_tool
+from app.mcp.context import mcp_db_session, run_mcp_tool, serialize_value
 from app.models.category import CategoryType
 from app.schemas.category import CategoryResponse
 from app.schemas.household import HouseholdMemberResponse
@@ -48,9 +48,9 @@ def register_overview_tools(mcp: MCPServer) -> None:
     def list_household_members() -> list[dict[str, Any]]:
         def work():
             with mcp_db_session() as (db, _principal):
-                return api_list_members(db=db)
+                return serialize_value(api_list_members(db=db), schema=HouseholdMemberResponse)
 
-        return run_mcp_tool(work, schema=HouseholdMemberResponse)
+        return run_mcp_tool(work)
 
     @mcp.tool(
         name="list_categories",
@@ -64,9 +64,9 @@ def register_overview_tools(mcp: MCPServer) -> None:
                 if category_type:
                     wanted = CategoryType(category_type.upper())
                     items = [c for c in items if c.type == wanted]
-                return items
+                return serialize_value(items, schema=CategoryResponse)
 
-        return run_mcp_tool(work, schema=CategoryResponse)
+        return run_mcp_tool(work)
 
     @mcp.tool(
         name="list_closed_years",

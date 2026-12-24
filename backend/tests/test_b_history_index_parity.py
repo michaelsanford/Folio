@@ -1,6 +1,7 @@
 """HistoryIndex must answer exactly like the legacy per-transaction SQL matchers.
 
-The legacy implementations are kept here verbatim (minus logging) as the oracle.
+The legacy implementations are kept here verbatim (minus logging) as the oracle,
+except that similar-merchant scoring follows the matcher's current rule.
 Fixtures deliberately mix case, accents, whitespace, LIKE wildcards in payees,
 per-account splits, deleted categories, and notes.
 """
@@ -25,6 +26,7 @@ from app.services.categorization.historical_matcher import (
     find_historical_fallback,
 )
 from app.services.categorization.normalizer import normalize_payee
+from app.services.categorization.places import distinctive_tokens
 
 
 # --------------------------------------------------------------------------- legacy oracle
@@ -106,21 +108,17 @@ def legacy_find_historical_category(db, raw_payee, normalized_payee=None, accoun
         candidate_rows = cand_query.all()
     if not candidate_rows:
         return None
-    target_tokens = set(search_tokens)
+    targets = [distinctive_tokens(norm), distinctive_tokens(cleaned_raw)]
     merchant_groups = {}
     for row in candidate_rows:
         merchant_groups.setdefault(row.normalized_payee or row.raw_payee or "Unknown", []).append(row)
     best_merchant, best_score, best_rows = None, 0.0, []
     for cand_name, rows in merchant_groups.items():
-        cand_toks = set(re.findall(r"[\wÀ-ſ]+", cand_name.lower()))
-        overlap = target_tokens & cand_toks
-        jaccard = len(overlap) / len(target_tokens | cand_toks) if (target_tokens | cand_toks) else 0.0
-        inclusion = len(overlap) / len(target_tokens) if target_tokens else 0.0
-        pfx_match = 0.5 if (prefix and cand_name.lower().startswith(prefix)) else 0.0
-        score = max(jaccard, inclusion, pfx_match)
+        cand_toks = distinctive_tokens(cand_name)
+        score = max(len(t & cand_toks) / len(t | cand_toks) if t else 0.0 for t in targets)
         if score > best_score:
             best_score, best_merchant, best_rows = score, cand_name, rows
-    if best_score < 0.3 or not best_rows:
+    if best_score < 0.5 or not best_rows:
         return None
     counts = {}
     for r in best_rows:

@@ -142,8 +142,10 @@ DEFAULT_RULES = [
     {"pattern": "SANTOUKA", "pattern_type": RulePatternType.CONTAINS, "category_slug": "restaurants", "normalized_payee": "Santouka Ramen", "priority": 4},
     {"pattern": "MISHOYA", "pattern_type": RulePatternType.CONTAINS, "category_slug": "restaurants", "normalized_payee": "Ramen Mishoya", "priority": 4},
     {"pattern": "MARUTAMA", "pattern_type": RulePatternType.CONTAINS, "category_slug": "restaurants", "normalized_payee": "Marutama Ramen", "priority": 4},
-    {"pattern": "ST-HUBERT", "pattern_type": RulePatternType.CONTAINS, "category_slug": "restaurants", "normalized_payee": "St-Hubert", "priority": 4},
-    {"pattern": "SAINT-HUBERT", "pattern_type": RulePatternType.CONTAINS, "category_slug": "restaurants", "normalized_payee": "St-Hubert", "priority": 4},
+    # Saint-Hubert is also a town, so the restaurant must lead the payee or be called a rotisserie.
+    {"pattern": "ST-HUBERT", "pattern_type": RulePatternType.STARTS_WITH, "category_slug": "restaurants", "normalized_payee": "St-Hubert", "priority": 4},
+    {"pattern": "SAINT-HUBERT", "pattern_type": RulePatternType.STARTS_WITH, "category_slug": "restaurants", "normalized_payee": "St-Hubert", "priority": 4},
+    {"pattern": r"R[OÔ]TISSERIES?\s+(?:ST|SAINT)-HUBERT", "pattern_type": RulePatternType.REGEX, "category_slug": "restaurants", "normalized_payee": "St-Hubert", "priority": 4},
     {"pattern": "BELLE PROVINCE", "pattern_type": RulePatternType.CONTAINS, "category_slug": "restaurants", "normalized_payee": "La Belle Province", "priority": 5},
     {"pattern": "ASHTON", "pattern_type": RulePatternType.CONTAINS, "category_slug": "restaurants", "normalized_payee": "Chez Ashton", "priority": 4},
     {"pattern": "AMIR", "pattern_type": RulePatternType.CONTAINS, "category_slug": "restaurants", "normalized_payee": "Restaurant Amir", "priority": 5},
@@ -366,12 +368,17 @@ def seed_default_rules(db: Session):
     categories = db.query(Category).all()
     slug_map = {cat.slug: cat.id for cat in categories}
 
-    existing_patterns = {r.pattern.upper() for r in db.query(CategorizationRule).all()}
+    existing = db.query(CategorizationRule.id, CategorizationRule.pattern).all()
+    existing_ids = {rule_id for rule_id, _ in existing}
+    existing_patterns = {pattern.upper() for _, pattern in existing}
 
     new_rules = []
     for rule_def in DEFAULT_RULES:
         if rule_def["pattern"].upper() in existing_patterns:
             continue
+        rule_id = default_rule_id(rule_def["pattern_type"], rule_def["pattern"])
+        if rule_id in existing_ids:
+            continue  # a built-in rule whose pattern was edited: keep the edit
 
         cat_id = slug_map.get(rule_def["category_slug"])
         if not cat_id:
@@ -379,7 +386,7 @@ def seed_default_rules(db: Session):
 
         new_rules.append(
             CategorizationRule(
-                id=default_rule_id(rule_def["pattern_type"], rule_def["pattern"]),
+                id=rule_id,
                 category_id=cat_id,
                 priority=rule_def["priority"],
                 pattern_type=rule_def["pattern_type"],

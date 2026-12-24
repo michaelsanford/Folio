@@ -14,7 +14,7 @@ from app.api.transactions import (
     delete_transaction as api_delete_transaction,
     get_transaction as api_get_transaction,
     link_transfer_pair as api_link_transfer,
-    list_transactions as api_list_transactions,
+    query_transactions,
     unlink_transfer_pair as api_unlink_transfer,
     update_transaction as api_update_transaction,
 )
@@ -24,7 +24,6 @@ from app.models.transaction import Transaction, TransactionSplit, TransactionSta
 from app.schemas.transaction import (
     BatchCategorizeRequest,
     TransactionCreate,
-    TransactionListResponse,
     TransactionResponse,
     TransactionSplitCreate,
     TransactionUpdate,
@@ -69,13 +68,14 @@ def register_transaction_tools(mcp: MCPServer) -> None:
         def work():
             with mcp_db_session() as (db, _principal):
                 page_size = max(1, min(limit, 100))
-                page = max(1, (max(0, offset) // page_size) + 1)
+                start_row = max(0, offset)
                 start_dt = _parse_dt(start_date)
                 end_dt = _parse_dt(end_date)
                 if end_date and len(end_date.strip()) == 10 and end_dt is not None:
                     end_dt = end_dt.replace(hour=23, minute=59, second=59)
 
-                resp = api_list_transactions(
+                rows, total = query_transactions(
+                    db,
                     account_id=account_id,
                     category_id=category_id,
                     assigned_member_id=member_id,
@@ -86,11 +86,10 @@ def register_transaction_tools(mcp: MCPServer) -> None:
                     is_uncategorized=True if uncategorized_only else None,
                     min_amount=min_amount,
                     max_amount=max_amount,
-                    page=page,
-                    page_size=page_size,
                     sort_by="transaction_date",
                     sort_order="desc",
-                    db=db,
+                    offset=start_row,
+                    limit=page_size,
                 )
 
                 # Compute exact minor-unit sum across matching rows.
@@ -138,15 +137,16 @@ def register_transaction_tools(mcp: MCPServer) -> None:
                     )
                 matching_sum_cents = int(sum_q.scalar() or 0)
 
-                data = serialize_value(resp, schema=TransactionListResponse)
-                total = int(data.get("total", 0))
+                items = serialize_value(rows, schema=TransactionResponse)
                 return {
-                    "items": data.get("items", []),
+                    "items": items,
                     "total_count": total,
                     "matching_sum": float(from_cents(matching_sum_cents)),
-                    "page": page,
+                    # 1-based page containing the first returned row.
+                    "page": start_row // page_size + 1,
+                    "offset": start_row,
                     "limit": page_size,
-                    "has_more": (page * page_size) < total,
+                    "has_more": start_row + len(items) < total,
                 }
 
         return run_mcp_tool(work)
@@ -159,9 +159,9 @@ def register_transaction_tools(mcp: MCPServer) -> None:
     def get_transaction(transaction_id: str) -> dict[str, Any]:
         def work():
             with mcp_db_session() as (db, _principal):
-                return api_get_transaction(transaction_id=transaction_id, db=db)
+                return serialize_value(api_get_transaction(transaction_id=transaction_id, db=db), schema=TransactionResponse)
 
-        return run_mcp_tool(work, schema=TransactionResponse)
+        return run_mcp_tool(work)
 
     @mcp.tool(
         name="create_transaction",
@@ -204,9 +204,9 @@ def register_transaction_tools(mcp: MCPServer) -> None:
                     assigned_member_id=assigned_member_id,
                     splits=split_models,
                 )
-                return api_create_transaction(txn_in=payload, db=db)
+                return serialize_value(api_create_transaction(txn_in=payload, db=db), schema=TransactionResponse)
 
-        return run_mcp_tool(work, schema=TransactionResponse)
+        return run_mcp_tool(work)
 
     @mcp.tool(
         name="update_transaction",
@@ -246,13 +246,16 @@ def register_transaction_tools(mcp: MCPServer) -> None:
                     fields["assigned_member_id"] = assigned_member_id
                 if splits is not None:
                     fields["splits"] = [TransactionSplitCreate(**s) for s in splits]
-                return api_update_transaction(
-                    transaction_id=transaction_id,
-                    txn_in=TransactionUpdate(**fields),
-                    db=db,
+                return serialize_value(
+                    api_update_transaction(
+                        transaction_id=transaction_id,
+                        txn_in=TransactionUpdate(**fields),
+                        db=db,
+                    ),
+                    schema=TransactionResponse,
                 )
 
-        return run_mcp_tool(work, schema=TransactionResponse)
+        return run_mcp_tool(work)
 
     @mcp.tool(
         name="delete_transaction",

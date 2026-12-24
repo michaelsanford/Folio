@@ -188,3 +188,27 @@ def test_mcp_tool_roundtrip_crud_and_resources(mcp_env):
         res = _rpc(client, token, "tools/call", {"name": tool_name, "arguments": args}, req_id=idx)
         assert res.status_code == 200
         assert res.json()["result"].get("isError") is not True, f"{tool_name} failed: {res.text}"
+
+
+def test_readme_lists_every_tool(mcp_env):
+    import re
+    from pathlib import Path
+
+    client, token, _acct = mcp_env
+    listing = _rpc(client, token, "tools/list").json()["result"]["tools"]
+
+    readme = (Path(__file__).resolve().parents[2] / "README.md").read_text(encoding="utf-8")
+    section = readme.split("### Tools\n", 1)[1].split("\n### ", 1)[0]
+    bullets = "\n".join(line for line in section.splitlines() if line.startswith("- "))
+    documented = {name for name in re.findall(r"`([a-z_]+)`", bullets)}
+    assert documented == {tool["name"] for tool in listing}
+
+
+def test_prepayment_types_offered_to_clients_are_real(mcp_env):
+    from app.models.loan_term import PrepaymentType
+
+    client, token, _acct = mcp_env
+    listing = _rpc(client, token, "tools/list").json()["result"]["tools"]
+    schema = next(t for t in listing if t["name"] == "manage_loan_prepayment")["inputSchema"]
+    offered = next(o["enum"] for o in schema["properties"]["prepayment_type"]["anyOf"] if "enum" in o)
+    assert set(offered) == {t.value for t in PrepaymentType}
