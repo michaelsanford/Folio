@@ -123,6 +123,29 @@ describe("Add holding form", () => {
     );
   });
 
+  it("reads decimal commas in every number, and says which one it can't read", async () => {
+    vi.mocked(api.lookupSymbol).mockResolvedValue({ ...vfv, found: false });
+    renderView();
+    await openAddHolding("ABC");
+    const fill = (field: HTMLElement, value: string) => fireEvent.change(field, { target: { value } });
+    fill(priceField(), "33,85");
+    fill(screen.getByPlaceholderText("100"), "10,5");
+    fill(screen.getByPlaceholderText("10000.00"), "1 234,50");
+    fill(screen.getByLabelText("Commission"), "abc");
+    const form = screen.getByPlaceholderText("100").closest("form")!;
+    fireEvent.submit(form);
+    expect((await screen.findByRole("alert")).textContent).toContain("Couldn't read the commission.");
+    expect(api.createHolding).not.toHaveBeenCalled();
+
+    fill(screen.getByLabelText("Commission"), "9,99");
+    fireEvent.submit(form);
+    await waitFor(() => expect(api.createHolding).toHaveBeenCalled());
+    expect(vi.mocked(api.createHolding).mock.calls[0][0]).toMatchObject({
+      price: "33.85",
+      lots: [{ quantity: "10.5", cost_basis: "1234.50", fee: "9.99" }],
+    });
+  });
+
   it("offers Import holdings, which opens the Import screen", async () => {
     const onImportHoldings = vi.fn();
     renderView({ onImportHoldings });
