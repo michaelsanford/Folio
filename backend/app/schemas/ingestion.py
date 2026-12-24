@@ -1,6 +1,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -55,12 +56,19 @@ class ParsedTransactionItem(BaseModel):
     # Dated in a closed year: the import skips it.
     in_closed_period: bool = False
     import_hash: str
+    # Which repeat of an identical row this is (0 for the first). Sent back on
+    # commit so a repeat keeps its fingerprint when only some rows are sent.
+    # None when the bank gave the row its own id.
+    duplicate_ordinal: int | None = None
     notes: str | None = None
     source_account_key: str | None = None
     account_id: str | None = None
     account_label: str | None = None
     potential_transfer_account_id: str | None = None
     potential_transfer_account_name: str | None = None
+    # How freely this row may be paired as a transfer (transfer_matcher.py), so
+    # the review can match rows across files by the same rules.
+    transfer_pairing: Literal["ANY", "PAYMENT", "LOAN"] = "ANY"
     confidence_score: float = 1.0  # 1.0 for rule match, 0.5-0.9 for ML/heuristic
     classification_tier: str | None = None
     classification_reason: str | None = None
@@ -157,6 +165,9 @@ class IngestionPreviewResponse(BaseModel):
 class IngestionAccountResolution(BaseModel):
     source_account_key: str
     existing_account_id: str | None = None
+    # A UUID the client keeps for a new account across retries: sending it
+    # again returns the account made the first time instead of a second one.
+    client_account_id: UUID | None = None
     name: str | None = Field(None, min_length=1, max_length=100)
     type: AccountType = AccountType.CHECKING
     institution: str | None = Field(None, max_length=100)
@@ -174,6 +185,9 @@ class IngestionCommitItem(BaseModel):
     category_name: str | None = None
     notes: str | None = None
     import_hash: str
+    # From the preview (``ParsedTransactionItem.duplicate_ordinal``). When
+    # absent, identical rows are numbered in the order they are sent.
+    duplicate_ordinal: int | None = Field(None, ge=0, le=1_000_000)
     source_account_key: str | None = None
     account_id: str | None = None
     transfer_account_id: str | None = None
@@ -207,6 +221,8 @@ class IngestionCommitResponse(BaseModel):
     transfers_linked_count: int = 0
     # Rows dated in a closed year, left out of the import.
     skipped_closed_count: int = 0
+    # Rows already in the account (or sent twice), left out of the import.
+    skipped_duplicate_count: int = 0
 
 
 class StatementFileResponse(BaseModel):

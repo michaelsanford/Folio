@@ -1,15 +1,108 @@
+import re
 from bisect import bisect_left, bisect_right
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
-from sqlalchemy import and_, func
+from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session, aliased
 
 from app.core.batching import batched_commits
 from app.core.period_lock import locked_before
-from app.models.transaction import Transaction
-from app.models.account import Account
+from app.models.transaction import Transaction, TransactionSplit
+from app.models.account import LIABILITY_TYPES, Account, AccountType
+from app.models.category import Category, CategoryType
 from app.core.money import to_cents
+
+
+# Money arriving in one of these can only be a payment from another account.
+LOAN_TYPES = LIABILITY_TYPES - {AccountType.CREDIT_CARD, AccountType.LINE_OF_CREDIT}
+
+TRANSFER_WORDS_RE = re.compile(
+    r"(?<![^\W\d_])(?:E-?TRANSFERS?|TRANSFERT?S?|VIREMENTS?|VIR|TRFS?|TFRS?|XFER|BR TO BR)(?![^\W\d_])",
+    re.IGNORECASE,
+)
+PAYMENT_WORDS_RE = re.compile(
+    r"(?<![^\W\d_])(?:PAYMENTS?|PAIEMENTS?|PYMT|PMT|AUTOPAY|THANK YOU|MERCI|CREDIT CARD|CARTE DE CR[EÉ]DIT)(?![^\W\d_])",
+    re.IGNORECASE,
+)
+
+# What a row may be paired with (``transfer_pairing`` on preview items):
+PAIR_ANY = "ANY"  # nothing says it is income or spending, or it reads as a transfer
+PAIR_PAYMENT = "PAYMENT"  # categorized, but worded as a payment: only money landing on a debt
+PAIR_LOAN = "LOAN"  # categorized as income or spending: only money landing on a loan
+
+
+def transfer_pairing(category_types: Collection[CategoryType], *texts: str | None) -> str:
+    """How freely a row may be paired, from its categories and its wording.
+
+    Equal and opposite amounts a few days apart are often a coincidence: a $50
+    grocery bill and a $50 refund on the card. A row with an income or expense
+    category therefore needs a sign that it is a transfer. Loan payments are
+    the exception, being commonly categorized as principal and interest.
+    """
+    if CategoryType.TRANSFER in category_types or not category_types:
+        return PAIR_ANY
+    text = " ".join(t for t in texts if t)
+    if TRANSFER_WORDS_RE.search(text):
+        return PAIR_ANY
+    return PAIR_PAYMENT if PAYMENT_WORDS_RE.search(text) else PAIR_LOAN
+
+
+@dataclass(frozen=True)
+class TransferSide:
+    """One half of a possible transfer: its account's type, currency and pairing."""
+
+    account_type: AccountType | None = None
+    currency: str | None = None  # None: unknown, matches any
+    pairing: str = PAIR_ANY
+
+
+def may_pair(outflow: TransferSide, inflow: TransferSide) -> bool:
+    """Whether two offsetting rows can be the halves of one transfer.
+
+    Used by the preview and by the linking after an import, so a pair shown
+    before the import is a pair afterwards.
+    """
+    if outflow.currency and inflow.currency and outflow.currency.upper() != inflow.currency.upper():
+        return False
+    allowed = {PAIR_ANY}
+    if inflow.account_type in LIABILITY_TYPES:
+        allowed.add(PAIR_PAYMENT)
+    if inflow.account_type in LOAN_TYPES:
+        allowed.add(PAIR_LOAN)
+    return outflow.pairing in allowed and inflow.pairing in allowed
+
+
+def _may_pair_signed(cents: int, side: TransferSide, other: TransferSide) -> bool:
+    return may_pair(side, other) if cents < 0 else may_pair(other, side)
+
+
+def _side_columns(txn, account) -> tuple:
+    """Columns describing ``txn`` as a transfer side; read back with ``_side_from``."""
+    def has_category(*types: CategoryType):
+        return (
+            select(TransactionSplit.id)
+            .join(Category, Category.id == TransactionSplit.category_id)
+            .where(TransactionSplit.transaction_id == txn.id, Category.type.in_(types))
+            .correlate(txn)
+            .exists()
+        )
+
+    return (
+        account.type,
+        txn.currency,
+        txn.raw_payee,
+        txn.notes,
+        has_category(CategoryType.TRANSFER),
+        has_category(CategoryType.INCOME, CategoryType.EXPENSE),
+    )
+
+
+def _side_from(values: Sequence) -> TransferSide:
+    account_type, currency, raw_payee, notes, is_transfer, is_cash_flow = values
+    types = [CategoryType.TRANSFER] if is_transfer else [CategoryType.EXPENSE] if is_cash_flow else []
+    return TransferSide(account_type, currency, transfer_pairing(types, raw_payee, notes))
 
 
 class TransferMatch:
@@ -25,6 +118,7 @@ def find_potential_transfers(
     transaction_date: datetime,
     amount: float,
     window_days: int = 3,
+    side: TransferSide = TransferSide(),
 ) -> TransferMatch | None:
     """
     Searches for an opposing transaction in other accounts within ±window_days.
@@ -37,8 +131,8 @@ def find_potential_transfers(
     end_date = transaction_date + timedelta(days=window_days)
 
     # Search existing transactions in other accounts
-    match = (
-        db.query(Transaction)
+    candidates = (
+        db.query(Transaction, *_side_columns(Transaction, Account))
         .join(Account, Transaction.account_id == Account.id)
         .filter(
             Transaction.account_id != current_account_id,
@@ -51,18 +145,16 @@ def find_potential_transfers(
         # Deterministic: the earliest candidate (then lowest id) wins, which is
         # also what ``find_potential_transfers_bulk`` picks.
         .order_by(Transaction.transaction_date.asc(), Transaction.id.asc())
-        .first()
+        .all()
     )
 
-    if match:
-        return TransferMatch(
-            account_id=match.account_id,
-            account_name=match.account.name if match.account else "Unknown Account",
-            transaction_id=match.id,
-        )
-
-    # If no exact transaction found, check if there is an active account that could be a target
-    # e.g., if checking account payment says "AUTOPAY CHASE CREDIT CARD", detect Chase account
+    for match, *other in candidates:
+        if _may_pair_signed(-opposing_cents, side, _side_from(other)):
+            return TransferMatch(
+                account_id=match.account_id,
+                account_name=match.account.name if match.account else "Unknown Account",
+                transaction_id=match.id,
+            )
     return None
 
 
@@ -73,10 +165,12 @@ def find_potential_transfers_bulk(
     db: Session,
     rows: Sequence[tuple[str, datetime, float]],
     window_days: int = 3,
+    sides: Sequence[TransferSide] | None = None,
 ) -> list[TransferMatch | None]:
     """``find_potential_transfers`` for a whole statement in one query.
 
-    ``rows`` are ``(current_account_id, transaction_date, amount)``; the result
+    ``rows`` are ``(current_account_id, transaction_date, amount)`` and
+    ``sides`` what is known about each (see ``may_pair``); the result
     has one entry per row, identical to calling the per-row function for each.
     The per-row version ran a query per statement line (1,000+ round trips for
     a large file). Here one query (per 500 distinct amounts) fetches every
@@ -92,7 +186,7 @@ def find_potential_transfers_bulk(
     start = min(dt for _, dt, _ in rows) - window
     end = max(dt for _, dt, _ in rows) + window
 
-    buckets: dict[int, list[tuple[datetime, str, str, str]]] = {}
+    buckets: dict[int, list[tuple[datetime, str, str, str, TransferSide]]] = {}
     open_dates = _open_dates(db, Transaction)
     for i in range(0, len(wanted), _ID_CHUNK):
         found = (
@@ -102,6 +196,7 @@ def find_potential_transfers_bulk(
                 Transaction.account_id,
                 Transaction.amount_cents,
                 Account.name,
+                *_side_columns(Transaction, Account),
             )
             .join(Account, Transaction.account_id == Account.id)
             .filter(
@@ -113,8 +208,8 @@ def find_potential_transfers_bulk(
             )
             .all()
         )
-        for txn_date, txn_id, account_id, cents, account_name in found:
-            buckets.setdefault(cents, []).append((txn_date, txn_id, account_id, account_name))
+        for txn_date, txn_id, account_id, cents, account_name, *other in found:
+            buckets.setdefault(cents, []).append((txn_date, txn_id, account_id, account_name, _side_from(other)))
 
     dates_by_cents: dict[int, list[datetime]] = {}
     for cents, bucket in buckets.items():
@@ -122,7 +217,7 @@ def find_potential_transfers_bulk(
         dates_by_cents[cents] = [c[0] for c in bucket]
 
     results: list[TransferMatch | None] = []
-    for current_account_id, dt, amount in rows:
+    for (current_account_id, dt, amount), side in zip(rows, sides or [TransferSide()] * len(rows), strict=True):
         cents = -to_cents(amount)
         bucket = buckets.get(cents)
         match: TransferMatch | None = None
@@ -130,8 +225,8 @@ def find_potential_transfers_bulk(
             dates = dates_by_cents[cents]
             lo = bisect_left(dates, dt - window)
             hi = bisect_right(dates, dt + window)
-            for _, txn_id, account_id, account_name in bucket[lo:hi]:
-                if account_id != current_account_id:
+            for _, txn_id, account_id, account_name, other in bucket[lo:hi]:
+                if account_id != current_account_id and _may_pair_signed(-cents, side, other):
                     match = TransferMatch(
                         account_id=account_id,
                         account_name=account_name,
@@ -146,10 +241,23 @@ def apply_potential_transfers(
     db: Session,
     items: Sequence[Any],
     rows: Sequence[tuple[str, datetime, float]],
+    account_types: Sequence[str | None],
     window_days: int = 3,
 ) -> None:
-    """Fill each preview item's potential transfer from the matching ``rows`` entry."""
-    for item, match in zip(items, find_potential_transfers_bulk(db, rows, window_days), strict=True):
+    """Fill each preview item's potential transfer from the matching ``rows`` entry.
+
+    Runs after classification: the suggested category decides how freely a row
+    pairs, exactly as the saved category does when transfers are linked.
+    """
+    category_types = dict(db.query(Category.id, Category.type).all())
+    sides = []
+    for item, account_type in zip(items, account_types, strict=True):
+        category_type = category_types.get(item.suggested_category_id)
+        item.transfer_pairing = transfer_pairing([category_type] if category_type else [], item.raw_payee, item.notes)
+        sides.append(
+            TransferSide(AccountType(account_type) if account_type else None, item.currency, item.transfer_pairing)
+        )
+    for item, match in zip(items, find_potential_transfers_bulk(db, rows, window_days, sides), strict=True):
         item.potential_transfer_account_id = match.account_id if match else None
         item.potential_transfer_account_name = match.account_name if match else None
 
@@ -163,29 +271,36 @@ def _open_dates(db: Session, *tables) -> list:
 def _candidate_pairs(db: Session, window_days: int, anchor_ids: list[str] | None) -> list[tuple]:
     """Offsetting (outflow, inflow) candidates from one self-join per id chunk.
 
-    Matches opposite ``amount_cents`` in a *different* account where both sides
-    are still unpaired. The join uses a window one day wider than requested
-    (cheap, index-friendly) and the exact +/- ``window_days`` check is applied
-    in Python on real datetimes.
+    Matches opposite ``amount_cents`` in the same currency and a *different*
+    account where both sides are still unpaired and ``may_pair`` allows it. The
+    join uses a window one day wider than requested (cheap, index-friendly) and
+    the exact +/- ``window_days`` check is applied in Python on real datetimes.
     """
     a = aliased(Transaction)
     b = aliased(Transaction)
+    a_account = aliased(Account)
+    b_account = aliased(Account)
     slack = window_days + 1
     base = (
         db.query(
             a.id, a.amount_cents, a.transaction_date,
             b.id, b.transaction_date,
+            *_side_columns(a, a_account),
+            *_side_columns(b, b_account),
         )
         .join(
             b,
             and_(
                 b.amount_cents == -a.amount_cents,
                 b.account_id != a.account_id,
+                b.currency == a.currency,
                 b.transfer_transaction_id.is_(None),
                 b.transaction_date >= a.transaction_date - timedelta(days=slack),
                 b.transaction_date <= a.transaction_date + timedelta(days=slack),
             ),
         )
+        .join(a_account, a_account.id == a.account_id)
+        .join(b_account, b_account.id == b.account_id)
         .filter(a.transfer_transaction_id.is_(None), a.amount_cents != 0, *_open_dates(db, a, b))
     )
 
@@ -193,8 +308,11 @@ def _candidate_pairs(db: Session, window_days: int, anchor_ids: list[str] | None
     pairs: list[tuple] = []
 
     def _collect(rows) -> None:
-        for a_id, a_cents, a_date, b_id, b_date in rows:
+        for a_id, a_cents, a_date, b_id, b_date, *sides in rows:
             if abs(b_date - a_date) > window:
+                continue
+            half = len(sides) // 2
+            if not _may_pair_signed(a_cents, _side_from(sides[:half]), _side_from(sides[half:])):
                 continue
             # Normalise to (outflow, inflow) so each pair is seen once from one side.
             if a_cents < 0:
@@ -279,8 +397,20 @@ def annotate_in_batch_transfers(
     items: list[Any],
     account_labels: dict[str, str],
     window_days: int = 3,
+    account_types: dict[str, AccountType] | None = None,
 ) -> None:
-    """Highlight offsetting transfers across different accounts inside a multi-account preview."""
+    """Highlight offsetting transfers across different accounts inside a multi-account preview.
+
+    The frontend does the same across files (mergePreviews.ts); keep them alike.
+    """
+
+    def _side(item: Any) -> TransferSide:
+        return TransferSide(
+            (account_types or {}).get(item.source_account_key),
+            getattr(item, "currency", None),
+            getattr(item, "transfer_pairing", PAIR_ANY),
+        )
+
     parsed_meta: list[tuple[int, str, datetime, int]] = []
     for idx, item in enumerate(items):
         key = getattr(item, "source_account_key", None)
@@ -312,7 +442,7 @@ def annotate_in_batch_transfers(
             idx_b, key_b, dt_b, _ = parsed_meta[pos_b]
             if idx_b in paired_indices or key_a == key_b:
                 continue
-            if abs((dt_a - dt_b).days) <= window_days:
+            if abs((dt_a - dt_b).days) <= window_days and may_pair(_side(items[idx_a]), _side(items[idx_b])):
                 item_a = items[idx_a]
                 item_b = items[idx_b]
                 if not item_a.potential_transfer_account_name:

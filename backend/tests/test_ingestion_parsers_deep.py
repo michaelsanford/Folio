@@ -13,8 +13,8 @@ def test_clean_amount_parsing():
     assert clean_amount_str("0.00") == 0.0
     assert clean_amount_str("") == 0.0
     # Guard against parsing dates as amounts
-    assert clean_amount_str("6/27/2026") == 0.0
-    assert clean_amount_str("2026-06-27") == 0.0
+    assert clean_amount_str("6/27/2026") is None
+    assert clean_amount_str("2026-06-27") is None
 
 
 def test_auto_detect_csv_columns():

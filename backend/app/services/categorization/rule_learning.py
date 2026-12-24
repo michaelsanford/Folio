@@ -13,7 +13,10 @@ from app.models.account import Account, AccountVisibility
 from app.models.category import Category
 from app.models.rule import CategorizationRule, RulePatternType
 from app.services.categorization.default_rules import is_built_in
-from app.services.categorization.generic_payees import extract_learnable_pattern, is_generic_bank_payee
+from app.services.categorization.generic_payees import (
+    extract_learnable_pattern,
+    is_generic_bank_payee,
+)
 from app.services.categorization.rules_engine import CompiledRules, load_active_rules
 
 

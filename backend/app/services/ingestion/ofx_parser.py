@@ -23,7 +23,12 @@ from app.services.ingestion.deduplication import (
     apply_possible_duplicates,
     check_existing_duplicates,
 )
-from app.services.ingestion.preview_common import HashSequencer, classify_preview_items, row_error
+from app.services.ingestion.preview_common import (
+    HashSequencer,
+    classify_preview_items,
+    parse_printed_amount,
+    row_error,
+)
 from app.services.categorization.normalizer import normalize_payee
 from app.services.categorization.transfer_matcher import (
     annotate_in_batch_transfers,
@@ -49,12 +54,25 @@ def _safe_getattr(obj: object, attr: str) -> object | None:
         return None
 
 
+def _ofx_amount(raw: str) -> float | None:
+    """An OFX amount. The format has no thousands separators, so a lone comma or
+    period is always the decimal point; anything else is read like a CSV cell."""
+    if re.fullmatch(r"[+-]?\d*[.,]?\d+|[+-]?\d+[.,]", raw):
+        return float(raw.replace(",", "."))
+    printed = parse_printed_amount(raw) if raw else None
+    return printed.value if printed is not None else None
+
+
 def _extract_ofx_statements(raw_bytes: bytes) -> list[dict]:
     """Extract statement blocks with optional account metadata and transactions.
 
     Each statement carries ``transactions`` (parsed rows) and ``errors``
-    (``(row_number, raw_date)`` for rows whose posting date is unusable). A row
-    with no valid date is reported rather than stamped with today's date.
+    (``(row_number, field, raw_value)`` for rows whose posting date or amount is
+    unusable). A row with no valid date is reported rather than stamped with
+    today's date.
+
+    A row keeps the calendar date the file prints: 9 pm on December 31 with a
+    ``[-5:EST]`` offset is January 1 in UTC, which is what ofxtools returns.
     """
     try:
         # Imported on first use: ofxtools is only needed for OFX uploads and
@@ -63,6 +81,9 @@ def _extract_ofx_statements(raw_bytes: bytes) -> list[dict]:
 
         parser = OFXTree()
         parser.parse(io.BytesIO(raw_bytes))
+        for posted in parser.iter("DTPOSTED"):
+            if re.match(r"\d{8}", posted.text or ""):
+                posted.text = posted.text[:8]
         ofx = parser.convert()
         statements = _safe_getattr(ofx, "statements") or []
         org_hint = _safe_getattr(
@@ -83,15 +104,15 @@ def _extract_ofx_statements(raw_bytes: bytes) -> list[dict]:
                 raw_acct_type = "Credit Card"
 
             txns: list[tuple[str, datetime, float, str, str]] = []
-            errors: list[tuple[int, str]] = []
+            errors: list[tuple[int, str, str]] = []
             for trn in _safe_getattr(stmt, "transactions") or []:
                 row_counter += 1
                 dt_posted = _safe_getattr(trn, "dtposted")
                 if isinstance(dt_posted, datetime):
                     iso_date = dt_posted.strftime("%Y-%m-%d")
-                    dt_obj = dt_posted
+                    dt_obj = dt_posted.replace(tzinfo=None)
                 else:
-                    errors.append((row_counter, str(dt_posted) if dt_posted is not None else ""))
+                    errors.append((row_counter, "DTPOSTED", str(dt_posted) if dt_posted is not None else ""))
                     continue
 
                 amt = float(_safe_getattr(trn, "trnamt") or 0.0)
@@ -121,7 +142,10 @@ def _extract_ofx_statements(raw_bytes: bytes) -> list[dict]:
     org_hint = org_match.group(1).strip() if org_match else None
 
     blocks: list[tuple[bool, str]] = []
-    for m in re.finditer(r"<(CC)?STMTRS>(.*?)</\1STMTRS>", text, re.DOTALL | re.IGNORECASE):
+    # A block ends at its closing tag or, when that is missing, at the next one.
+    for m in re.finditer(
+        r"<(CC)?STMTRS>(.*?)(?=</?(?:CC)?STMTRS>|\Z)", text, re.DOTALL | re.IGNORECASE
+    ):
         blocks.append((bool(m.group(1)), m.group(2)))
     if not blocks:
         blocks = [(bool(re.search(r"<CCSTMTRS>|<CCACCTFROM>", text, re.IGNORECASE)), text)]
@@ -142,32 +166,37 @@ def _extract_ofx_statements(raw_bytes: bytes) -> list[dict]:
 
         txns = []
         errors = []
-        trn_blocks = re.findall(r"<STMTTRN>(.*?)</STMTTRN>", block, re.DOTALL | re.IGNORECASE)
+        trn_blocks = re.findall(
+            r"<STMTTRN>(.*?)(?=</?STMTTRN>|</BANKTRANLIST>|\Z)", block, re.DOTALL | re.IGNORECASE
+        )
         for trn_block in trn_blocks:
             row_counter += 1
             dt_match = re.search(r"<DTPOSTED>(\d{8})", trn_block, re.IGNORECASE)
-            amt_match = re.search(r"<TRNAMT>([-\d\.]+)", trn_block, re.IGNORECASE)
+            amt_match = re.search(r"<TRNAMT>([^<\r\n]*)", trn_block, re.IGNORECASE)
+            raw_amt = amt_match.group(1).strip() if amt_match else ""
+            amt = _ofx_amount(raw_amt)
             name_match = re.search(r"<NAME>(.*?)(?:<|\r|\n)", trn_block, re.IGNORECASE)
             memo_match = re.search(r"<MEMO>(.*?)(?:<|\r|\n)", trn_block, re.IGNORECASE)
             fitid_match = re.search(r"<FITID>(.*?)(?:<|\r|\n)", trn_block, re.IGNORECASE)
 
-            if amt_match and not dt_match:
+            if not dt_match:
                 raw_dt_match = re.search(r"<DTPOSTED>([^<\r\n]*)", trn_block, re.IGNORECASE)
-                errors.append((row_counter, raw_dt_match.group(1).strip() if raw_dt_match else ""))
+                errors.append((row_counter, "DTPOSTED", raw_dt_match.group(1).strip() if raw_dt_match else ""))
                 continue
-            if dt_match and amt_match:
-                raw_dt = dt_match.group(1)
-                try:
-                    dt_obj = datetime.strptime(raw_dt[:8], "%Y%m%d")
-                    iso_date = dt_obj.strftime("%Y-%m-%d")
-                except ValueError:
-                    errors.append((row_counter, raw_dt))
-                    continue
+            raw_dt = dt_match.group(1)
+            try:
+                dt_obj = datetime.strptime(raw_dt, "%Y%m%d")
+                iso_date = dt_obj.strftime("%Y-%m-%d")
+            except ValueError:
+                errors.append((row_counter, "DTPOSTED", raw_dt))
+                continue
+            if amt is None:
+                errors.append((row_counter, "TRNAMT", raw_amt))
+                continue
 
-                amt = float(amt_match.group(1))
-                payee = (name_match.group(1) if name_match else (memo_match.group(1) if memo_match else "Unknown")).strip()
-                fitid = fitid_match.group(1).strip() if fitid_match else ""
-                txns.append((iso_date, dt_obj, amt, payee, fitid))
+            payee = (name_match.group(1) if name_match else (memo_match.group(1) if memo_match else "Unknown")).strip()
+            fitid = fitid_match.group(1).strip() if fitid_match else ""
+            txns.append((iso_date, dt_obj, amt, payee, fitid))
 
         extracted.append(
             {
@@ -203,9 +232,14 @@ def parse_ofx_content(
 
 def _row_errors(statements: list[dict]) -> list[ParsedRowError]:
     return [
-        row_error(row_number, "DTPOSTED", raw, "Missing or invalid posting date")
+        row_error(
+            row_number,
+            field,
+            raw,
+            "Missing or invalid posting date" if field == "DTPOSTED" else "Missing or invalid amount",
+        )
         for stmt in statements
-        for row_number, raw in stmt.get("errors", [])
+        for row_number, field, raw in stmt.get("errors", [])
     ]
 
 
@@ -227,7 +261,9 @@ def _build_single_account_ofx_preview(
     for stmt in statements:
         stmt_currency = stmt["currency"]
         for iso_date, dt_obj, amt, payee, fitid in stmt["transactions"]:
-            item_hash = fitid if fitid else sequencer.next_hash(account_id, iso_date, amt, payee)
+            item_hash, ordinal = (
+                (fitid, None) if fitid else sequencer.next_entry(account_id, iso_date, amt, payee)
+            )
             hashes.append(item_hash)
 
             transfer_rows.append((account_id, dt_obj, amt))
@@ -240,13 +276,15 @@ def _build_single_account_ofx_preview(
                     currency=stmt_currency,
                     is_duplicate=False,
                     import_hash=item_hash,
+                    duplicate_ordinal=ordinal,
                     account_id=account_id,
                     account_label=account_label,
                 )
             )
 
-    apply_potential_transfers(db, parsed_items, transfer_rows)
-    classify_preview_items(db, parsed_items, [account_type_str] * len(parsed_items))
+    account_types = [account_type_str] * len(parsed_items)
+    classify_preview_items(db, parsed_items, account_types)
+    apply_potential_transfers(db, parsed_items, transfer_rows, account_types)
 
     existing_hashes = check_existing_duplicates(db, account_id, hashes)
     duplicates_count = 0
@@ -344,7 +382,9 @@ def _build_auto_detected_ofx_preview(
         hash_scope = matched_id if matched_id else key
 
         for iso_date, dt_obj, amt, payee, fitid in stmt["transactions"]:
-            item_hash = fitid if fitid else sequencer.next_hash(hash_scope, iso_date, amt, payee)
+            item_hash, ordinal = (
+                (fitid, None) if fitid else sequencer.next_entry(hash_scope, iso_date, amt, payee)
+            )
             if matched_id:
                 hashes_by_matched_account.setdefault(matched_id, []).append(item_hash)
 
@@ -358,6 +398,7 @@ def _build_auto_detected_ofx_preview(
                     currency=stmt_currency,
                     is_duplicate=False,
                     import_hash=item_hash,
+                    duplicate_ordinal=ordinal,
                     source_account_key=key,
                     account_id=matched_id,
                     account_label=account_labels[key],
@@ -365,8 +406,8 @@ def _build_auto_detected_ofx_preview(
             )
             account_types.append(acc_preview.suggested_type.value)
 
-    apply_potential_transfers(db, parsed_items, transfer_rows)
     classify_preview_items(db, parsed_items, account_types)
+    apply_potential_transfers(db, parsed_items, transfer_rows, account_types)
 
     existing_hashes_by_account: dict[str, set[str]] = {
         acc_id: check_existing_duplicates(db, acc_id, acc_hashes)
@@ -396,7 +437,11 @@ def _build_auto_detected_ofx_preview(
 
     detected_accounts = list(detected_map.values())
     if len(detected_accounts) > 1:
-        annotate_in_batch_transfers(parsed_items, account_labels)
+        annotate_in_batch_transfers(
+            parsed_items,
+            account_labels,
+            account_types={key: det.suggested_type for key, det in detected_map.items()},
+        )
 
     top_account_id = (
         detected_accounts[0].matched_account_id
