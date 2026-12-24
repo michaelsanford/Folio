@@ -12,6 +12,7 @@ from app.api.goals import (
     delete_goal as api_delete_goal,
     get_cra_limits as api_get_cra_limits,
     get_emergency_fund_suggestion as api_emergency_fund,
+    get_goal as api_get_goal,
     list_goals as api_list_goals,
     update_goal as api_update_goal,
 )
@@ -20,7 +21,6 @@ from app.models.goal import GoalType
 from app.schemas.goal import GoalCreate, GoalUpdate
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
-WRITE_SAFE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
 WRITE_DESTRUCTIVE = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False)
 
 
@@ -40,7 +40,7 @@ def register_goal_tools(mcp: MCPServer) -> None:
     @mcp.tool(
         name="upsert_goal",
         description="Create or update a household goal (omit goal_id to create). Requires mcp:write.",
-        annotations=WRITE_SAFE,
+        annotations=WRITE_DESTRUCTIVE,
     )
     def upsert_goal(
         goal_id: str | None = None,
@@ -99,14 +99,20 @@ def register_goal_tools(mcp: MCPServer) -> None:
 
     @mcp.tool(
         name="delete_goal",
-        description="Delete a household goal by ID. Requires mcp:write.",
+        description=(
+            "Delete a household goal. Call with confirm=False to preview, show the user the goal, and "
+            "only call with confirm=True (requires mcp:write) once they agree."
+        ),
         annotations=WRITE_DESTRUCTIVE,
     )
-    def delete_goal(goal_id: str) -> dict[str, Any]:
+    def delete_goal(goal_id: str, confirm: bool = False) -> dict[str, Any]:
         def work():
-            with mcp_db_session(write=True) as (db, _principal):
+            with mcp_db_session(write=confirm, totals=True) as (db, _principal):
+                summary = api_get_goal(goal_id=goal_id, db=db)
+                if not confirm:
+                    return {"deleted": False, "preview": summary}
                 api_delete_goal(goal_id=goal_id, db=db)
-                return {"deleted": True, "goal_id": goal_id}
+                return {"deleted": True, "goal": summary}
 
         return run_mcp_tool(work)
 

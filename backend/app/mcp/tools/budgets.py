@@ -23,7 +23,6 @@ from app.models.category import Category
 from app.schemas.budget import BudgetItemCreate
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
-WRITE_IDEMPOTENT = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 WRITE_DESTRUCTIVE = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=False)
 
 
@@ -93,7 +92,7 @@ def register_budget_tools(mcp: MCPServer) -> None:
     @mcp.tool(
         name="set_budget_item",
         description="Set the monthly budget target for a category (creates the month's budget if needed). Requires mcp:write.",
-        annotations=WRITE_IDEMPOTENT,
+        annotations=WRITE_DESTRUCTIVE,
     )
     def set_budget_item(
         year: int,

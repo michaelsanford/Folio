@@ -27,7 +27,8 @@ from app.services.categories.merge import (
 )
 
 WRITE_SAFE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
-WRITE_IDEMPOTENT = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False)
+# Changes existing values in place, so it isn't "only additive".
+WRITE_OVERWRITES = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=False)
 WRITE_DESTRUCTIVE = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False)
 
 CategoryKind = Literal["EXPENSE", "INCOME", "TRANSFER"]
@@ -116,7 +117,7 @@ def register_category_tools(mcp: MCPServer) -> None:
             "Change a category; only the fields you pass change. Changing type changes how its past "
             "transactions are reported, so ask the user first. Requires mcp:write."
         ),
-        annotations=WRITE_IDEMPOTENT,
+        annotations=WRITE_OVERWRITES,
     )
     def update_category(
         category_id: str,
