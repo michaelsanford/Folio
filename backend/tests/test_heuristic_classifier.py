@@ -100,7 +100,7 @@ def test_income_inflows():
         ("DIRECT DEP CANADA FPT", 320.50, "income-salary"),
         ("EMPLOYMENT INSURANCE EI PYMT", 650.0, "income-salary"),
         ("CANADA CCB CHILD BENEFIT", 450.0, "income-salary"),
-        ("PROVINCIAL TAX REFUND", 1250.0, "income-salary"),
+        ("PROVINCIAL TAX REFUND", 1250.0, "tax-refunds"),
         ("DEPOT SALAIRE DIRECT INTERAC", 1850.0, "income-salary"),
         ("VIREMENT VIREMENT INTERAC RECU", 200.0, "income-salary"),
         ("PAIE ACME INC DIRECT DEPOSIT", 3100.0, "income-salary"),

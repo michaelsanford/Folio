@@ -55,14 +55,17 @@ def register_account_tools(mcp: MCPServer) -> None:
         def work():
             with mcp_db_session() as (db, _principal):
                 parsed_type = AccountType(account_type.upper()) if account_type else None
-                return api_list_accounts(
-                    is_active=is_active,
-                    account_type=parsed_type,
-                    owner_member_id=owner_member_id,
-                    db=db,
+                return serialize_value(
+                    api_list_accounts(
+                        is_active=is_active,
+                        account_type=parsed_type,
+                        owner_member_id=owner_member_id,
+                        db=db,
+                    ),
+                    schema=AccountResponse,
                 )
 
-        return run_mcp_tool(work, schema=AccountResponse)
+        return run_mcp_tool(work)
 
     @mcp.tool(
         name="get_account_details",
@@ -72,9 +75,9 @@ def register_account_tools(mcp: MCPServer) -> None:
     def get_account_details(account_id: str) -> dict[str, Any]:
         def work():
             with mcp_db_session() as (db, _principal):
-                return api_get_account(account_id=account_id, db=db)
+                return serialize_value(api_get_account(account_id=account_id, db=db), schema=AccountResponse)
 
-        return run_mcp_tool(work, schema=AccountResponse)
+        return run_mcp_tool(work)
 
     @mcp.tool(
         name="upsert_account",
@@ -127,11 +130,14 @@ def register_account_tools(mcp: MCPServer) -> None:
                     }.items():
                         if v is not None:
                             fields[k] = v
-                    return api_update_account(
-                        account_id=account_id,
-                        account_in=AccountUpdate(**fields),
-                        actor=principal.actor,
-                        db=db,
+                    return serialize_value(
+                        api_update_account(
+                            account_id=account_id,
+                            account_in=AccountUpdate(**fields),
+                            actor=principal.actor,
+                            db=db,
+                        ),
+                        schema=AccountResponse,
                     )
 
                 if not name or not type:
@@ -150,12 +156,12 @@ def register_account_tools(mcp: MCPServer) -> None:
                     payment_frequency=parsed_freq or PaymentFrequency.MONTHLY,
                     is_active=True if is_active is None else is_active,
                     owner_member_ids=owner_member_ids,
-                    visibility=parsed_vis,
+                    visibility=parsed_vis or AccountVisibility.HOUSEHOLD,
                     notes=notes,
                 )
-                return api_create_account(account_in=payload, actor=principal.actor, db=db)
+                return serialize_value(api_create_account(account_in=payload, actor=principal.actor, db=db), schema=AccountResponse)
 
-        return run_mcp_tool(work, schema=AccountResponse)
+        return run_mcp_tool(work)
 
     @mcp.tool(
         name="get_loan_amortization",

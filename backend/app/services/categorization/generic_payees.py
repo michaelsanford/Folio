@@ -11,6 +11,7 @@ GENERIC_BANK_PAYEES: frozenset[str] = frozenset(
         "PAYMENT",
         "PAIEMENT",
         "ONLINE PAYMENT",
+        "ONLINE BANKING PAYMENT",
         "BILL PAYMENT",
         "BILL PMT",
         "SCHEDULED PAYMENT",

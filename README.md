@@ -84,11 +84,11 @@ flowchart TD
   - Dynamically calculates the empirical probability distribution $P(\text{Category} \mid \text{Payee})$ across your ledger history.
   - Scales confidence by sample size:
     $$N=1 \rightarrow 85\%, \quad N=2 \rightarrow 90\%, \quad N \ge 3 \rightarrow 95\%-98\%$$
-  - Includes fallback token-overlap matching for recurring merchants with branch/terminal numbers (e.g. `TIM HORTONS #4122` matches `TIM HORTONS #102`).
+  - Falls back to the past merchant with the most similar name, so branch or terminal numbers don't matter (e.g. `TIM HORTONS #4122` matches `TIM HORTONS #102`). Cities, provinces, bank wording and reference numbers are ignored: two merchants in the same town are not a match.
 
 - **Tier 3 — Multi-Signal Canadian & US Household Heuristics**:
   - 22 granular Canadian and US household categories with bilingual English and French keyword dictionaries.
-  - Token-set fuzzy **Jaccard distance** matching with typo tolerance (e.g., `COSTMART` or `WAL-MRTT`).
+  - Token-set fuzzy **Jaccard distance** matching with typo tolerance for words of six letters or more. Place names are ignored, so `SAINT-LAMBERT` never decides a category.
   - Cashflow directional validation: distinguishes positive inflows (payroll, government benefits, GST credits) from negative outflows (utilities, subscriptions, bank fees).
 
 - **Tier 4 — Optional AWS Bedrock AI Recourse (Zero Recurring Cost)**:
@@ -99,7 +99,7 @@ flowchart TD
 #### Interactive Sandbox & Batch Operations
 
 - **Classification Engine & Sandbox Tab**: Located in the Rules Manager, providing a real-time diagnostic playground with a live confidence meter, tier badges, matched pattern preview, and decision explanations.
-- **1-Click Batch Auto-Classification**: Detects all uncategorized ledger transactions and classifies them in bulk with configurable minimum confidence thresholds (e.g. auto-assign $\ge 0.75$, flag $< 0.75$ for review).
+- **1-Click Batch Auto-Classification**: Detects all uncategorized ledger transactions and classifies them in bulk with configurable minimum confidence thresholds (e.g. auto-assign $\ge 0.75$, flag $< 0.75$ for review). Through the API and MCP, a dry run also lists up to 200 proposed categories with the reason for each, least certain first.
 
 ---
 

@@ -16,6 +16,8 @@ from app.schemas.classification import (
     ClassificationEvaluateRequest,
     ClassificationEvaluateResponse,
     ClassificationStatusResponse,
+    MAX_PROPOSALS,
+    ProposedClassification,
 )
 from app.services.categorization.engine import ClassificationEngine, ClassificationTier
 
@@ -139,6 +141,7 @@ def auto_classify_uncategorized(
 
     tier_counts: dict[str, int] = {tier.value: 0 for tier in ClassificationTier}
     classified_count = 0
+    proposals: list[ProposedClassification] = []
 
     if uncategorized_txns:
         items = [
@@ -169,7 +172,21 @@ def auto_classify_uncategorized(
                 tier_counts[res.tier.value] = tier_counts.get(res.tier.value, 0) + 1
                 if res.matched and res.category_id:
                     classified_count += 1
-                    if not req.dry_run:
+                    if req.dry_run:
+                        proposals.append(
+                            ProposedClassification(
+                                transaction_id=txn.id,
+                                transaction_date=txn.transaction_date,
+                                raw_payee=txn.raw_payee,
+                                amount=txn.amount,
+                                category_id=res.category_id,
+                                category_name=res.category_name,
+                                confidence=res.confidence,
+                                tier=res.tier,
+                                reason=res.reason,
+                            )
+                        )
+                    else:
                         if res.normalized_payee:
                             txn.normalized_payee = res.normalized_payee
 
@@ -191,6 +208,8 @@ def auto_classify_uncategorized(
         classified_count=classified_count,
         tier_counts=tier_counts,
         dry_run=req.dry_run,
+        proposals=sorted(proposals, key=lambda p: p.confidence)[:MAX_PROPOSALS],
+        proposals_truncated=len(proposals) > MAX_PROPOSALS,
     )
 
 

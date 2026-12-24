@@ -3,12 +3,16 @@ from dataclasses import dataclass
 from sqlalchemy.orm import Session
 
 from app.services.categorization.history_index import (
-    TOKEN_RE,
     HistoryGroup,
     HistoryIndex,
     PayeeLookupSpec,
     payee_lookup_spec,
 )
+from app.services.categorization.places import distinctive_tokens
+
+# Share of merchant-identifying words two payees must have in common to count as
+# the same merchant ("Provigo Express" and "Provigo" share half).
+MIN_MERCHANT_SIMILARITY = 0.5
 
 
 @dataclass
@@ -22,6 +26,11 @@ class HistoricalMatchResult:
     match_count: int
     total_count: int
     reason: str
+
+
+def _similarity(a: frozenset[str], b: frozenset[str]) -> float:
+    union = a | b
+    return len(a & b) / len(union) if union else 0.0
 
 
 def _scaled_confidence(ratio: float, total_count: int) -> float:
@@ -62,7 +71,9 @@ def find_historical_category(
     2. Find past categorized splits whose normalized or raw payee equals the
        payee (case-insensitively), preferring the same account.
     3. Calculate categorical distribution: count per category_id.
-    4. If no exact normalized match, fallback to token-overlap or prefix match.
+    4. If no exact normalized match, fall back to the past merchant sharing the most
+       identifying words. Cities, provinces, bank wording and reference numbers don't
+       count: sharing "Brossard QC" says nothing about the merchant.
     5. Compute empirical probability: ratio = category_count / total_count.
     6. Scale confidence:
        - total_count == 1: 0.85 * ratio
@@ -111,8 +122,9 @@ def find_historical_category(
             )
         return None
 
-    # 2. Fallback to token-overlap or prefix match
-    if not spec.search_tokens and not spec.prefix:
+    # 2. Fallback to the most similar merchant name
+    targets = {t for t in (distinctive_tokens(norm), distinctive_tokens(spec.cleaned_raw)) if t}
+    if not targets:
         return None
 
     candidates = index.like_groups(spec)
@@ -124,8 +136,6 @@ def find_historical_category(
         return None
 
     # Group candidate splits by merchant name
-    target_tokens = set(spec.search_tokens)
-    prefix = spec.prefix
     merchant_groups: dict[str, list[HistoryGroup]] = {}
     for g in candidates:
         cand_name = g.normalized_payee or g.raw_payee or "Unknown"
@@ -136,20 +146,15 @@ def find_historical_category(
     best_groups: list[HistoryGroup] = []
 
     for cand_name, groups in merchant_groups.items():
-        cand_toks = set(TOKEN_RE.findall(cand_name.lower()))
-        overlap = target_tokens & cand_toks
-        union = target_tokens | cand_toks
-        jaccard = len(overlap) / len(union) if union else 0.0
-        inclusion = len(overlap) / len(target_tokens) if target_tokens else 0.0
-        pfx_match = 0.5 if (prefix and cand_name.lower().startswith(prefix)) else 0.0
-        score = max(jaccard, inclusion, pfx_match)
+        cand_tokens = distinctive_tokens(cand_name)
+        score = max(_similarity(target, cand_tokens) for target in targets)
 
         if score > best_score:
             best_score = score
             best_merchant = cand_name
             best_groups = groups
 
-    if best_score < 0.3 or not best_groups:
+    if best_score < MIN_MERCHANT_SIMILARITY or not best_groups:
         return None
 
     cat_totals = _category_totals(best_groups)
@@ -160,7 +165,7 @@ def find_historical_category(
 
     if ratio >= min_confidence:
         pct = int(round(ratio * 100))
-        reason = f"Historical user preference: {match_count}/{total_count} past transactions ({pct}%)"
+        reason = f"Similar past merchant '{best_merchant}': {match_count}/{total_count} past transactions ({pct}%)"
         return HistoricalMatchResult(
             matched=True,
             category_id=top_cat_id,

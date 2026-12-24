@@ -142,8 +142,10 @@ DEFAULT_RULES = [
     {"pattern": "SANTOUKA", "pattern_type": RulePatternType.CONTAINS, "category_slug": "restaurants", "normalized_payee": "Santouka Ramen", "priority": 4},
     {"pattern": "MISHOYA", "pattern_type": RulePatternType.CONTAINS, "category_slug": "restaurants", "normalized_payee": "Ramen Mishoya", "priority": 4},
     {"pattern": "MARUTAMA", "pattern_type": RulePatternType.CONTAINS, "category_slug": "restaurants", "normalized_payee": "Marutama Ramen", "priority": 4},
-    {"pattern": "ST-HUBERT", "pattern_type": RulePatternType.CONTAINS, "category_slug": "restaurants", "normalized_payee": "St-Hubert", "priority": 4},
-    {"pattern": "SAINT-HUBERT", "pattern_type": RulePatternType.CONTAINS, "category_slug": "restaurants", "normalized_payee": "St-Hubert", "priority": 4},
+    # Saint-Hubert is also a town, so the restaurant must lead the payee or be called a rotisserie.
+    {"pattern": "ST-HUBERT", "pattern_type": RulePatternType.STARTS_WITH, "category_slug": "restaurants", "normalized_payee": "St-Hubert", "priority": 4},
+    {"pattern": "SAINT-HUBERT", "pattern_type": RulePatternType.STARTS_WITH, "category_slug": "restaurants", "normalized_payee": "St-Hubert", "priority": 4},
+    {"pattern": r"R[OÔ]TISSERIES?\s+(?:ST|SAINT)-HUBERT", "pattern_type": RulePatternType.REGEX, "category_slug": "restaurants", "normalized_payee": "St-Hubert", "priority": 4},
     {"pattern": "BELLE PROVINCE", "pattern_type": RulePatternType.CONTAINS, "category_slug": "restaurants", "normalized_payee": "La Belle Province", "priority": 5},
     {"pattern": "ASHTON", "pattern_type": RulePatternType.CONTAINS, "category_slug": "restaurants", "normalized_payee": "Chez Ashton", "priority": 4},
     {"pattern": "AMIR", "pattern_type": RulePatternType.CONTAINS, "category_slug": "restaurants", "normalized_payee": "Restaurant Amir", "priority": 5},

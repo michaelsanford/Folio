@@ -16,7 +16,7 @@ from app.api.rules import (
     list_rules as api_list_rules,
     update_rule as api_update_rule,
 )
-from app.mcp.context import mcp_db_session, run_mcp_tool
+from app.mcp.context import mcp_db_session, run_mcp_tool, serialize_value
 from app.models.rule import RulePatternType
 from app.schemas.classification import (
     AutoClassifyUncategorizedRequest,
@@ -56,9 +56,9 @@ def register_classification_tools(mcp: MCPServer) -> None:
                         if needle in (r.pattern or "").lower()
                         or needle in (r.normalized_payee_override or "").lower()
                     ]
-                return rules[: max(1, min(limit, 500))]
+                return serialize_value(rules[: max(1, min(limit, 500))], schema=CategorizationRuleResponse)
 
-        return run_mcp_tool(work, schema=CategorizationRuleResponse)
+        return run_mcp_tool(work)
 
     @mcp.tool(
         name="upsert_categorization_rule",
@@ -93,28 +93,34 @@ def register_classification_tools(mcp: MCPServer) -> None:
                         updates["target_account_id"] = target_account_id
                     if is_active is not None:
                         updates["is_active"] = is_active
-                    return api_update_rule(
-                        rule_id=rule_id,
-                        rule_in=CategorizationRuleUpdate(**updates),
-                        db=db,
+                    return serialize_value(
+                        api_update_rule(
+                            rule_id=rule_id,
+                            rule_in=CategorizationRuleUpdate(**updates),
+                            db=db,
+                        ),
+                        schema=CategorizationRuleResponse,
                     )
 
                 if not pattern or not category_id:
                     raise ValueError("Creating a rule requires pattern and category_id.")
-                return api_create_rule(
-                    rule_in=CategorizationRuleCreate(
-                        pattern=pattern,
-                        category_id=category_id,
-                        pattern_type=RulePatternType((pattern_type or "CONTAINS").upper()),
-                        priority=10 if priority is None else priority,
-                        normalized_payee_override=normalized_payee_override,
-                        target_account_id=target_account_id,
-                        is_active=True if is_active is None else is_active,
+                return serialize_value(
+                    api_create_rule(
+                        rule_in=CategorizationRuleCreate(
+                            pattern=pattern,
+                            category_id=category_id,
+                            pattern_type=RulePatternType((pattern_type or "CONTAINS").upper()),
+                            priority=10 if priority is None else priority,
+                            normalized_payee_override=normalized_payee_override,
+                            target_account_id=target_account_id,
+                            is_active=True if is_active is None else is_active,
+                        ),
+                        db=db,
                     ),
-                    db=db,
+                    schema=CategorizationRuleResponse,
                 )
 
-        return run_mcp_tool(work, schema=CategorizationRuleResponse)
+        return run_mcp_tool(work)
 
     @mcp.tool(
         name="delete_categorization_rule",
@@ -159,7 +165,7 @@ def register_classification_tools(mcp: MCPServer) -> None:
 
     @mcp.tool(
         name="auto_classify_uncategorized",
-        description="Preview (dry_run=True) or apply (dry_run=False, requires mcp:write) Folio's auto-classification engine to uncategorized transactions in open years.",
+        description="Preview (dry_run=True) or apply (dry_run=False, requires mcp:write) Folio's auto-classification engine to uncategorized transactions in open years. A preview lists up to 200 proposed categories with the reason for each, least certain first; check them with the user before applying.",
         annotations=WRITE_SAFE,
     )
     def auto_classify_uncategorized(

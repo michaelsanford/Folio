@@ -159,9 +159,9 @@ def register_transaction_tools(mcp: MCPServer) -> None:
     def get_transaction(transaction_id: str) -> dict[str, Any]:
         def work():
             with mcp_db_session() as (db, _principal):
-                return api_get_transaction(transaction_id=transaction_id, db=db)
+                return serialize_value(api_get_transaction(transaction_id=transaction_id, db=db), schema=TransactionResponse)
 
-        return run_mcp_tool(work, schema=TransactionResponse)
+        return run_mcp_tool(work)
 
     @mcp.tool(
         name="create_transaction",
@@ -204,9 +204,9 @@ def register_transaction_tools(mcp: MCPServer) -> None:
                     assigned_member_id=assigned_member_id,
                     splits=split_models,
                 )
-                return api_create_transaction(txn_in=payload, db=db)
+                return serialize_value(api_create_transaction(txn_in=payload, db=db), schema=TransactionResponse)
 
-        return run_mcp_tool(work, schema=TransactionResponse)
+        return run_mcp_tool(work)
 
     @mcp.tool(
         name="update_transaction",
@@ -246,13 +246,16 @@ def register_transaction_tools(mcp: MCPServer) -> None:
                     fields["assigned_member_id"] = assigned_member_id
                 if splits is not None:
                     fields["splits"] = [TransactionSplitCreate(**s) for s in splits]
-                return api_update_transaction(
-                    transaction_id=transaction_id,
-                    txn_in=TransactionUpdate(**fields),
-                    db=db,
+                return serialize_value(
+                    api_update_transaction(
+                        transaction_id=transaction_id,
+                        txn_in=TransactionUpdate(**fields),
+                        db=db,
+                    ),
+                    schema=TransactionResponse,
                 )
 
-        return run_mcp_tool(work, schema=TransactionResponse)
+        return run_mcp_tool(work)
 
     @mcp.tool(
         name="delete_transaction",

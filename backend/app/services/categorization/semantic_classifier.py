@@ -1,6 +1,8 @@
 from dataclasses import dataclass
 import re
 
+from app.services.categorization.places import strip_place_words
+
 @dataclass
 class SemanticClassificationResult:
     category_slug: str
@@ -277,12 +279,24 @@ def _clean_payee_text(text: str) -> str:
     return re.sub(r"\s+", " ", cleaned).upper().strip()
 
 
+MIN_TYPO_LENGTH = 6
+
 _TOKEN_RE = re.compile(r"[\w\u00C0-\u017F]+")
 
 
 def _tokenize(text: str) -> list[str]:
     """Extracts alphanumeric words including French accents."""
     return _TOKEN_RE.findall(text.upper())
+
+
+def _is_likely_typo(keyword: str, token: str) -> bool:
+    """One edit apart, in words long enough for that to mean something. The first
+    letter must agree: people rarely mistype it, and PAINT is not SAINT."""
+    return (
+        min(len(keyword), len(token)) >= MIN_TYPO_LENGTH
+        and keyword[0] == token[0]
+        and _is_levenshtein_1(keyword, token)
+    )
 
 
 def _is_levenshtein_1(s1: str, s2: str) -> bool:
@@ -317,6 +331,10 @@ _INCOME_SIGNALS = _compile_keywords([
     "SALAIRE", "REMUNERATION", "RÉMUNÉRATION", "REMBOURSEMENT",
     "EMPLOYMENT INSURANCE", "ASSURANCE-EMPLOI", "CHILD BENEFIT",
     "OAS", "SV", "CPP", "RPC", "QPP", "RRQ", "PENSION", "BENEFIT",
+])
+
+_TAX_REFUND_SIGNALS = _compile_keywords([
+    "TAX REFUND", "REMBOURSEMENT IMPOT", "REMBOURSEMENT IMPÔT",
 ])
 
 _TAX_PATTERNS = _compile_keywords([
@@ -373,6 +391,7 @@ def classify_by_semantic_heuristics(
     1. Sign & Amount heuristics:
        - If amount > 0: Check for income signals ("PAYROLL", "SALARY", "DIRECT DEP",
          "EI", "CANADA FPT", "CCB", "REFUND", "DEPOT", "VIREMENT") -> income-salary.
+         Tax refunds go to their own category.
        - If amount < 0: Check for tax and bill patterns -> utilities / bank-fees.
     2. Prioritized taxonomy semantic matching (22 Canadian & US household categories).
     3. Fuzzy matching with token-set overlap (Jaccard similarity, token inclusion,
@@ -381,11 +400,18 @@ def classify_by_semantic_heuristics(
     if not raw_payee or not raw_payee.strip():
         return None
 
-    cleaned_text = _clean_payee_text(raw_payee)
+    cleaned_text = _clean_payee_text(strip_place_words(raw_payee))
     tokens = set(_tokenize(cleaned_text))
 
     # 1. Sign & Amount Heuristics
     if amount is not None and amount > 0:
+        refund = _first_signal(_TAX_REFUND_SIGNALS, cleaned_text, tokens, allow_token_subset=True)
+        if refund:
+            return SemanticClassificationResult(
+                category_slug="tax-refunds",
+                matched_keyword=refund,
+                confidence=0.90,
+            )
         sig = _first_signal(_INCOME_SIGNALS, cleaned_text, tokens)
         if sig:
             return SemanticClassificationResult(
@@ -448,7 +474,7 @@ def classify_by_semantic_heuristics(
                                 confidence=0.80,
                             )
                         # Typo tolerance
-                        if _is_levenshtein_1(kw_clean, token):
+                        if _is_likely_typo(kw_clean, token):
                             return SemanticClassificationResult(
                                 category_slug=category_slug,
                                 matched_keyword=keyword,

@@ -130,7 +130,7 @@ def test_split_match(db_session, sample_checking_account):
     assert relaxed_res.total_count == 4
     # confidence = 0.90 * (2/4) = 0.45
     assert relaxed_res.confidence == 0.45
-    assert relaxed_res.reason == "Historical user preference: 2/4 past transactions (50%)"
+    assert relaxed_res.reason == "Similar past merchant 'Costco': 2/4 past transactions (50%)"
 
 
 def test_fallback_prefix_and_token_overlap(db_session, sample_checking_account):

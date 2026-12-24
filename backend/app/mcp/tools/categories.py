@@ -16,7 +16,7 @@ from app.api.categories import (
     update_category as api_update_category,
 )
 from app.core.category_style import DEFAULT_COLOR, DEFAULT_ICON, CategoryColor, CategoryIcon
-from app.mcp.context import mcp_db_session, run_mcp_tool
+from app.mcp.context import mcp_db_session, run_mcp_tool, serialize_value
 from app.models.category import Category
 from app.schemas.category import CategoryCreate, CategoryResponse, CategoryUpdate
 from app.services.categories.merge import (
@@ -93,19 +93,22 @@ def register_category_tools(mcp: MCPServer) -> None:
                 clash = _clashing(db, cleaned)
                 if clash is not None:
                     raise _already_exists(clash)
-                return api_create_category(
-                    cat_in=CategoryCreate(
-                        name=cleaned,
-                        type=type,
-                        color=color,
-                        icon=icon,
-                        is_budgeted=is_budgeted,
-                        is_rollover=is_rollover,
+                return serialize_value(
+                    api_create_category(
+                        cat_in=CategoryCreate(
+                            name=cleaned,
+                            type=type,
+                            color=color,
+                            icon=icon,
+                            is_budgeted=is_budgeted,
+                            is_rollover=is_rollover,
+                        ),
+                        db=db,
                     ),
-                    db=db,
+                    schema=CategoryResponse,
                 )
 
-        return run_mcp_tool(work, schema=CategoryResponse)
+        return run_mcp_tool(work)
 
     @mcp.tool(
         name="update_category",
@@ -145,9 +148,9 @@ def register_category_tools(mcp: MCPServer) -> None:
                         raise _already_exists(clash)
                 if not changes:
                     raise ValueError("Nothing to change: pass at least one field.")
-                return api_update_category(category_id=category_id, cat_in=CategoryUpdate(**changes), db=db)
+                return serialize_value(api_update_category(category_id=category_id, cat_in=CategoryUpdate(**changes), db=db), schema=CategoryResponse)
 
-        return run_mcp_tool(work, schema=CategoryResponse)
+        return run_mcp_tool(work)
 
     @mcp.tool(
         name="delete_category",
