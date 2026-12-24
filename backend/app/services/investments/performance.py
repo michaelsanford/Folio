@@ -440,7 +440,9 @@ def account_performance(db: Session, account_id: str, as_of: date | None = None)
     """Valuation plus money-weighted and time-weighted returns per period.
 
     A return is None when the account's records don't say what it held, or what
-    that was worth, on a date the return depends on (see ``history``).
+    that was worth, on a date the return depends on (see ``history``). A
+    purchase no recorded money covers counts as a contribution in the returns;
+    ``implied_contributions_cents`` says how much, over the longest period shown.
     """
     end = as_of or clock.today()
 
@@ -477,12 +479,15 @@ def account_performance(db: Session, account_id: str, as_of: date | None = None)
     history = AccountHistory(holdings, activities, end, market_cents, valuer)
 
     returns = {}
+    implied_cents = 0
     for label, start in starts.items():
         flows = history.cash_flows(start)
         returns[label] = {
             "money_weighted": _percent(xirr(flows)) if flows is not None else None,
             "time_weighted": _percent(history.time_weighted_return(start)),
         }
+        if any(value is not None for value in returns[label].values()):
+            implied_cents = max(implied_cents, history.implied_contributions_cents(start))
 
     return {
         "account_id": account_id,
@@ -493,6 +498,7 @@ def account_performance(db: Session, account_id: str, as_of: date | None = None)
         "contributions_cents": contributions_cents,
         "withdrawals_cents": withdrawals_cents,
         "net_invested_cents": net_invested_cents,
+        "implied_contributions_cents": implied_cents,
         # The question the net worth chart cannot answer on its own: how much of
         # the balance is money saved versus money earned.
         "market_growth_cents": market_cents - net_invested_cents,

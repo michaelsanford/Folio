@@ -64,10 +64,17 @@ class Book:
     def contribute(self, day, amount):
         self.act("CONTRIBUTION" if amount > 0 else "WITHDRAWAL", day, amount)
 
-    def returns(self, end=END):
+    def report(self, end=END):
         self.db.flush()
         self.db.expire_all()
-        return account_performance(self.db, self.account.id, end)["returns"]
+        return account_performance(self.db, self.account.id, end)
+
+    def returns(self, end=END):
+        return self.report(end)["returns"]
+
+    def implied(self):
+        """Dollars counted as put in without a contribution to say so."""
+        return self.report()["implied_contributions_cents"] // 100
 
 
 @pytest.fixture
@@ -271,10 +278,160 @@ def test_an_import_with_nothing_else_recorded_has_no_returns_until_later(book):
 
 
 def test_a_purchase_nobody_funded_is_not_growth(book):
-    """No contribution covers July's purchase, so money went in unrecorded."""
+    """No contribution covers July's purchase, so it counts as money put in then."""
     book.contribute(JAN, 10_000)
     book.lot(JAN, 100, 10_000)
     book.lot(JUL, 100, 10_000)
+    for day in (JAN, JUL, date(2025, 12, 2), END):
+        book.price(day, 100)
+    returns = book.returns()
+    assert all(_pair(returns[p]) == (pytest.approx(0, abs=0.01), 0.0) for p in ("1M", "3M", "1Y", "ALL"))
+    assert book.implied() == 10_000
+
+
+def _two_purchases(book, *prices):
+    """What the web app records: $10,000 of lots on 1 January and on 1 July, no contributions."""
+    january, july, end = prices
+    for day, price in ((JAN, january), (JUL, july)):
+        book.lot(day, Decimal(10_000) / price, 10_000)
+        book.price(day, price)
+    book.price(END, end)
+
+
+def test_purchases_alone_at_a_flat_price_return_nothing(book):
+    _two_purchases(book, 100, 100, 100)
+    returns = book.returns()
+    assert all(_pair(returns[p]) == (pytest.approx(0, abs=0.01), 0.0) for p in ("1M", "3M", "1Y", "ALL"))
+    assert book.implied() == 20_000
+
+
+@pytest.mark.parametrize(("july", "money_weighted"), [(200, 69.5), (100, 143.41)])
+def test_purchases_alone_return_what_funded_ones_do(book, july, money_weighted):
+    """The price doubles before the second purchase, or after it: the same
+    answers as with both contributions recorded."""
+    _two_purchases(book, 100, july, 200)
+    all_time = book.returns()["ALL"]
+    assert all_time == {"money_weighted": pytest.approx(money_weighted, abs=0.1), "time_weighted": 100.0}
+
+
+def test_a_commission_nobody_funded_is_a_cost(book):
+    book.lot(JAN, 100, 10_000, fee_cents=100_00)
+    book.price(JAN, 100)
+    book.price(END, 101)
+    assert _pair(book.returns()["ALL"]) == (pytest.approx(0, abs=0.01), 0.0)
+    assert book.implied() == 10_100
+
+
+def test_only_the_part_the_recorded_cash_cannot_pay_is_implied(book):
+    """$10,000 in, $6,000 spent, then a $10,000 purchase: $6,000 more came in."""
+    book.contribute(JAN, 10_000)
+    book.lot(JAN, 60, 6_000)
+    book.lot(JUL, 50, 10_000)
+    for day, price in ((JAN, 100), (JUL, 200), (END, 200)):
+        book.price(day, price)
+    all_time = book.returns()["ALL"]
+    assert book.implied() == 6_000
+    assert all_time["time_weighted"] == 60.0, "$6,000 of the $10,000 doubled, the rest was cash"
+    # 10,000 for the year and 6,000 for half of it became 22,000:
+    # 1.4644 + 0.6 * 1.4644 ** (184 / 365) = 2.2 (times 10,000).
+    x = 1 + all_time["money_weighted"] / 100
+    assert x + 0.6 * x ** (184 / 365) == pytest.approx(2.2, abs=0.001)
+
+
+def test_rows_of_one_day_net_before_anything_is_implied(book):
+    book.lot(JUL, 100, 10_000)
+    book.lot(JUL, 50, 5_000, symbol="OTHER")
+    book.contribute(JUL, 15_000)
+    for symbol in ("FUND", "OTHER"):
+        book.price(JUL, 100, symbol)
+    assert book.returns()["ALL"]["time_weighted"] == 0.0
+    assert book.implied() == 0
+
+
+@pytest.mark.parametrize("amount", [10_000, 100])
+def test_a_contribution_dated_after_its_purchase_is_not_counted_twice(book, amount):
+    """However small: $100 late would hide among the cash an account may leave unlisted."""
+    book.contribute(JAN, 20_000)
+    book.lot(JAN, 200, 20_000)
+    book.lot(JUL, amount // 100, amount)
+    book.contribute(date(2025, 7, 4), amount)
+    for day in (JAN, JUL, date(2025, 7, 4), END):
+        book.price(day, 100)
+    returns = book.returns()
+    assert returns["ALL"] == returns["1Y"] == NONE
+    assert returns["3M"]["time_weighted"] == 0.0, "settled by then"
+    assert book.implied() == 0
+
+
+def test_a_period_opening_between_a_purchase_and_its_late_contribution(book):
+    """On 2 December the purchase is in and its money is still to come."""
+    book.lot(date(2025, 12, 1), 100, 10_000)
+    book.contribute(date(2025, 12, 4), 10_000)
+    book.lot(date(2025, 12, 20), 100, 10_000)
+    for day in (date(2025, 12, 1), date(2025, 12, 4), date(2025, 12, 20), END):
+        book.price(day, 100)
+    assert book.returns()["1M"] == NONE
+
+
+def test_money_recorded_earlier_and_never_spent_may_pay_for_a_purchase(book):
+    """$6,000 of January's money is unaccounted for, so December's purchase may not be new money."""
+    book.contribute(JAN, 10_000)
+    book.lot(JAN, 40, 4_000)
+    book.lot(date(2025, 12, 10), 20, 2_000)
+    for day in (JAN, date(2025, 12, 2), date(2025, 12, 10), END):
+        book.price(day, 100)
+    returns = book.returns()
+    assert returns["ALL"] == returns["1M"] == NONE
+
+
+def test_a_purchase_after_an_import_is_money_put_in(book):
+    imported = date(2025, 11, 1)
+    book.lot(imported, 100, 5_000, is_snapshot=True)
+    book.cash(500, day=imported)
+    book.lot(date(2025, 12, 17), 50, 10_000)
+    for day, price in ((imported, 100), (date(2025, 12, 2), 100), (date(2025, 12, 17), 200), (END, 200)):
+        book.price(day, price)
+    returns = book.returns()
+    # 10,500 became 20,500; the 500 in cash is still there, so all 10,000 was new.
+    assert returns["1M"]["time_weighted"] == pytest.approx(95.24)
+    assert book.implied() == 10_000
+    assert returns["3M"] == returns["ALL"] == NONE, "when the import was bought is unknown"
+
+
+def test_a_purchase_the_cash_position_could_pay_for_is_unknown(book):
+    """It would have used the cash, yet the cash is still all there."""
+    book.contribute(JAN, 15_000)
+    book.lot(JAN, 100, 10_000)
+    book.cash(5_000)
+    book.lot(JUL, 30, 3_000)
+    for day in (JAN, JUL, date(2025, 12, 2), END):
+        book.price(day, 100)
+    returns = book.returns()
+    assert returns["ALL"] == returns["1Y"] == NONE
+    assert returns["1M"]["time_weighted"] == 0.0
+
+
+def test_a_withdrawal_nobody_funded_is_unknown(book):
+    """Only a purchase shows money went in; here a sale is missing."""
+    book.lot(JAN, 100, 10_000)
+    book.contribute(JUL, -5_000)
+    for day in (JAN, JUL, END):
+        book.price(day, 100)
+    assert book.returns()["ALL"] == NONE
+
+
+def test_proceeds_of_a_position_bought_off_the_record_imply_nothing(book):
+    """GONE's cost is unknown, so what it paid for would look like growth."""
+    book.act("SELL", JUL, 10_000, "GONE", 10)
+    book.lot(date(2025, 8, 1), 150, 15_000)
+    for day in (JUL, date(2025, 8, 1), END):
+        book.price(day, 100)
+    assert book.returns()["ALL"] == NONE
+
+
+def test_unspent_proceeds_are_not_taken_as_withdrawn(book):
+    book.lot(JAN, 100, 10_000, closed=50)
+    book.act("SELL", JUL, 5_000, "FUND", 50)
     for day in (JAN, JUL, date(2025, 12, 2), END):
         book.price(day, 100)
     returns = book.returns()

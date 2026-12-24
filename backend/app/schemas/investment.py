@@ -193,6 +193,9 @@ class PerformanceResponse(BaseModel):
     market_growth: float
     holdings: list[HoldingValuation]
     returns: dict[str, PeriodReturn]
+    # Purchases no recorded money covers, counted in ``returns`` (and only
+    # there) as money put in on the day.
+    implied_contributions: float = 0.0
     unpriced_holdings: list[str]
 
 

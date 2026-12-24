@@ -392,6 +392,7 @@ def get_performance(
         market_growth=float(from_cents(report["market_growth_cents"])),
         holdings=[_valuation_to_schema(v) for v in report["holdings"]],
         returns=report["returns"],
+        implied_contributions=float(from_cents(report["implied_contributions_cents"])),
         unpriced_holdings=report["unpriced_holdings"],
     )
 

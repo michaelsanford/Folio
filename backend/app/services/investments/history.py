@@ -9,15 +9,22 @@ rebuilt from:
 * **Cash**: money in and out, sale proceeds, dividends and fees, less what the
   lots cost. That is what a contribution is between arriving and being invested.
 
-The records must add up for this to be true. Purchases nobody funded, money
-that was never spent, a position from a holdings import (dated the export day,
-whenever it was bought), a sale without its date or a missing price all mean
-the value on some date is unknown, and then the return is None, never a guess.
+A purchase the recorded cash doesn't cover was paid for with money nobody
+recorded, so the shortfall counts as a contribution made that day (*implied*).
+Everything on one day nets first, and only the part missing is added.
+
+Otherwise the records must add up. Money that was never spent, a contribution
+dated just after the purchase it probably paid for (counting both would count
+it twice), a position from a holdings import (dated the export day, whenever it
+was bought), a sale without its date or a missing price all mean the value on
+some date is unknown, and then the return is None, never a guess. Proceeds of a
+sale are never taken as withdrawn: they may as well be waiting to be reinvested.
 """
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import date
+from dataclasses import dataclass, field
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
@@ -42,6 +49,38 @@ _ROUNDING = Decimal("0.001")
 _SPARE_CASH = Decimal("0.02")
 # A lot whose cost is further than this from that day's price was not bought then.
 _COST_VS_PRICE = Decimal("0.05")
+# A contribution left unspent this soon after an unfunded purchase may be the
+# money that paid for it, recorded late.
+_LATE_CONTRIBUTION = timedelta(days=10)
+
+
+@dataclass
+class _Cash:
+    """The account's cash over a stretch of time, as the records tell it."""
+
+    opening: int
+    # Cash before and after each day that moved it.
+    days: dict[date, tuple[int, int]] = field(default_factory=dict)
+    # Contributions nobody recorded: what purchases were short of, per day.
+    implied: dict[date, int] = field(default_factory=dict)
+    # Whether all this agrees with the cash there is.
+    adds_up: bool = True
+    # The last contribution that may have paid for an earlier purchase.
+    unclear_until: date = date.min
+
+    def before(self, day: date) -> int:
+        """Cash just before anything that happened on ``day``."""
+        if day in self.days:
+            return self.days[day][0]
+        return self.at_end_of(day)
+
+    def at_end_of(self, day: date) -> int:
+        earlier = [d for d in self.days if d <= day]
+        return self.days[max(earlier)][1] if earlier else self.opening
+
+    @property
+    def closing(self) -> int:
+        return self.at_end_of(date.max)
 
 
 class AccountHistory:
@@ -72,6 +111,8 @@ class AccountHistory:
         self._flows: dict[date, int] = defaultdict(int)
         # Everything that moved cash, external flows included.
         self._cash_moves: dict[date, int] = defaultdict(int)
+        # The purchases among them, as positive amounts.
+        self._purchases: dict[date, int] = defaultdict(int)
         self._sales: dict[str, list[tuple[date, Decimal]]] = defaultdict(list)
         self._known_from = date.min
         self._read(activities)
@@ -81,6 +122,7 @@ class AccountHistory:
         self._spare = max(self._rounding, int(involved * _SPARE_CASH))
         self._first = min(self._cash_moves, default=None)
         self._from_the_start = self._cash_history(None)
+        self._runs: dict[date, _Cash] = {}
 
     # ------------------------------------------------------------ reading records
 
@@ -102,11 +144,15 @@ class AccountHistory:
                 bought[a.security_id].append((a.trade_date, quantity))
                 continue  # its lot says what it cost
             self._cash_moves[a.trade_date] += a.amount_cents - a.fee_cents
+            if a.type == InvestmentActivityType.BUY:
+                self._purchases[a.trade_date] += a.fee_cents - a.amount_cents
 
         for h in self._holdings:
             lots = self._lots[h.id]
             for lot in lots:
-                self._cash_moves[lot.trade_date] -= lot.cost_basis_cents + lot.fee_cents
+                cost = lot.cost_basis_cents + lot.fee_cents
+                self._cash_moves[lot.trade_date] -= cost
+                self._purchases[lot.trade_date] += cost
                 if self._is_snapshot(h, lot):
                     self._known_only_from(lot.trade_date)
             self._check_sales(h, lots)
@@ -145,34 +191,63 @@ class AccountHistory:
         value = quote.price * Decimal(lot.quantity) * 100
         return abs(value - lot.cost_basis_cents) > lot.cost_basis_cents * _COST_VS_PRICE
 
-    def _cash_history(self, start: date | None) -> dict[date, tuple[int, int]] | None:
-        """Cash before and after each day that moved it, or None if the records
-        don't add up to the cash there is.
+    def _cash_history(self, start: date | None) -> _Cash:
+        """Follow the cash day by day.
 
         From the first record (``start`` None) the account begins empty. From a
-        later day it begins with the recorded cash, if that was already there.
+        later day it begins with the recorded cash, if that was already there:
+        that balance is all we know, so a purchase it can't cover leaves it as
+        it was.
         """
-        if start is None:
-            cash = 0
-        elif any(lot.trade_date > start for lot in self._cash_lots):
-            return None
-        else:
-            cash = self._recorded_cash
-        days: dict[date, tuple[int, int]] = {}
+        opening = 0 if start is None else self._recorded_cash
+        run = _Cash(opening)
+        # Before then some purchases are missing or misdated, so what looks
+        # like a shortfall may not be one.
+        may_imply = self._known_from <= (start or date.min)
+        if start is not None:
+            earlier = self._from_the_start
+            run.adds_up = start >= earlier.unclear_until and all(lot.trade_date <= start for lot in self._cash_lots)
+            # Money recorded earlier and not spent yet could pay for a purchase.
+            may_imply = may_imply and earlier.at_end_of(start) - opening <= self._spare
+        # Recorded contributions may be off by rounding; without any, every
+        # purchase is short of exactly what it cost.
+        slack = self._rounding if self._flows else 0
+
+        cash = opening
         for day in sorted(d for d in self._cash_moves if start is None or d > start):
             before, cash = cash, cash + self._cash_moves[day]
-            if cash < -self._rounding:
-                return None  # bought with money from nowhere
-            days[day] = (before, cash)
+            if cash < -slack:
+                if not may_imply or -cash > self._purchases[day] + self._rounding:
+                    run.adds_up = False
+                run.implied[day] = opening - cash
+                cash = opening
+            elif self._may_be_late(day, cash - opening, run.implied):
+                run.adds_up = False
+                run.unclear_until = day
+            run.days[day] = (before, cash)
+
         if self._cash_lots:
-            return days if abs(cash - self._recorded_cash) <= self._rounding else None
-        return days if cash <= self._spare else None
+            run.adds_up = run.adds_up and abs(cash - self._recorded_cash) <= self._rounding
+        else:
+            run.adds_up = run.adds_up and cash <= self._spare
+        return run
+
+    def _may_be_late(self, day: date, unspent: int, implied: dict[date, int]) -> bool:
+        """Whether a contribution on ``day`` may have paid for a purchase just
+        before it, already counted as funded."""
+        recent = sum(cents for d, cents in implied.items() if day - d <= _LATE_CONTRIBUTION)
+        left = min(self._flows.get(day, 0), unspent)
+        return recent > 0 and left > max(self._rounding, int(recent * _SPARE_CASH))
+
+    def _cash_from(self, start: date) -> _Cash:
+        """The cash history that covers a period from ``start``."""
+        if self._from_the_start.adds_up:
+            return self._from_the_start
+        if start not in self._runs:
+            self._runs[start] = self._cash_history(start)
+        return self._runs[start]
 
     # --------------------------------------------------------------- past values
-
-    def _cash_before(self, days: dict[date, tuple[int, int]], day: date, opening: int) -> int:
-        earlier = [d for d in days if d < day]
-        return days[max(earlier)][1] if earlier else opening
 
     def _securities(self, day: date, *, before: bool) -> int | None:
         """Securities at the prices of ``day``, held before anything that
@@ -202,32 +277,33 @@ class AccountHistory:
             total += value
         return total
 
-    def _opening(self, start: date) -> tuple[int, dict[date, tuple[int, int]], int] | None:
-        """(value at the end of ``start``, cash history after it, cash then), or None if unknown."""
+    def _opening(self, start: date) -> tuple[int, _Cash] | None:
+        """(value at the end of ``start``, the cash history around it), or None if unknown."""
         if not self._complete or self._end < self._known_from:
             return None
-        days, opening_cash = self._from_the_start, 0
-        if days is None:
-            days, opening_cash = self._cash_history(start), self._recorded_cash
-            if days is None:
-                return None
+        cash = self._cash_from(start)
+        if not cash.adds_up:
+            return None
         if self._first is None or start < self._first:
             # Nothing yet (or, with no records at all, only the recorded cash).
-            return opening_cash, days, opening_cash
+            return cash.opening, cash
         securities = self._securities(start, before=False)
-        if securities is None:
-            return None
-        cash = max((d for d in days if d <= start), default=None)
-        return securities + (days[cash][1] if cash else opening_cash), days, opening_cash
+        return None if securities is None else (securities + cash.at_end_of(start), cash)
 
-    def _closing(self, days: dict[date, tuple[int, int]], opening_cash: int) -> int:
+    def _closing(self, cash: _Cash) -> int:
         """The account's value, plus spare cash it has but doesn't list."""
-        if self._cash_lots:
-            return self._end_value
-        cash = days[max(days)][1] if days else opening_cash
-        return self._end_value + max(cash, 0)
+        return self._end_value if self._cash_lots else self._end_value + max(cash.closing, 0)
+
+    def _flows_after(self, start: date, cash: _Cash) -> list[tuple[date, int]]:
+        """Money in (positive) and out, recorded or implied, by day."""
+        days = sorted(d for d in self._flows.keys() | cash.implied.keys() if d > start)
+        return [(d, self._flows.get(d, 0) + cash.implied.get(d, 0)) for d in days]
 
     # ------------------------------------------------------------------ returns
+
+    def implied_contributions_cents(self, start: date) -> int:
+        """Purchases after ``start`` counted as money put in, since no recorded money covers them."""
+        return sum(cents for day, cents in self._cash_from(start).implied.items() if day > start)
 
     def cash_flows(self, start: date) -> list[tuple[date, float]] | None:
         """The investor's side of the period for XIRR: the opening value and
@@ -235,10 +311,10 @@ class AccountHistory:
         opened = self._opening(start)
         if opened is None:
             return None
-        opening, days, opening_cash = opened
+        opening, cash = opened
         flows = [(start, -opening / 100.0)] if opening else []
-        flows += [(d, -self._flows[d] / 100.0) for d in sorted(self._flows) if d > start]
-        closing = self._closing(days, opening_cash)
+        flows += [(day, -cents / 100.0) for day, cents in self._flows_after(start, cash)]
+        closing = self._closing(cash)
         if closing:
             flows.append((self._end, closing / 100.0))
         return flows
@@ -254,23 +330,23 @@ class AccountHistory:
         opened = self._opening(start)
         if opened is None:
             return None
-        base, days, opening_cash = opened
+        base, cash = opened
         growth = 1.0
         invested = base > 0
-        for day in sorted(d for d in self._flows if d > start):
+        for day, flow in self._flows_after(start, cash):
             if day == self._first:
                 value = 0
             else:
                 securities = self._securities(day, before=True)
                 if securities is None:
                     return None
-                value = securities + self._cash_before(days, day, opening_cash)
+                value = securities + cash.before(day)
             if base > 0:
                 growth *= value / base
-            base = value + self._flows[day]
+            base = value + flow
             invested = invested or base > 0
         if base > 0:
-            growth *= self._closing(days, opening_cash) / base
+            growth *= self._closing(cash) / base
         return growth - 1.0 if invested else None
 
 
