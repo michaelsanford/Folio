@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import re
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -403,3 +405,92 @@ def test_pat_expiration_date_picker_and_validation(mcp_client):
     )
     assert never_res.status_code == 201
     assert never_res.json()["expires_at"] is None
+
+
+def _cache_behaviors() -> dict[str, str]:
+    """CloudFront path pattern -> behavior body, in template order."""
+    template = (Path(__file__).resolve().parents[2] / "template.yaml").read_text(encoding="utf-8")
+    section = template.split("        CacheBehaviors:\n", 1)[1].split("\n      Tags:", 1)[0]
+    parts = re.split(r"^          - PathPattern: (\S+)\s*$", section, flags=re.MULTILINE)
+    return dict(zip(parts[1::2], parts[2::2], strict=True))
+
+
+def test_cloudfront_forwards_public_host_on_every_oauth_route():
+    behaviors = _cache_behaviors()
+    for pattern in ("/mcp", "/mcp/*", "/oauth/*", "/.well-known/*", "/api/oauth/*"):
+        assert "FolioMcpHostHeaderFunction.FunctionARN" in behaviors[pattern], pattern
+        assert "OriginRequestPolicyId: !Ref FolioMcpOriginRequestPolicy" in behaviors[pattern], pattern
+    # CloudFront uses the first match, so the specific path must come first.
+    order = list(behaviors)
+    assert order.index("/api/oauth/*") < order.index("/api/*")
+
+
+def test_oauth_flow_behind_cloudfront_uses_the_public_resource(mcp_client, monkeypatch):
+    monkeypatch.setattr(settings, "FOLIO_ORIGIN_VERIFY_SECRET", "edge-secret")
+    mcp_client.headers.update(
+        {"X-Folio-Origin-Verify": "edge-secret", "X-Forwarded-Host": "d123.cloudfront.net"}
+    )
+    resource = mcp_client.get("/.well-known/oauth-protected-resource").json()["resource"]
+    assert resource == "https://d123.cloudfront.net/mcp"
+
+    redirect_uri = "http://localhost:53682/callback"
+    reg = mcp_client.post(
+        "/oauth/register",
+        json={
+            "client_name": "Claude Code",
+            "redirect_uris": [redirect_uri],
+            "token_endpoint_auth_method": "none",
+        },
+    )
+    assert reg.status_code == 201
+    cid = reg.json()["client_id"]
+    verifier, challenge = _pkce_pair("c" * 64)
+    request = {
+        "client_id": cid,
+        "redirect_uri": redirect_uri,
+        "code_challenge": challenge,
+        "resource": resource,
+    }
+
+    context = mcp_client.get("/api/oauth/authorize/context", params=request)
+    assert context.status_code == 200
+    assert context.json()["resource"] == resource
+
+    decision = mcp_client.post(
+        "/api/oauth/authorize/decision",
+        json={**request, "approved": True, "granted_scopes": ["mcp:read"]},
+    )
+    assert decision.status_code == 200
+    code = parse_qs(urlsplit(decision.json()["redirect_to"]).query)["code"][0]
+
+    token = mcp_client.post(
+        "/oauth/token",
+        data={
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": redirect_uri,
+            "client_id": cid,
+            "code_verifier": verifier,
+            "resource": resource,
+        },
+    )
+    assert token.status_code == 200
+
+    listing = mcp_client.post(
+        "/mcp",
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+        headers={
+            "Authorization": f"Bearer {token.json()['access_token']}",
+            "Accept": "application/json, text/event-stream",
+        },
+    )
+    assert listing.status_code == 200
+    assert listing.json()["result"]["tools"]
+
+    # A token request for some other server is still refused.
+    refused = mcp_client.get(
+        "/api/oauth/authorize/context",
+        params={**request, "resource": "https://evil.example.com/mcp"},
+    )
+    assert refused.status_code == 400
+    assert refused.json()["error"] == "invalid_target"

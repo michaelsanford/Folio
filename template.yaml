@@ -911,7 +911,7 @@ Resources:
           return req;
         }
 
-  # Dedicated 9-header policy for /mcp, /mcp/*, /oauth/*, and /.well-known/*
+  # Dedicated 9-header policy for /mcp, /mcp/*, /oauth/*, /api/oauth/*, and /.well-known/*
   # (FolioOriginRequestPolicy already uses all 10 headers allowed by CloudFront).
   FolioMcpOriginRequestPolicy:
     Type: AWS::CloudFront::OriginRequestPolicy
@@ -1064,6 +1064,21 @@ Resources:
             ViewerProtocolPolicy: redirect-to-https
             Compress: true
             AllowedMethods: [GET, HEAD, OPTIONS]
+            CachedMethods: [GET, HEAD]
+            CachePolicyId: !Ref FolioNoCachePolicy
+            OriginRequestPolicyId: !Ref FolioMcpOriginRequestPolicy
+            ResponseHeadersPolicyId: !Ref FolioSecurityHeadersPolicy
+            FunctionAssociations:
+              - EventType: viewer-request
+                FunctionARN: !GetAtt FolioMcpHostHeaderFunction.FunctionARN
+          # The consent page checks the requested resource against the public
+          # URL, so it needs the viewer's host too. Must stay before /api/*:
+          # CloudFront uses the first behavior that matches.
+          - PathPattern: /api/oauth/*
+            TargetOriginId: FolioFunctionUrl
+            ViewerProtocolPolicy: redirect-to-https
+            Compress: true
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
             CachedMethods: [GET, HEAD]
             CachePolicyId: !Ref FolioNoCachePolicy
             OriginRequestPolicyId: !Ref FolioMcpOriginRequestPolicy
