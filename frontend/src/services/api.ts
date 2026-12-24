@@ -473,12 +473,10 @@ export const api = {
       request<{ authenticated: boolean }>("/auth/cognito/refresh", {
         method: "POST",
       }),
+    /** Rejects when the server couldn't end the session: the person is still signed in. */
     logout: async () => {
-      try {
-        await request<void>("/auth/logout", { method: "POST" });
-      } finally {
-        setStoredToken(null);
-      }
+      await request<void>("/auth/logout", { method: "POST" });
+      setStoredToken(null);
     },
     setup: (password: string) =>
       request<{ message: string }>("/auth/setup", {

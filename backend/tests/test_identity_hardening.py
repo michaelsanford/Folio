@@ -18,6 +18,7 @@ from app.main import app
 from app.models.account import Account, AccountVisibility
 from app.models.app_user import AppUser
 from app.models.household import HouseholdMember
+from tests.test_people_and_roles import invited
 
 OWNER_EMAIL = "owner@example.com"
 
@@ -61,7 +62,7 @@ def _role(db_session, key: str) -> str:
 
 def test_passkey_sign_in_cannot_claim_the_owner_email(as_person, db_session, monkeypatch):
     as_person("owner-sub", OWNER_EMAIL).get("/api/people/me")
-    as_person("member-sub", "member@example.com").get("/api/people/me")
+    invited(db_session, "member-sub", "member@example.com")
     assert _role(db_session, "cognito:member-sub") == "MEMBER"
     monkeypatch.setattr(settings, "FOLIO_OWNER_EMAIL", OWNER_EMAIL)
 
@@ -103,7 +104,7 @@ def test_unverified_profile_email_never_makes_an_owner(as_person, db_session, mo
         lambda username: {"sub": "x-sub", "email": "boss@example.com", "email_verified": "false"},
     )
     me = as_person("x-sub").get("/api/people/me").json()
-    assert me["role"] == "MEMBER"
+    assert me["role"] == "VIEWER"
 
 
 def _member_with_private_account(db_session, name: str) -> HouseholdMember:
@@ -121,6 +122,7 @@ def test_member_cannot_link_to_a_member_with_accounts(as_person, db_session):
     as_person("owner-sub", OWNER_EMAIL).get("/api/people/me")
     target = _member_with_private_account(db_session, "Sam")
 
+    invited(db_session, "member-sub", "member@example.com")
     member = as_person("member-sub", "member@example.com")
     res = member.patch("/api/people/me", json={"member_id": target.id})
     assert res.status_code == 403
@@ -136,6 +138,7 @@ def test_member_can_link_to_a_member_without_accounts(as_person, db_session):
     db_session.add(empty)
     db_session.commit()
 
+    invited(db_session, "member-sub", "member@example.com")
     res = as_person("member-sub", "member@example.com").patch("/api/people/me", json={"member_id": empty.id})
     assert res.status_code == 200
     assert res.json()["member_id"] == empty.id
@@ -145,6 +148,7 @@ def test_welcome_by_name_does_not_claim_a_member_with_accounts(as_person, db_ses
     as_person("owner-sub", OWNER_EMAIL).get("/api/people/me")
     target = _member_with_private_account(db_session, "Sam")
 
+    invited(db_session, "member-sub", "member@example.com")
     res = as_person("member-sub", "member@example.com").post("/api/people/me/welcome", json={"name": "Sam"})
     assert res.status_code == 200
     assert res.json()["member_id"] != target.id

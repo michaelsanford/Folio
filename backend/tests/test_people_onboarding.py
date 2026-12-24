@@ -5,7 +5,7 @@ import app.core.cognito as cognito
 from app.api import people as people_api
 from app.models.app_user import AppUser
 from app.models.household import HouseholdMember
-from tests.test_people_and_roles import as_person  # noqa: F401 - fixture
+from tests.test_people_and_roles import as_person, invited  # noqa: F401 - fixture
 
 
 @pytest.fixture
@@ -111,6 +111,7 @@ def test_welcome_links_an_existing_unlinked_member_with_your_name(as_person, db_
     db_session.add(existing)
     db_session.commit()
     as_person("owner-sub", "owner@example.com").get("/api/people/me")
+    invited(db_session, "partner-sub", "partner@example.com")
     partner = as_person("partner-sub", "partner@example.com")
     me = partner.post("/api/people/me/welcome", json={"name": "sarah"}).json()
     assert me["member_id"] == existing.id

@@ -22,7 +22,7 @@ from app.core.actor import Actor, attribution_labels, require_owner
 from app.core.database import get_db
 from app.core.log_safety import safe
 from app.core.period_lock import closed_through_year
-from app.core.visibility import unrestricted
+from app.core.visibility import is_restricted, unrestricted
 from app.models.period_closure import PeriodClosure
 from app.models.transaction import Transaction
 from app.services.archive.yearly import can_open_archive, create_year_archive, read_year_archive
@@ -57,7 +57,7 @@ def _error(code: int, slug: str, message: str) -> HTTPException:
     return HTTPException(status_code=code, detail={"code": slug, "message": message})
 
 
-def _closure_response(row: PeriodClosure, labels: dict[str, str]) -> ClosureResponse:
+def _closure_response(row: PeriodClosure, labels: dict[str, str], row_counts: dict[str, int] | None) -> ClosureResponse:
     return ClosureResponse(
         year=row.year,
         closed_through=row.closed_through,
@@ -68,8 +68,33 @@ def _closure_response(row: PeriodClosure, labels: dict[str, str]) -> ClosureResp
         archive_available=bool(row.archive_key),
         archive_bytes=row.archive_bytes,
         archive_sha256=row.archive_sha256,
-        row_counts=row.row_counts,
+        row_counts=row_counts,
     )
+
+
+def _row_counts(db: Session, rows: list[PeriodClosure]) -> dict[int, dict[str, int] | None]:
+    """Row counts by year, as this person may know them.
+
+    The stored counts cover every account. Someone from whom an account could
+    be hidden gets the number of transactions they can see themselves, always:
+    leaving it out only when something is hidden would give that away.
+    """
+    if not is_restricted():
+        return {r.year: r.row_counts for r in rows}
+    years = [r.year for r in rows if r.row_counts]
+    if not years:
+        return {}
+    year = extract("year", Transaction.transaction_date)
+    seen = {
+        int(y): n
+        for y, n in db.query(year, func.count(Transaction.id))
+        .filter(
+            Transaction.transaction_date >= datetime(min(years), 1, 1),
+            Transaction.transaction_date < datetime(max(years) + 1, 1, 1),
+        )
+        .group_by(year)
+    }
+    return {y: {"transactions": seen.get(y, 0)} for y in years}
 
 
 def _transaction_years(db: Session) -> list[int]:
@@ -85,6 +110,7 @@ def _transaction_years(db: Session) -> list[int]:
 def list_periods(db: Session = Depends(get_db)):
     rows = db.scalars(select(PeriodClosure).order_by(PeriodClosure.year.desc())).all()
     labels = attribution_labels(db, [r.closed_by for r in rows])
+    counts = _row_counts(db, list(rows))
     through = closed_through_year(db)
     current_year = clock.today().year
     closable = [
@@ -94,7 +120,7 @@ def list_periods(db: Session = Depends(get_db)):
     ]
     return PeriodsResponse(
         closed_through_year=through,
-        closures=[_closure_response(r, labels) for r in rows],
+        closures=[_closure_response(r, labels, counts.get(r.year)) for r in rows],
         closable_years=sorted(closable, reverse=True),
     )
 
@@ -162,7 +188,7 @@ def close_year(
 
     db.refresh(row)
     logger.info("Closed %s (%s transactions archived)", safe(year), safe(archive.row_counts.get("transactions")))
-    return _closure_response(row, attribution_labels(db, [row.closed_by]))
+    return _closure_response(row, attribution_labels(db, [row.closed_by]), _row_counts(db, [row]).get(year))
 
 
 @router.post("/{year}/reopen", response_model=ClosureResponse)
@@ -182,7 +208,7 @@ def reopen_year(year: int, actor: Actor = Depends(require_owner), db: Session = 
     row.reopened_by = actor.user_key
     db.commit()
     db.refresh(row)
-    return _closure_response(row, attribution_labels(db, [row.closed_by]))
+    return _closure_response(row, attribution_labels(db, [row.closed_by]), _row_counts(db, [row]).get(year))
 
 
 @router.get("/{year}/archive")

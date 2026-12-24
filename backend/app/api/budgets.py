@@ -1,9 +1,10 @@
 import uuid
+from collections.abc import Iterable
 from datetime import date, datetime, timezone
 from functools import lru_cache
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 from app.core import clock
@@ -260,11 +261,18 @@ def _is_duplicate_budget(exc: IntegrityError) -> bool:
     return "uq_budget_year_month" in name or "budgets_pkey" in name
 
 
+def _require_categories(db: Session, items: Iterable[BudgetItemCreate]) -> None:
+    wanted = {item.category_id for item in items}
+    if wanted and wanted - set(db.scalars(select(Category.id).where(Category.id.in_(wanted)))):
+        raise HTTPException(status_code=404, detail="Category not found")
+
+
 @router.post("", response_model=BudgetResponse, status_code=status.HTTP_201_CREATED)
 def create_budget(budget_in: BudgetCreate, db: Session = Depends(get_db)):
     existing = db.query(Budget).filter(Budget.year == budget_in.year, Budget.month == budget_in.month).first()
     if existing:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=DUPLICATE_BUDGET_MESSAGE)
+    _require_categories(db, budget_in.items or [])
 
     budget = Budget(
         id=budget_id_for(budget_in.year, budget_in.month),
@@ -364,6 +372,7 @@ def update_budget(budget_id: str, budget_in: BudgetUpdate, db: Session = Depends
 
     if budget_in.items is not None:
         existing_items = {it.category_id: it for it in budget.items}
+        _require_categories(db, [it for it in budget_in.items if it.category_id not in existing_items])
         for item_in in budget_in.items:
             if item_in.category_id in existing_items:
                 existing_items[item_in.category_id].planned_amount = item_in.planned_amount

@@ -118,7 +118,8 @@ interface CraRoomCardProps {
   warningUrl: string;
   warningLinkLabel: string;
   footnote: string;
-  onTrack: () => void;
+  /** Left out for people who can only look. */
+  onTrack?: () => void;
 }
 
 /** One CRA statutory room section (TFSA or FHSA). */
@@ -201,13 +202,15 @@ const CraRoomCard: React.FC<CraRoomCardProps> = ({
 
       <div className={`mt-5 pt-3 ${hairline} flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-sm text-sub`}>
         <span>{footnote}</span>
-        <button
-          type="button"
-          onClick={onTrack}
-          className="min-h-11 md:min-h-0 inline-flex items-center gap-1 text-base md:text-sm font-semibold text-accent-subtle hover:underline underline-offset-4 cursor-pointer"
-        >
-          Track as a goal <ArrowRight className="w-4 h-4" strokeWidth={1.5} />
-        </button>
+        {onTrack && (
+          <button
+            type="button"
+            onClick={onTrack}
+            className="min-h-11 md:min-h-0 inline-flex items-center gap-1 text-base md:text-sm font-semibold text-accent-subtle hover:underline underline-offset-4 cursor-pointer"
+          >
+            Track as a goal <ArrowRight className="w-4 h-4" strokeWidth={1.5} />
+          </button>
+        )}
       </div>
     </section>
   );
@@ -579,7 +582,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
             warningUrl={CRA_URLS.tfsaOvercontribute}
             warningLinkLabel="CRA TFSA excess rules (Canada.ca)"
             footnote="Federal annual limit indexed to inflation"
-            onTrack={() => handleOpenCreateGoal("TFSA_ANNUAL")}
+            onTrack={canEdit ? () => handleOpenCreateGoal("TFSA_ANNUAL") : undefined}
           />
           <CraRoomCard
             title={`FHSA contribution room (${craSummary.tax_year})`}
@@ -602,7 +605,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
             warningUrl={CRA_URLS.fhsaOvercontribute}
             warningLinkLabel="CRA FHSA excess rules (Canada.ca)"
             footnote={`${formatMoney(craSummary.fhsa_lifetime_limit, { cents: false })} lifetime statutory ceiling`}
-            onTrack={() => handleOpenCreateGoal("FHSA_ANNUAL")}
+            onTrack={canEdit ? () => handleOpenCreateGoal("FHSA_ANNUAL") : undefined}
           />
           {(craSummary.unconverted_currencies ?? []).length > 0 && (
             <p className="md:col-span-2 text-sm text-sub break-words">
@@ -728,7 +731,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                       </div>
                     </div>
 
-                    {isPhone ? (
+                    {!canEdit ? null : isPhone ? (
                       <button
                         type="button"
                         onClick={() => setSheetGoal(g)}
@@ -945,15 +948,17 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                 </div>
 
                 <div className="shrink-0">
-                  <button
-                    type="button"
-                    onClick={handleSaveCalcAsGoal}
-                    disabled={calcSaving}
-                    className={`${btnPrimary} disabled:opacity-60`}
-                  >
-                    <Check className="w-4 h-4" strokeWidth={1.5} />
-                    <span>{calcSaving ? "Saving…" : "Save as emergency goal"}</span>
-                  </button>
+                  {canEdit && (
+                    <button
+                      type="button"
+                      onClick={handleSaveCalcAsGoal}
+                      disabled={calcSaving}
+                      className={`${btnPrimary} disabled:opacity-60`}
+                    >
+                      <Check className="w-4 h-4" strokeWidth={1.5} />
+                      <span>{calcSaving ? "Saving…" : "Save as emergency goal"}</span>
+                    </button>
+                  )}
                   {calcSaveError && (
                     <p role="alert" className="mt-2 text-sm text-negative break-words">
                       {calcSaveError}

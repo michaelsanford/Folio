@@ -10,6 +10,7 @@ import { CreditUsage } from "../accounts/CreditUsage";
 import { isAssetAccount } from "../../constants/canadianAccountTypes";
 import { useChartTheme } from "../../hooks/useChartTheme";
 import { useIsPhone } from "../../hooks/useMediaQuery";
+import { useCanEdit } from "../../hooks/useSession";
 import { resolveCategoryColor } from "../../constants/categoryStyle";
 import { formatMoney, formatMoneyCompact, formatPercent, getDateLocale, escapeHtml, joinNaturally } from "../../utils/format";
 import type { Account, DashboardAnalyticsResponse } from "../../types";
@@ -65,6 +66,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     };
   }, []);
   const chartTheme = useChartTheme();
+  const canEdit = useCanEdit();
   const isPhone = useIsPhone();
   const hidden = new Set(hiddenAccountIds);
   const hiddenCount = accounts.filter((a) => hidden.has(a.id)).length;
@@ -340,16 +342,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <div className="px-4 py-16 text-center">
           <div className={sectionTitle}>No accounts yet</div>
           <p className="mt-2 text-base text-sub max-w-md mx-auto">
-            Add an account or import a statement and your net worth, cash flow and spending will appear here.
+            {canEdit
+              ? "Add an account or import a statement and your net worth, cash flow and spending will appear here."
+              : "Net worth, cash flow and spending will appear here once there are accounts you can see."}
           </p>
-          <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
-            <button type="button" onClick={() => onNavigate("accounts")} className={primaryButton}>
-              Add an account
-            </button>
-            <button type="button" onClick={() => onNavigate("ingestion")} className={secondaryButton}>
-              Import statements
-            </button>
-          </div>
+          {canEdit && (
+            <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
+              <button type="button" onClick={() => onNavigate("accounts")} className={primaryButton}>
+                Add an account
+              </button>
+              <button type="button" onClick={() => onNavigate("ingestion")} className={secondaryButton}>
+                Import statements
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -413,12 +419,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           ) : (
             <div className={`h-80 px-4 flex flex-col items-center justify-center gap-4 text-center ${loneText}`}>
               <p>No income or spending recorded this month</p>
-              <button
-                onClick={() => onNavigate("ingestion")}
-                className={primaryButton}
-              >
-                Import statements
-              </button>
+              {canEdit && (
+                <button
+                  onClick={() => onNavigate("ingestion")}
+                  className={primaryButton}
+                >
+                  Import statements
+                </button>
+              )}
             </div>
           )}
         </section>

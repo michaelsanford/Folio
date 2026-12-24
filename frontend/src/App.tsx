@@ -26,6 +26,7 @@ import { takeInitialView } from "./utils/initialView";
 import { clearPersonalPrefs } from "./utils/personalPrefs";
 import { clearSession, sessionEpoch, setSession } from "./utils/session";
 import { useCanEdit, useSession } from "./hooks/useSession";
+import { Dialog } from "./components/common/Dialog";
 import { WelcomeDialog } from "./components/household/WelcomeDialog";
 import { ShellLoading, StartupSplash, RETURNING_SPLASH_DELAY_MS } from "./components/common/StartupSplash";
 import { parsePreviewSplashMs } from "./utils/splashTrendline";
@@ -86,6 +87,8 @@ const ViewFallback: React.FC = () => (
   </div>
 );
 
+/** Views left out for people who can only look. */
+const EDITOR_TABS: ReadonlySet<NavTab> = new Set<NavTab>(["ingestion", "rules"]);
 const WELCOME_SKIPPED_KEY = "folio:welcome-skipped";
 
 /**
@@ -142,7 +145,7 @@ function AppContent() {
   const [hadInitialHint] = useState(() => readSessionHint() !== null);
   const [splashExited, setSplashExited] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<NavTab>(takeInitialView);
+  const [chosenTab, setActiveTab] = useState<NavTab>(takeInitialView);
   // Every account the server returns, including others' "totals only" ones
   // (redacted). Views that pick or open accounts get only the full ones.
   const [allAccounts, setAccounts] = useState<Account[]>([]);
@@ -179,7 +182,11 @@ function AppContent() {
 
   const { updateReady, updating, applyUpdate } = usePwaUpdate();
   const [lockBusy, setLockBusy] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState<string | null>(null);
   const canEdit = useCanEdit();
+  // A link can still ask for a view that only editors have.
+  const activeTab: NavTab = canEdit || !EDITOR_TABS.has(chosenTab) ? chosenTab : "dashboard";
   // Appearance settings follow the signed-in user (stored in their profile).
   usePreferencesSync(authStatus.confirmed && authStatus.authenticated && profilePrefs !== undefined, profilePrefs);
   const isLocked = !authStatus.is_loading && authStatus.auth_required && !authStatus.authenticated;
@@ -382,6 +389,7 @@ function AppContent() {
     setIsLoading(true);
     setLoadFailed(false);
     setIsHouseholdModalOpen(false);
+    setSignOutError(null);
     setWelcomeSkipped(false);
     try {
       sessionStorage.removeItem(WELCOME_SKIPPED_KEY);
@@ -415,12 +423,17 @@ function AppContent() {
   };
 
   const handleSignOut = async () => {
+    setSigningOut(true);
     try {
       await api.auth.logout();
-    } catch {
-      // Clear local session state even if server logout fails
+      endSession();
+    } catch (err) {
+      // The session is still good, so never look signed out: say so and offer another try.
+      // (A 401 means it had already ended, and has switched to the sign-in screen.)
+      if (!(err instanceof ApiError && err.status === 401)) setSignOutError(errorMessage(err));
+    } finally {
+      setSigningOut(false);
     }
-    endSession();
   };
 
   const showStartupSplash = !splashExited || authStatus.unreachable;
@@ -631,6 +644,34 @@ function AppContent() {
               )}
             </Suspense>
           </ErrorBoundary>
+
+          {signOutError && (
+            <Dialog
+              title="You're still signed in"
+              description="Signing out didn't work, so this device can still open Folio."
+              size="sm"
+              onClose={() => setSignOutError(null)}
+              footer={
+                <>
+                  <button type="button" onClick={() => setSignOutError(null)} className={secondaryButton}>
+                    Stay signed in
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSignOut()}
+                    disabled={signingOut}
+                    className={`${primaryButton} disabled:opacity-60`}
+                  >
+                    {signingOut ? "Signing out…" : "Try again"}
+                  </button>
+                </>
+              }
+            >
+              <p role="alert" className="text-base md:text-sm text-negative break-words">
+                {signOutError}
+              </p>
+            </Dialog>
+          )}
 
           {/* First sign-in: who are you? Asked again next session if skipped. */}
           {me?.needs_welcome && !welcomeSkipped && (

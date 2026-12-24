@@ -17,7 +17,7 @@ from app.api.rules import (
     update_rule as api_update_rule,
 )
 from app.mcp.context import mcp_db_session, run_mcp_tool, serialize_value
-from app.models.rule import RulePatternType
+from app.models.rule import CategorizationRule, RulePatternType
 from app.schemas.classification import (
     AutoClassifyUncategorizedRequest,
     ClassificationEvaluateRequest,
@@ -63,7 +63,7 @@ def register_classification_tools(mcp: MCPServer) -> None:
     @mcp.tool(
         name="upsert_categorization_rule",
         description="Create or update a Tier 1 categorization rule (EXACT, STARTS_WITH, CONTAINS, or safe RE2 REGEX). CONTAINS matches from the start of a word; use REGEX to match inside one. Rules created here run before the built-in ones, then by priority (1 first). Requires mcp:write.",
-        annotations=WRITE_SAFE,
+        annotations=WRITE_DESTRUCTIVE,
     )
     def upsert_categorization_rule(
         pattern: str | None = None,
@@ -124,14 +124,23 @@ def register_classification_tools(mcp: MCPServer) -> None:
 
     @mcp.tool(
         name="delete_categorization_rule",
-        description="Delete a Tier 1 categorization rule by ID. Requires mcp:write.",
+        description=(
+            "Delete a Tier 1 categorization rule. Call with confirm=False to preview, show the user the "
+            "rule, and only call with confirm=True (requires mcp:write) once they agree."
+        ),
         annotations=WRITE_DESTRUCTIVE,
     )
-    def delete_categorization_rule(rule_id: str) -> dict[str, Any]:
+    def delete_categorization_rule(rule_id: str, confirm: bool = False) -> dict[str, Any]:
         def work():
-            with mcp_db_session(write=True) as (db, _principal):
+            with mcp_db_session(write=confirm) as (db, _principal):
+                rule = db.get(CategorizationRule, rule_id)
+                if rule is None:
+                    raise ValueError("Rule not found")
+                summary = serialize_value(rule, schema=CategorizationRuleResponse)
+                if not confirm:
+                    return {"deleted": False, "preview": summary}
                 api_delete_rule(rule_id=rule_id, db=db)
-                return {"deleted": True, "rule_id": rule_id}
+                return {"deleted": True, "rule": summary}
 
         return run_mcp_tool(work)
 

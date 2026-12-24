@@ -304,7 +304,7 @@ def test_client_key_uses_socket_peer_and_ignores_x_forwarded_for(restore_setting
 def test_client_key_uses_cloudfront_viewer_address_behind_the_edge(restore_settings):
     settings.FOLIO_ORIGIN_VERIFY_SECRET = "edge-secret"
     assert client_key(_request(headers={"CloudFront-Viewer-Address": "203.0.113.5:51234"})) == "203.0.113.5"
-    assert client_key(_request(headers={"CloudFront-Viewer-Address": "2001:db8::1:51234"})) == "2001:db8::1"
+    assert client_key(_request(headers={"CloudFront-Viewer-Address": "2001:db8::1:51234"})) == "2001:db8::/64"
     assert client_key(_request(headers={"X-Forwarded-For": "9.9.9.9"})) == "198.51.100.7"
 
 

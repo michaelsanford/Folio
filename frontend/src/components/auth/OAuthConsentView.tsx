@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useState } from "react";
-import { ShieldCheck, Lock, AlertTriangle } from "lucide-react";
+import { Lock, AlertTriangle } from "lucide-react";
 import { api, errorMessage } from "../../services/api";
 import type { OAuthAuthorizeContext } from "../../types";
 import { FolioMark } from "../common/FolioMark";
@@ -42,7 +42,7 @@ export const OAuthConsentView: React.FC<OAuthConsentViewProps> = ({ search, onCa
       .then((ctx) => {
         if (cancelled) return;
         setContext(ctx);
-        setAllowWrite(ctx.can_grant_write && ctx.requested_scopes.includes("mcp:write"));
+        setAllowWrite(false); // Changing data is always the person's own choice.
       })
       .catch((err) => {
         if (cancelled) return;
@@ -119,16 +119,17 @@ export const OAuthConsentView: React.FC<OAuthConsentViewProps> = ({ search, onCa
           <>
             <div className="rounded-xl bg-surface-subtle p-4 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-base font-semibold text-main break-words">
+                <div className="min-w-0 text-base font-semibold text-main break-words">
                   {context.client_name}
                 </div>
-                <span className={`${infoChip} bg-surface`}>
-                  <ShieldCheck className="size-4 shrink-0" aria-hidden="true" />
-                  <span>{context.is_cimd ? "Verified metadata" : "Registered client"}</span>
-                </span>
+                <span className={`${infoChip} bg-surface`}>Unverified name</span>
               </div>
-              <p className="text-sm text-sub break-all">
-                Redirects back to <strong className="text-main">{context.redirect_host}</strong>
+              <p className="text-sm text-sub break-words">
+                The app chose this name itself, and Folio can&rsquo;t confirm who is behind it. Approve
+                only if you just started connecting it and recognize the address below.
+              </p>
+              <p className="text-sm text-sub break-words">
+                Access goes to <strong className="text-main break-all">{context.redirect_host}</strong>
               </p>
               <p className="text-sm text-sub break-words">
                 Signed in as <strong className="text-main">{context.user_label}</strong> (

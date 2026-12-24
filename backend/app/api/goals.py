@@ -8,6 +8,7 @@ from app.core.money import from_cents, to_cents
 from app.core.visibility import visible_account_ids
 from app.models.account import LIABILITY_TYPES, Account
 from app.models.goal import Goal, GoalType, join_category_ids, split_category_ids
+from app.models.household import HouseholdMember
 from app.schemas.goal import (
     GoalCreate,
     GoalUpdate,
@@ -80,6 +81,19 @@ def _to_goal_response(
     )
 
 
+def _check_links(db: Session, data: dict, goal: Goal | None = None) -> None:
+    """A newly set owner must exist, and a newly linked account be one the
+    person sees in detail: the goal shows its balance."""
+    owner = data.get("owner_member_id")
+    if owner is not None and (goal is None or owner != goal.owner_member_id):
+        if db.get(HouseholdMember, owner) is None:
+            raise HTTPException(status_code=404, detail="Household member not found")
+    account = data.get("linked_account_id")
+    if account is not None and (goal is None or account != goal.linked_account_id):
+        if account not in visible_account_ids(db):
+            raise HTTPException(status_code=404, detail="Account not found")
+
+
 @router.get("", response_model=list[GoalResponse])
 def list_goals(
     owner_member_id: str | None = None,
@@ -101,6 +115,7 @@ def list_goals(
 def create_goal(goal_in: GoalCreate, db: Session = Depends(get_db)):
     """Creates a new savings, debt payoff, or CRA room goal."""
     data = goal_in.model_dump()
+    _check_links(db, data)
     data["target_amount_cents"] = to_cents(data.pop("target_amount"))
     cur = data.pop("current_amount", None)
     data["current_amount_cents"] = to_cents(cur) if cur is not None else None
@@ -170,6 +185,7 @@ def update_goal(
         raise HTTPException(status_code=404, detail="Goal not found")
 
     data = goal_in.model_dump(exclude_unset=True)
+    _check_links(db, data, goal)
     if "target_amount" in data:
         data["target_amount_cents"] = to_cents(data.pop("target_amount"))
     if "current_amount" in data:

@@ -117,6 +117,9 @@ def update_rule(rule_id: str, rule_in: CategorizationRuleUpdate, db: Session = D
         update_data.get("pattern_type") or rule.pattern_type,
         update_data.get("pattern") or rule.pattern,
     )
+    if "category_id" in update_data and update_data["category_id"] != rule.category_id:
+        if db.query(Category.id).filter(Category.id == update_data["category_id"]).first() is None:
+            raise HTTPException(status_code=404, detail="Category not found")
     for field, val in update_data.items():
         setattr(rule, field, val)
 

@@ -1,6 +1,8 @@
 """End-to-end Streamable HTTP MCP protocol, tools, resources, and prompts tests."""
 from __future__ import annotations
 
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -132,7 +134,6 @@ def test_mcp_tool_roundtrip_crud_and_resources(mcp_env):
     )
     assert create_res.status_code == 200
     assert create_res.json()["result"].get("isError") is not True
-    import json
     txn_data = json.loads(create_res.json()["result"]["content"][0]["text"])
     txn_id = txn_data["id"]
     assert txn_data["amount"] == -6.75
@@ -163,11 +164,12 @@ def test_mcp_tool_roundtrip_crud_and_resources(mcp_env):
         client,
         token,
         "tools/call",
-        {"name": "delete_transaction", "arguments": {"transaction_id": txn_id}},
+        {"name": "delete_transaction", "arguments": {"transaction_id": txn_id, "confirm": True}},
         req_id=15,
     )
     assert del_res.status_code == 200
     assert del_res.json()["result"].get("isError") is not True
+    assert json.loads(del_res.json()["result"]["content"][0]["text"])["deleted"] is True
 
     # Read resource & prompt
     read_res = _rpc(client, token, "resources/read", {"uri": "folio://accounts"}, req_id=16)

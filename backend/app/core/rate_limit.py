@@ -2,11 +2,13 @@
 
 Deliberately dependency-free. The window is per process: with several Lambda
 containers (ReservedConcurrency 0 = unreserved) each holds its own counters, so
-the effective ceiling is max_attempts x containers. That is accepted: CloudFront
-in front and the account budget cap the exposure, and Cognito has its own
-throttling and threat protection. Applies to /api/auth/login,
-/api/auth/cognito/login and /api/auth/cognito/challenge.
+the effective ceiling is max_attempts x containers. That is accepted for
+individual sign-ins: CloudFront in front and the account budget cap the
+exposure, and Cognito has its own throttling and threat protection. The
+passphrase has nothing behind it, so /api/auth/login also counts in the
+database (core/sign_in_throttle.py).
 """
+import ipaddress
 import threading
 import time
 from collections import deque
@@ -75,6 +77,20 @@ class SlidingWindowLimiter:
 login_limiter = SlidingWindowLimiter()
 
 
+def _network_key(host: str) -> str:
+    """IPv6 by /64: that is what one customer gets, so a single caller could
+    otherwise use a new address for every attempt."""
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    if address.version == 4:
+        return str(address)
+    if address.ipv4_mapped:
+        return str(address.ipv4_mapped)
+    return str(ipaddress.IPv6Network((int(address), 64), strict=False))
+
+
 def client_key(request) -> str:
     """Identify the caller for rate limiting.
 
@@ -91,5 +107,5 @@ def client_key(request) -> str:
             host = viewer.rpartition(":")[0] if ":" in viewer else viewer
             host = host.strip("[]")
             if host:
-                return host
-    return request.client.host if request.client else "unknown"
+                return _network_key(host)
+    return _network_key(request.client.host) if request.client else "unknown"

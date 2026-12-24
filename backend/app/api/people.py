@@ -50,6 +50,7 @@ from app.schemas.people import (
     PersonUpdate,
     WelcomeRequest,
 )
+from app.services.mcp.oauth_service import revoke_all_user_access
 
 router = APIRouter(prefix="/people", tags=["People"])
 logger = logging.getLogger("folio.people")
@@ -68,7 +69,8 @@ def me_response(actor: Actor) -> MeResponse:
         can_edit=actor.can_edit,
         is_owner=actor.is_owner,
         can_manage_people=settings.is_cognito_enabled and actor.is_owner,
-        needs_welcome=actor.member_id is None and not actor.display_name,
+        # The welcome adds a household member, which a viewer may not do.
+        needs_welcome=actor.can_edit and actor.member_id is None and not actor.display_name,
         shared_household=settings.is_cognito_enabled,
     )
 
@@ -331,7 +333,16 @@ async def add_person(
         _check_rate(actor)
 
         def taken() -> bool:
-            return db.scalar(select(AppUser.user_key).where(func.lower(AppUser.email) == body.email)) is not None
+            # Someone removed keeps a disabled row for attribution, not access.
+            return (
+                db.scalar(
+                    select(AppUser.user_key).where(
+                        func.lower(AppUser.email) == body.email,
+                        AppUser.status != AppUserStatus.DISABLED.value,
+                    )
+                )
+                is not None
+            )
 
         if await run_in_threadpool(taken):
             raise _error(status.HTTP_409_CONFLICT, "already_invited", f"{body.email} already has access.")
@@ -347,6 +358,19 @@ async def add_person(
         await run_in_threadpool(db.rollback)
         raise _from_cognito(exc) from exc
     invite_limiter.record_failure(actor.user_key)  # counts sends, not failures
+
+    def still_disabled() -> bool:
+        person = db.get(AppUser, f"{COGNITO_PREFIX}{created['sub']}")
+        return person is not None and person.status == AppUserStatus.DISABLED.value
+
+    # Access was paused, not removed: the sign-in exists, so no email was sent.
+    if await run_in_threadpool(still_disabled):
+        await run_in_threadpool(db.rollback)
+        raise _error(
+            status.HTTP_409_CONFLICT,
+            "access_paused",
+            f"{body.email} has paused access. Resume it under Sign-ins instead.",
+        )
     role = body.role or (AppRole.VIEWER.value if body.relationship == "Dependent" else AppRole.MEMBER.value)
 
     def save() -> PersonAddResponse:
@@ -465,6 +489,9 @@ def update_person(
                 db.rollback()
                 raise _from_cognito(exc) from exc
         person.status = new_status
+        # On the way back too: nothing issued before or during the pause may
+        # start working again.
+        revoke_all_user_access(db, person.user_key)
     db.commit()
     return _person_response(db, person, actor.user_key)
 
@@ -513,4 +540,5 @@ def remove_person(
             raise _from_cognito(exc) from exc
     person.status = AppUserStatus.DISABLED.value
     person.member_id = None
+    revoke_all_user_access(db, person.user_key)
     db.commit()

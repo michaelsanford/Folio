@@ -7,7 +7,7 @@ from app.models.account import Account, AccountType
 from app.models.app_user import AppUser
 from app.models.household import HouseholdMember
 from app.models.transaction import Transaction, TransactionSplit
-from tests.test_people_and_roles import as_person  # noqa: F401 - fixture
+from tests.test_people_and_roles import as_person, invited  # noqa: F401 - fixture
 
 
 @pytest.fixture
@@ -15,7 +15,7 @@ def home(as_person, db_session):
     """Alex (owner) and Blair (member), each linked to a member. Alex owns a
     joint HOUSEHOLD account, and a TOTALS-only and a PRIVATE one."""
     as_person("alex-sub", "alex@example.com").get("/api/people/me")
-    as_person("blair-sub", "blair@example.com").get("/api/people/me")
+    invited(db_session, "blair-sub", "blair@example.com")
     alex_m, blair_m = HouseholdMember(name="Alex"), HouseholdMember(name="Blair")
     db_session.add_all([alex_m, blair_m])
     db_session.flush()

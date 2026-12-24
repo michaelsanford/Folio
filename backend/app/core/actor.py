@@ -156,8 +156,9 @@ def resolve_actor(db: Session, claims: dict) -> Actor:
     - A key that is not a Cognito one is the local passphrase owner.
     - A Cognito person not yet in ``app_users`` is added: as OWNER when their
       verified email is ``FOLIO_OWNER_EMAIL`` or nobody is an owner yet,
-      otherwise as MEMBER. The pool only accepts people an administrator created, so
-      everyone in it was invited on purpose.
+      otherwise as VIEWER. An invitation saves the person with their role, so
+      a missing row means it was interrupted or sent from outside the app: an
+      owner raises the role if that is what was meant.
     - An INVITED person becomes ACTIVE on their first request.
     """
     key = user_key_from_claims(claims)
@@ -184,7 +185,7 @@ def resolve_actor(db: Session, claims: dict) -> Actor:
         email = email or _verified_profile_email(profile)
         profile_name = (profile.get("name") or "").strip() or None
         has_owner = db.scalar(select(AppUser.user_key).where(AppUser.role == AppRole.OWNER.value).limit(1))
-        role = AppRole.OWNER if (email and email == owner_email) or not has_owner else AppRole.MEMBER
+        role = AppRole.OWNER if (email and email == owner_email) or not has_owner else AppRole.VIEWER
         row = AppUser(
             user_key=key,
             email=email,
@@ -237,7 +238,7 @@ async def authorize(
     _current_actor.set(actor.user_key)
     # Which accounts this request may see (core/visibility.py). The single
     # passphrase owner is the only person, so nothing is hidden from them.
-    set_viewer(actor.member_id, unrestricted=actor.local)
+    set_viewer(actor.member_id, unrestricted=actor.local, user_key=actor.user_key)
     request.state.actor = actor
     return actor
 

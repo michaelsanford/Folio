@@ -19,6 +19,7 @@ from app.api.transactions import (
     update_transaction as api_update_transaction,
 )
 from app.core.money import from_cents, to_cents
+from app.core.period_lock import PeriodClosedError, locked_before
 from app.mcp.context import mcp_db_session, run_mcp_tool, serialize_value
 from app.models.transaction import Transaction, TransactionSplit, TransactionStatus
 from app.schemas.transaction import (
@@ -33,7 +34,8 @@ from app.services.categorization.transfer_matcher import link_offsetting_transfe
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 WRITE_SAFE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
-WRITE_IDEMPOTENT = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False)
+# Changes existing values in place, so it isn't "only additive".
+WRITE_OVERWRITES = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=False)
 WRITE_DESTRUCTIVE = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False)
 
 
@@ -211,7 +213,7 @@ def register_transaction_tools(mcp: MCPServer) -> None:
     @mcp.tool(
         name="update_transaction",
         description="Update fields or splits on an existing transaction. Blocked in closed years. Requires mcp:write.",
-        annotations=WRITE_IDEMPOTENT,
+        annotations=WRITE_OVERWRITES,
     )
     def update_transaction(
         transaction_id: str,
@@ -259,21 +261,32 @@ def register_transaction_tools(mcp: MCPServer) -> None:
 
     @mcp.tool(
         name="delete_transaction",
-        description="Permanently delete a transaction and update its account balance. Blocked in closed years. Requires mcp:write.",
+        description=(
+            "Permanently delete a transaction and update its account balance. Blocked in closed years. "
+            "Call with confirm=False to preview, show the user the transaction, and only call with "
+            "confirm=True (requires mcp:write) once they agree."
+        ),
         annotations=WRITE_DESTRUCTIVE,
     )
-    def delete_transaction(transaction_id: str) -> dict[str, Any]:
+    def delete_transaction(transaction_id: str, confirm: bool = False) -> dict[str, Any]:
         def work():
-            with mcp_db_session(write=True) as (db, _principal):
+            with mcp_db_session(write=confirm) as (db, _principal):
+                txn = api_get_transaction(transaction_id=transaction_id, db=db)
+                boundary = locked_before(db)
+                if boundary is not None and txn.transaction_date < boundary:
+                    raise PeriodClosedError(boundary.year - 1)
+                summary = serialize_value(txn, schema=TransactionResponse)
+                if not confirm:
+                    return {"deleted": False, "preview": summary}
                 api_delete_transaction(transaction_id=transaction_id, db=db)
-                return {"deleted": True, "transaction_id": transaction_id}
+                return {"deleted": True, "transaction": summary}
 
         return run_mcp_tool(work)
 
     @mcp.tool(
         name="batch_categorize_transactions",
-        description="Assign a category (and optional normalized payee) to multiple transactions at once and auto-learn rules. Skips closed years. Requires mcp:write.",
-        annotations=WRITE_SAFE,
+        description="Assign a category (and optional normalized payee) to multiple transactions at once and auto-learn rules. Replaces the category they already have. Skips closed years. Requires mcp:write.",
+        annotations=WRITE_OVERWRITES,
     )
     def batch_categorize_transactions(
         transaction_ids: list[str],
@@ -296,7 +309,7 @@ def register_transaction_tools(mcp: MCPServer) -> None:
     @mcp.tool(
         name="manage_transfer_link",
         description="Link two offsetting transactions as a transfer pair, unlink a transfer, or auto-detect transfer pairs across open years. Requires mcp:write.",
-        annotations=WRITE_SAFE,
+        annotations=WRITE_OVERWRITES,
     )
     def manage_transfer_link(
         action: Literal["link", "unlink", "detect"],

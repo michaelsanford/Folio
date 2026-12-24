@@ -105,7 +105,9 @@ def mcp_db_session(*, write: bool = False, totals: bool = False) -> Iterator[tup
         )
 
     actor_token = set_current_actor(principal.actor.user_key)
-    set_viewer(principal.actor.member_id, unrestricted=principal.actor.local)
+    set_viewer(
+        principal.actor.member_id, unrestricted=principal.actor.local, user_key=principal.actor.user_key
+    )
     try:
         with open_db_session() as db:
             try:

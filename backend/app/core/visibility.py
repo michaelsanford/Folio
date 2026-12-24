@@ -13,7 +13,9 @@ and has a visibility (``AccountVisibility``):
 *viewer*. A ``do_orm_execute`` listener then adds ``with_loader_criteria`` to
 every ORM SELECT, restricting ``Account`` and every table that hangs off an
 account (transactions and their splits, balance snapshots, holdings,
-investment activity, statement files) to what the viewer may see. A hidden
+investment activity, statement files) to what the viewer may see. A statement
+file tied to no account (not imported yet, or covering several) could be about
+any of them, so only whoever uploaded it sees it. A hidden
 account is therefore simply absent: lists leave it out and lookups by id are
 404s, with no per-endpoint code. Writes go through rows loaded this way (or
 through ids selected this way), so they cannot reach a hidden account either.
@@ -41,7 +43,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from itertools import chain
 
-from sqlalchemy import Select, event, or_, select
+from sqlalchemy import Select, and_, event, or_, select
 from sqlalchemy.orm import ORMExecuteState, Session, with_loader_criteria
 from sqlalchemy.sql import visitors
 from sqlalchemy.sql.selectable import AliasedReturnsRows, TableClause
@@ -62,18 +64,19 @@ TOTALS = "totals"
 class Viewer:
     member_id: str | None
     unrestricted: bool = False
+    user_key: str | None = None
 
 
 _viewer: ContextVar[Viewer | None] = ContextVar("folio_viewer", default=None)
 _scope: ContextVar[str] = ContextVar("folio_visibility_scope", default=DETAIL)
 _bypass: ContextVar[bool] = ContextVar("folio_visibility_bypass", default=False)
 
-# Never matches a real member id: a viewer linked to no member owns nothing.
+# Never matches a real member id or user key: a viewer linked to no member owns nothing.
 _NO_MEMBER = ""
 
 
-def set_viewer(member_id: str | None, unrestricted: bool) -> None:
-    _viewer.set(Viewer(member_id=member_id, unrestricted=unrestricted))
+def set_viewer(member_id: str | None, unrestricted: bool, user_key: str | None = None) -> None:
+    _viewer.set(Viewer(member_id=member_id, unrestricted=unrestricted, user_key=user_key))
 
 
 def clear_viewer() -> None:
@@ -270,16 +273,19 @@ def _splits_reached_through_transactions(statement) -> bool:
     )
 
 
-def _criteria(ids: tuple[str, ...], *, splits_joined: bool) -> list:
+def _criteria(ids: tuple[str, ...], uploader: str, *, splits_joined: bool) -> list:
     """Loader criteria restricting every account-bound entity to ``ids``.
 
     Lambdas, so aliased entities (the transfer matcher's self-join) are
-    filtered too. ``ids`` is their only closure value: SQLAlchemy binds it as
-    an expanding IN parameter, so the compiled SQL is cached once per shape.
+    filtered too. ``ids`` and ``uploader`` are their only closure values:
+    SQLAlchemy binds them as parameters (``ids`` as an expanding IN), so the
+    compiled SQL is cached once per shape.
     """
     account = lambda cls: cls.id.in_(ids)  # noqa: E731
     child = lambda cls: cls.account_id.in_(ids)  # noqa: E731
-    statement = lambda cls: or_(cls.account_id.is_(None), cls.account_id.in_(ids))  # noqa: E731
+    statement = lambda cls: or_(  # noqa: E731
+        cls.account_id.in_(ids), and_(cls.account_id.is_(None), cls.created_by == uploader)
+    )
     split = lambda cls: cls.transaction_id.in_(  # noqa: E731
         select(Transaction.id).where(Transaction.account_id.in_(ids))
     )
@@ -304,7 +310,7 @@ def _restrict_to_visible_accounts(state: ORMExecuteState) -> None:
     viewer = _viewer.get()
     ids = _visible_ids(state.session, viewer.member_id or _NO_MEMBER, _scope.get() == TOTALS)
     state.statement = state.statement.options(
-        *_criteria(ids, splits_joined=_splits_reached_through_transactions(state.statement))
+        *_criteria(ids, viewer.user_key or _NO_MEMBER, splits_joined=_splits_reached_through_transactions(state.statement))
     )
 
 

@@ -36,6 +36,7 @@ from app.core.period_lock import TransferPartnerClosedError, locked_before
 from app.core.visibility import unrestricted
 from app.models.account import INVESTMENT_ACCOUNT_TYPES, Account
 from app.models.category import Category
+from app.models.household import HouseholdMember
 from app.models.transaction import Transaction, TransactionSplit
 from app.schemas.transaction import TransactionCreate, TransactionSplitCreate, TransactionUpdate
 
@@ -312,6 +313,11 @@ def _require_visible_account(db: Session, account_id: str) -> Account:
     return account
 
 
+def _require_member(db: Session, member_id: str | None) -> None:
+    if member_id is not None and db.get(HouseholdMember, member_id) is None:
+        raise LedgerError(UNPROCESSABLE, "That household member doesn't exist.")
+
+
 def _account_of(db: Session, txn: Transaction) -> Account:
     # Visible: the transaction was loaded through the visibility filter.
     return db.get(Account, txn.account_id)
@@ -322,6 +328,7 @@ def _account_of(db: Session, txn: Transaction) -> Account:
 
 def create_transaction(db: Session, data: TransactionCreate) -> Transaction:
     account = _require_visible_account(db, data.account_id)
+    _require_member(db, data.assigned_member_id)
 
     txn = Transaction(**data.model_dump(exclude={"splits"}))
     txn.splits = _build_splits(db, data.splits, txn.amount_cents)
@@ -351,6 +358,10 @@ def update_transaction(db: Session, transaction_id: str, data: TransactionUpdate
     new_account_id = changes.get("account_id")
     if new_account_id is not None and new_account_id != old_account.id:
         new_account = _require_visible_account(db, new_account_id)
+
+    # An unchanged link is left alone: it may point at someone since removed.
+    if changes.get("assigned_member_id") != txn.assigned_member_id:
+        _require_member(db, changes.get("assigned_member_id"))
 
     amount_cents = to_cents(changes["amount"]) if "amount" in changes else txn.amount_cents
 

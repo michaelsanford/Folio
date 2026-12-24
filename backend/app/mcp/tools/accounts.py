@@ -19,6 +19,7 @@ from app.api.accounts import (
     get_loan_renewal_draft as api_get_renewal_draft,
     get_loan_split_suggestion as api_get_split_suggestion,
     list_accounts as api_list_accounts,
+    list_loan_prepayments as api_list_prepayments,
     list_loan_terms as api_list_terms,
     update_account as api_update_account,
     update_loan_prepayment as api_update_prepayment,
@@ -38,7 +39,7 @@ from app.schemas.loans import (
 )
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
-WRITE_SAFE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
+WRITE_DESTRUCTIVE = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False)
 
 
 def register_account_tools(mcp: MCPServer) -> None:
@@ -82,7 +83,7 @@ def register_account_tools(mcp: MCPServer) -> None:
     @mcp.tool(
         name="upsert_account",
         description="Create a new account or update an existing account (omit account_id to create; provide account_id to update). Requires mcp:write.",
-        annotations=WRITE_SAFE,
+        annotations=WRITE_DESTRUCTIVE,
     )
     def upsert_account(
         account_id: str | None = None,
@@ -216,7 +217,7 @@ def register_account_tools(mcp: MCPServer) -> None:
 
     @mcp.tool(
         name="manage_loan_prepayment",
-        description="Create, update, or delete a modeled prepayment on a term loan: LUMP_SUM (once), ANNUAL_LUMP_SUM (yearly), or RECURRING_EXTRA (added to every payment). Requires mcp:write.",
+        description="Create, update, or delete a modeled prepayment on a term loan: LUMP_SUM (once), ANNUAL_LUMP_SUM (yearly), or RECURRING_EXTRA (added to every payment). delete only previews the prepayment until called with confirm=true: show the user first. Previews are read-only; the rest requires mcp:write.",
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False),
     )
     def manage_loan_prepayment(
@@ -227,20 +228,29 @@ def register_account_tools(mcp: MCPServer) -> None:
         amount: float | None = None,
         effective_date: str | None = None,
         label: str | None = None,
+        confirm: bool = False,
     ) -> dict[str, Any]:
         def work():
-            with mcp_db_session(write=True) as (db, principal):
-                act = action.lower()
+            act = action.lower()
+            previewing = act == "delete" and not confirm
+            with mcp_db_session(write=not previewing) as (db, principal):
                 if act == "delete":
                     if not prepayment_id:
                         raise ValueError("prepayment_id is required to delete.")
+                    prepayments = api_list_prepayments(account_id=account_id, db=db)
+                    prepayment = next((p for p in prepayments if p.id == prepayment_id), None)
+                    if prepayment is None:
+                        raise ValueError("Prepayment not found")
+                    summary = serialize_value(prepayment, schema=LoanPrepaymentResponse)
+                    if previewing:
+                        return {"deleted": False, "preview": summary}
                     api_delete_prepayment(
                         account_id=account_id,
                         prepayment_id=prepayment_id,
                         actor=principal.actor,
                         db=db,
                     )
-                    return {"deleted": True, "prepayment_id": prepayment_id}
+                    return {"deleted": True, "prepayment": summary}
                 if act == "update":
                     if not prepayment_id:
                         raise ValueError("prepayment_id is required to update.")

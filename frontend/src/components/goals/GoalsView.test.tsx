@@ -5,6 +5,7 @@ import { GoalsView } from "./GoalsView";
 import { CRA_URLS } from "../../constants/canadianAccountTypes";
 import { api } from "../../services/api";
 import { mockViewport } from "../../test/viewport";
+import { clearSession, setSession } from "../../utils/session";
 import type { Account, CraSummaryResponse, Goal, HouseholdMember } from "../../types";
 
 vi.mock("../../services/api", async (importOriginal) => ({
@@ -160,6 +161,30 @@ describe("GoalsView on a phone", () => {
 
 const renderView = (props: Partial<React.ComponentProps<typeof GoalsView>> = {}) =>
   render(<GoalsView accounts={[]} categories={[]} householdMembers={[]} onDataModified={vi.fn()} {...props} />);
+
+describe("GoalsView for a view-only person", () => {
+  beforeEach(() => {
+    setSession({ user_key: "k", role: "VIEWER", can_edit: false, is_owner: false, can_manage_people: false }, []);
+    vi.mocked(api.goals.getGoals).mockResolvedValue([goal]);
+  });
+  afterEach(() => {
+    clearSession();
+    vi.unstubAllGlobals();
+  });
+
+  it.each(["phone", "desktop"] as const)("shows goals without any way to change them (%s)", async (size) => {
+    if (size === "phone") mockViewport("phone");
+    renderView();
+    expect(await screen.findByText(goal.name)).toBeDefined();
+    expect(await screen.findByText(/TFSA contribution room/)).toBeDefined();
+    expect(screen.queryByRole("button", { name: /Track as a goal|New goal|: actions|^Edit|^Delete/ })).toBeNull();
+
+    // The calculator still works; only saving its result is left out.
+    fireEvent.click(screen.getByRole("button", { name: /emergency fund/i }));
+    expect(await screen.findByText("Categories in the target")).toBeDefined();
+    expect(screen.queryByRole("button", { name: /Save as emergency goal/ })).toBeNull();
+  });
+});
 
 describe("GoalsView states", () => {
   beforeEach(() => {
