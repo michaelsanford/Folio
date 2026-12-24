@@ -338,3 +338,9 @@ def test_short_history_has_no_statistics(client, investment_account):
 def test_return_history_refuses_non_investment_accounts(client, sample_checking_account):
     resp = client.get(f"/api/investments/return-history?account_id={sample_checking_account.id}")
     assert resp.status_code == 400
+
+
+@pytest.mark.parametrize("years", [40, 120])
+def test_xirr_gives_up_when_the_rates_leave_the_range_of_a_float(years):
+    flows = [(date(1900, 1, 1), -100.0), (date(1901, 1, 1), 50.0), (date(1900 + years, 1, 1), -100.0)]
+    assert xirr(flows) is None
