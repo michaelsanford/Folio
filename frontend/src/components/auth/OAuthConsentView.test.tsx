@@ -41,9 +41,14 @@ describe("OAuthConsentView", () => {
 
     await waitFor(() => {
       expect(screen.getByText("ChatGPT")).toBeDefined();
-      expect(screen.getByText("Verified metadata")).toBeDefined();
+      expect(screen.getByText("Unverified name")).toBeDefined();
     });
+    expect(screen.getByText("chatgpt.com")).toBeDefined();
+    expect(screen.queryByText(/verified metadata|registered client/i)).toBeNull();
 
+    const write = screen.getByRole("checkbox", { name: /mcp:write/ }) as HTMLInputElement;
+    expect(write.checked).toBe(false);
+    fireEvent.click(write);
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
 
     await waitFor(() => {
@@ -56,6 +61,18 @@ describe("OAuthConsentView", () => {
       );
       expect(assignMock).toHaveBeenCalledWith("https://chatgpt.com/cb?code=c1&state=st-1");
     });
+  });
+
+  it("grants reading only unless the person ticks changing data", async () => {
+    vi.spyOn(api.oauth, "getAuthorizeContext").mockResolvedValueOnce(baseCtx);
+    const decideSpy = vi.spyOn(api.oauth, "submitDecision").mockRejectedValueOnce(new ApiError("Stop here.", 400));
+
+    render(<OAuthConsentView search={search} onCancelToApp={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Approve" }));
+
+    await waitFor(() =>
+      expect(decideSpy).toHaveBeenCalledWith(expect.objectContaining({ granted_scopes: ["mcp:read"] }))
+    );
   });
 
   it("disables write checkbox for VIEWER users", async () => {

@@ -15,6 +15,7 @@ import hashlib
 import logging
 import re
 import secrets
+import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -23,9 +24,9 @@ from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from fastapi import HTTPException, Request, status
-from sqlalchemy import delete, select, update
+from sqlalchemy import case, delete, exists, func, or_, select, update
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app.core.actor import COGNITO_PREFIX, Actor
 from app.core.clock import household_zone
@@ -52,11 +53,24 @@ PREFIX_AUTH_CODE = "folio_oac_"
 
 DCR_MAX_REDIRECT_URIS = 10
 DCR_MAX_ACTIVE_CLIENTS = 200
-DCR_STALE_DAYS = 7
+# A registration nobody approved within this time was abandoned, or was spam.
+DCR_UNAUTHORIZED_TTL = timedelta(hours=1)
+# How long a token row outlives its grant. Until it goes, its client stays
+# registered, so an assistant that lapsed or was disconnected can reconnect.
+DEAD_TOKEN_RETENTION = timedelta(days=30)
+CLEANUP_BATCH = 500
+CLEANUP_INTERVAL_SECONDS = 3600
 LAST_USED_THROTTLE = timedelta(minutes=5)
 
 _HOST_RE = re.compile(r"^[A-Za-z0-9.\[\]-]+(?::[0-9]{1,5})?$")
+# Host names, IPv4 or bracketed IPv6, with an optional port. Nothing else may
+# appear where the consent screen reads the destination: no user info, no
+# percent-encoding.
+_REDIRECT_AUTHORITY_RE = re.compile(r"(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?")
+# Printable ASCII except the backslash, which browsers read as a slash.
+_REDIRECT_CHARS_RE = re.compile(r"[!-\[\]-~]+")
 _dcr_limiter = SlidingWindowLimiter(max_attempts=20, window_seconds=3600)
+_next_cleanup = 0.0
 
 
 class OAuthError(Exception):
@@ -203,17 +217,22 @@ def www_authenticate_header(public_base: str, *, error: str | None = None, descr
 
 
 def validate_redirect_uri(uri: str) -> bool:
-    """Allow HTTPS redirect URIs or RFC 8252 loopback HTTP URIs."""
-    if not isinstance(uri, str) or len(uri) > 1024 or "*" in uri:
+    """Allow HTTPS redirect URIs or RFC 8252 loopback HTTP URIs.
+
+    Only what every browser and ``urlsplit`` read the same way passes, so the
+    host shown on the consent screen is where the browser really goes.
+    """
+    if not isinstance(uri, str) or len(uri) > 1024 or "*" in uri or not _REDIRECT_CHARS_RE.fullmatch(uri):
         return False
-    parsed = urlsplit(uri)
-    if parsed.fragment or not parsed.hostname:
+    try:
+        parsed = urlsplit(uri)
+    except ValueError:
+        return False
+    if parsed.fragment or not parsed.hostname or not _REDIRECT_AUTHORITY_RE.fullmatch(parsed.netloc):
         return False
     if parsed.scheme == "https":
         return True
-    if parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost", "::1"):
-        return True
-    return False
+    return parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost", "::1")
 
 
 def resolve_or_fetch_client(db: Session, client_id: str) -> OAuthClient:
@@ -223,6 +242,108 @@ def resolve_or_fetch_client(db: Session, client_id: str) -> OAuthClient:
     if client is None:
         raise OAuthError("invalid_client", "Unknown client_id. Register via /oauth/register.")
     return client
+
+
+def _has_live_grant(now: datetime):
+    """Whether an OAuthClient still has access, or is about to collect it."""
+    token = exists().where(
+        McpToken.client_id == OAuthClient.client_id,
+        McpToken.revoked_at.is_(None),
+        or_(McpToken.expires_at.is_(None), McpToken.expires_at > now),
+    )
+    code = exists().where(
+        OAuthAuthCode.client_id == OAuthClient.client_id,
+        OAuthAuthCode.consumed_at.is_(None),
+        OAuthAuthCode.expires_at > now,
+    )
+    return or_(token, code)
+
+
+def _make_room_for_client(db: Session, now: datetime) -> None:
+    """Drop abandoned registrations; at the cap, the oldest one without access.
+
+    Registration is open to anyone, so refusing at the cap would let a stranger
+    block new connections. Clients nobody ever approved go before those whose
+    access lapsed, and one with a live grant is never dropped.
+    """
+    dynamic = OAuthClient.is_cimd.is_(False)
+    ever_authorized = exists().where(McpToken.client_id == OAuthClient.client_id)
+    live = _has_live_grant(now)
+    db.execute(
+        delete(OAuthClient)
+        .where(dynamic, OAuthClient.created_at < now - DCR_UNAUTHORIZED_TTL, ~ever_authorized, ~live)
+        .execution_options(synchronize_session=False)
+    )
+    count = db.scalar(select(func.count()).select_from(OAuthClient).where(dynamic)) or 0
+    excess = count - DCR_MAX_ACTIVE_CLIENTS + 1
+    if excess <= 0:
+        return
+    evicted = db.scalars(
+        select(OAuthClient.client_id)
+        .where(dynamic, ~live)
+        .order_by(case((ever_authorized, 1), else_=0), OAuthClient.created_at)
+        .limit(excess)
+    ).all()
+    if len(evicted) < excess:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Dynamic client registration limit reached.",
+        )
+    db.execute(
+        delete(OAuthClient)
+        .where(OAuthClient.client_id.in_(evicted))
+        .execution_options(synchronize_session=False)
+    )
+
+
+def delete_dead_tokens(db: Session, limit: int = CLEANUP_BATCH) -> int:
+    """Delete up to ``limit`` token rows, and as many codes, that no longer do anything.
+
+    A rotated refresh token stays for as long as anything in its family works:
+    seeing it again means it was copied, and is what revokes the family.
+    """
+    now = _utcnow()
+    before = now - DEAD_TOKEN_RETENTION
+    relative = aliased(McpToken)
+    family_is_live = exists().where(
+        relative.family_id == McpToken.family_id,
+        relative.revoked_at.is_(None),
+        or_(relative.expires_at.is_(None), relative.expires_at > now),
+    )
+    tokens = db.scalars(
+        select(McpToken.id)
+        .where(
+            or_(McpToken.revoked_at < before, McpToken.expires_at < before),
+            or_(McpToken.token_kind != TOKEN_KIND_OAUTH_REFRESH, ~family_is_live),
+        )
+        .limit(limit)
+    ).all()
+    codes = db.scalars(
+        select(OAuthAuthCode.code_hash).where(OAuthAuthCode.expires_at < before).limit(limit)
+    ).all()
+    if tokens:
+        db.execute(delete(McpToken).where(McpToken.id.in_(tokens)).execution_options(synchronize_session=False))
+    if codes:
+        db.execute(
+            delete(OAuthAuthCode)
+            .where(OAuthAuthCode.code_hash.in_(codes))
+            .execution_options(synchronize_session=False)
+        )
+    db.commit()
+    return len(tokens) + len(codes)
+
+
+def _clean_up_now_and_then(db: Session) -> None:
+    """Best effort, at most hourly per process, after a request that saved its own work."""
+    global _next_cleanup
+    if time.monotonic() < _next_cleanup:
+        return
+    _next_cleanup = time.monotonic() + CLEANUP_INTERVAL_SECONDS
+    try:
+        delete_dead_tokens(db)
+    except DBAPIError:
+        db.rollback()
+        logger.info("Token cleanup skipped", exc_info=True)
 
 
 def register_dynamic_client(db: Session, payload: dict[str, Any], client_ip: str) -> dict[str, Any]:
@@ -258,29 +379,7 @@ def register_dynamic_client(db: Session, payload: dict[str, Any], client_ip: str
     now = _utcnow()
 
     def save() -> None:
-        # Prune stale unused DCR clients before checking cap.
-        stale_before = now - timedelta(days=DCR_STALE_DAYS)
-        referenced_ids = select(McpToken.client_id).where(McpToken.client_id.is_not(None))
-        stale_stmt = (
-            delete(OAuthClient)
-            .where(
-                OAuthClient.is_cimd.is_(False),
-                OAuthClient.created_at < stale_before,
-                OAuthClient.client_id.notin_(referenced_ids),
-            )
-        )
-        db.execute(stale_stmt)
-        db.flush()
-
-        active_count = len(
-            db.scalars(select(OAuthClient.client_id).where(OAuthClient.is_cimd.is_(False))).all()
-        )
-        if active_count >= DCR_MAX_ACTIVE_CLIENTS:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Dynamic client registration limit reached.",
-            )
-
+        _make_room_for_client(db, now)
         db.add(OAuthClient(
             client_id=client_id,
             client_name=client_name,
@@ -294,6 +393,7 @@ def register_dynamic_client(db: Session, payload: dict[str, Any], client_ip: str
         db.commit()
 
     _save_with_retry(db, save)
+    _clean_up_now_and_then(db)
 
     response: dict[str, Any] = {
         "client_id": client_id,
@@ -312,8 +412,10 @@ def register_dynamic_client(db: Session, payload: dict[str, Any], client_ip: str
 
 
 def reset_dcr_limiter() -> None:
-    """Clear the in-process DCR rate limiter (used by tests)."""
+    """Clear the in-process DCR rate limiter and cleanup timer (used by tests)."""
+    global _next_cleanup
     _dcr_limiter.clear()
+    _next_cleanup = 0.0
 
 
 def parse_scopes(raw_scope: str | None) -> list[str]:
@@ -342,8 +444,9 @@ def validate_authorize_params(
     if response_type != "code":
         raise OAuthError("unsupported_response_type", "Only response_type=code is supported.")
     client = resolve_or_fetch_client(db, client_id)
-    if redirect_uri not in (client.redirect_uris or []):
-        raise OAuthError("invalid_redirect_uri", "redirect_uri is not registered for this client.")
+    # Checked again here: a client may have registered before the rules got stricter.
+    if redirect_uri not in (client.redirect_uris or []) or not validate_redirect_uri(redirect_uri):
+        raise OAuthError("invalid_redirect_uri", "redirect_uri is not registered for this client, or is not allowed.")
     if code_challenge_method != "S256":
         raise OAuthError("invalid_request", "PKCE code_challenge_method must be S256.")
     if not code_challenge or not (43 <= len(code_challenge) <= 128):
@@ -382,7 +485,8 @@ def build_authorize_context(
         resource=resource,
         public_base=public_base,
     )
-    redirect_host = urlsplit(redirect_uri).netloc
+    # validate_redirect_uri leaves nothing but host[:port] here.
+    redirect_host = urlsplit(redirect_uri).netloc.lower()
     return {
         "client_id": client.client_id,
         "client_name": client.client_name,
@@ -675,6 +779,7 @@ def exchange_authorization_code(
         return current is None or current.consumed_at is not None
 
     _commit_exchange(db, already_spent, "Authorization code has already been used.")
+    _clean_up_now_and_then(db)
     return payload
 
 
@@ -740,6 +845,7 @@ def exchange_refresh_token(
         return current is None or current.revoked_at is not None
 
     _commit_exchange(db, already_spent, "Refresh token has been revoked.")
+    _clean_up_now_and_then(db)
     return payload
 
 
@@ -1002,3 +1108,27 @@ def revoke_user_grant_family(db: Session, user_key: str, family_id: str) -> None
         if row.revoked_at is None:
             row.revoked_at = now
     db.commit()
+
+
+def revoke_all_user_access(db: Session, user_key: str) -> None:
+    """Revoke a person's AI tokens and connected apps, codes not yet exchanged
+    included. The caller commits, so this lands with the change that called for it."""
+    now = _utcnow()
+    db.execute(
+        update(McpToken)
+        .where(
+            McpToken.user_key == user_key,
+            McpToken.revoked_at.is_(None),
+            or_(McpToken.expires_at.is_(None), McpToken.expires_at > now),
+        )
+        .values(revoked_at=now)
+    )
+    db.execute(
+        update(OAuthAuthCode)
+        .where(
+            OAuthAuthCode.user_key == user_key,
+            OAuthAuthCode.consumed_at.is_(None),
+            OAuthAuthCode.expires_at > now,
+        )
+        .values(expires_at=now)
+    )
