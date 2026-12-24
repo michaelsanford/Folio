@@ -15,9 +15,11 @@ from app.mcp.context import open_db_session, reset_mcp_principal, set_mcp_princi
 from app.mcp.prompts import register_prompts
 from app.mcp.resources import register_resources
 from app.mcp.tools.accounts import register_account_tools
+from app.mcp.tools.analysis import register_analysis_tools
 from app.mcp.tools.budgets import register_budget_tools
 from app.mcp.tools.classification import register_classification_tools
 from app.mcp.tools.goals import register_goal_tools
+from app.mcp.tools.imports import register_import_tools
 from app.mcp.tools.investments import register_investment_tools
 from app.mcp.tools.overview import register_overview_tools
 from app.mcp.tools.transactions import register_transaction_tools
@@ -57,6 +59,8 @@ def create_mcp_server() -> MCPServer:
     register_budget_tools(mcp)
     register_goal_tools(mcp)
     register_investment_tools(mcp)
+    register_analysis_tools(mcp)
+    register_import_tools(mcp)
     register_resources(mcp)
     register_prompts(mcp)
     return mcp
