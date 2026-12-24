@@ -786,7 +786,7 @@ Open **Your profile → AI & MCP** in Folio for copy-ready setup commands tailor
    claude mcp add --transport http folio https://<AppUrl>/mcp
    ```
 
-   Run `/mcp` inside Claude Code to sign in with Folio and approve access. For a static Personal Access Token instead:
+   Run `/mcp` inside Claude Code to sign in with Folio and approve access. Claude Code asks for read access only, so tick **Create and edit data** on the consent screen if it should also make changes. For a static Personal Access Token instead:
 
    ```bash
    claude mcp add --transport http folio https://<AppUrl>/mcp --header "Authorization: Bearer folio_pat_YOUR_TOKEN"
@@ -817,6 +817,19 @@ Open **Your profile → AI & MCP** in Folio for copy-ready setup commands tailor
 4. **Desktop & web apps**:
    - **Claude (web / Desktop) & ChatGPT** — *OAuth 2.1*: Add a custom remote MCP connector in **Settings → Connectors** with URL `https://<AppUrl>/mcp`. The client discovers `/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server` (RFC 9728 / RFC 8414), registers automatically via **Dynamic Client Registration (RFC 7591)**, and opens Folio's sign-in (Passkey / TOTP MFA / passphrase) followed by the **Connect AI assistant to Folio** consent screen.
    - **Cursor & other JSON clients** — *Personal Access Token*: Add `mcpServers.folio` (with `url` and `headers.Authorization: "Bearer folio_pat_YOUR_TOKEN"`) to `~/.cursor/mcp.json`. For VS Code (`.vscode/mcp.json`), use a top-level `"servers"` object with `"type": "http"`.
+
+### Tools
+
+Tools marked ✎ change data: they need the `mcp:write` scope and an owner or member role. Tools marked ⧉ preview by default and change data only when told to (`confirm=true` or `dry_run=false`); the preview works with read-only access.
+
+- **Overview**: `get_dashboard_summary`, `analyze_spending` (totals by category, payee, member, account or month over any dates; counts only accounts you can see), `list_household_members`, `list_closed_years`
+- **Accounts & loans**: `list_accounts`, `get_account_details`, `upsert_account` ✎, `get_loan_amortization`, `estimate_loan_payment`, `manage_loan_prepayment` ✎, `manage_loan_term` ✎ (listing terms and drafting a renewal are read-only)
+- **Transactions**: `search_transactions`, `get_transaction`, `create_transaction` ✎, `update_transaction` ✎, `delete_transaction` ✎, `batch_categorize_transactions` ✎, `manage_transfer_link` ✎, `import_transactions` ⧉ (up to 500 rows; skips what is already imported)
+- **Categories**: `list_categories`, `create_category` ✎, `update_category` ✎, `delete_category` ⧉, `merge_categories` ⧉
+- **Classification**: `list_categorization_rules`, `upsert_categorization_rule` ✎, `delete_categorization_rule` ✎, `test_classification`, `auto_classify_uncategorized` ⧉
+- **Budgets**: `get_budget`, `set_budget_item` ✎, `remove_budget_item` ✎, `copy_budget` ✎, `get_cash_flow_forecast`
+- **Goals**: `list_goals`, `upsert_goal` ✎, `delete_goal` ✎, `get_cra_contribution_limits`, `calculate_emergency_fund`
+- **Investments**: `get_investment_portfolio`, `get_investment_performance`, `list_investment_activities`, `record_investment_activity` ✎, `upsert_holding` ✎, `delete_holding` ⧉, `refresh_market_quotes` ✎
 
 ### Security Model
 

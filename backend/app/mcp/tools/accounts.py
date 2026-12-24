@@ -210,14 +210,14 @@ def register_account_tools(mcp: MCPServer) -> None:
 
     @mcp.tool(
         name="manage_loan_prepayment",
-        description="Create, update, or delete a modeled prepayment (ONE_TIME, ANNUAL, or PER_PAYMENT) on a term loan. Requires mcp:write.",
+        description="Create, update, or delete a modeled prepayment on a term loan: LUMP_SUM (once), ANNUAL_LUMP_SUM (yearly), or RECURRING_EXTRA (added to every payment). Requires mcp:write.",
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False),
     )
     def manage_loan_prepayment(
         account_id: str,
         action: Literal["create", "update", "delete"],
         prepayment_id: str | None = None,
-        prepayment_type: str | None = None,
+        prepayment_type: Literal["LUMP_SUM", "ANNUAL_LUMP_SUM", "RECURRING_EXTRA"] | None = None,
         amount: float | None = None,
         effective_date: str | None = None,
         label: str | None = None,

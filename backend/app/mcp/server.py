@@ -41,7 +41,10 @@ SERVER_INSTRUCTIONS = (
     "Liability balances (credit cards, loans, lines of credit, mortgages) are stored as positive amounts owed. "
     "Closed tax years are immutable — check list_closed_years before modifying historical transactions. "
     "Household privacy settings (PRIVATE / TOTALS / HOUSEHOLD) and role permissions (OWNER / MEMBER / VIEWER) "
-    "are enforced strictly on every call. Write operations require mcp:write scope and an edit-capable role."
+    "are enforced strictly on every call. Write operations require mcp:write scope and an edit-capable role. "
+    "For spending questions prefer analyze_spending over paging through search_transactions. "
+    "Tools with confirm or dry_run preview by default: show the user the preview and get their agreement "
+    "before calling again to apply it."
 )
 
 
