@@ -15,7 +15,7 @@ import type {
   PreferencesResponse,
   ServerLimits,
 } from "./types";
-import { api, ApiError, errorMessage, setOnUnauthorized } from "./services/api";
+import { api, ApiError, errorMessage, reportError, setOnUnauthorized } from "./services/api";
 import { onWriteConflict } from "./services/notifications";
 import { ArrowRight } from "lucide-react";
 import { usePwaUpdate } from "./hooks/usePwaUpdate";
@@ -166,6 +166,7 @@ function AppContent() {
   });
   const [limits, setLimits] = useState<ServerLimits>(DEFAULT_LIMITS);
   const [fxRates, setFxRates] = useState<FxRates | undefined>(undefined);
+  const [demoDataAvailable, setDemoDataAvailable] = useState(false);
   // Set after edits that change analytics; the dashboard refetches when next shown.
   const [isAnalyticsStale, setIsAnalyticsStale] = useState(false);
   // Accounts the dashboard leaves out; read through a ref so loaders stay stable.
@@ -275,6 +276,7 @@ function AppContent() {
     setHouseholdMembers(data.household_members);
     setLimits({ ...DEFAULT_LIMITS, ...data.limits });
     setFxRates(data.fx_rates);
+    setDemoDataAvailable(data.demo_data_available ?? false);
     setSession(data.me, data.people, data.closed_through_year ?? null, !!data.mcp_enabled);
     setProfilePrefs((prev) => (prev === undefined ? (data.preferences ?? null) : prev));
     setIsAnalyticsStale(false);
@@ -400,10 +402,11 @@ function AppContent() {
   const handleSeedDemoData = async () => {
     try {
       setIsLoading(true);
-      await api.seedDemoData(true);
+      // Never force: that would first wipe whatever is already there.
+      await api.seedDemoData(false);
       await loadAllData();
     } catch (err) {
-      console.error("Demo seeding error:", err);
+      reportError(err, "Couldn't load the demo data. Try again in a moment.");
     } finally {
       setIsLoading(false);
     }
@@ -513,7 +516,9 @@ function AppContent() {
               <div>
                 <div className={sectionTitle}>Welcome to Folio</div>
                 <div className={sectionSub}>
-                  Import a bank statement to create accounts automatically, add accounts manually, or load sample Canadian data
+                  {demoDataAvailable
+                    ? "Import a bank statement to create accounts automatically, add accounts manually, or load sample Canadian data"
+                    : "Import a bank statement to create accounts automatically, or add accounts manually"}
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
@@ -529,13 +534,15 @@ function AppContent() {
                 >
                   Add account
                 </button>
-                <button
-                  onClick={handleSeedDemoData}
-                  className={`flex-1 sm:flex-none ${primaryButton}`}
-                >
-                  <span>Load demo data</span>
-                  <ArrowRight className="w-4 h-4" strokeWidth={1.5} />
-                </button>
+                {demoDataAvailable && (
+                  <button
+                    onClick={handleSeedDemoData}
+                    className={`flex-1 sm:flex-none ${primaryButton}`}
+                  >
+                    <span>Load demo data</span>
+                    <ArrowRight className="w-4 h-4" strokeWidth={1.5} />
+                  </button>
+                )}
               </div>
             </div>
           )}

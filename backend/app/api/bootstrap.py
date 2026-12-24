@@ -19,6 +19,7 @@ Response shape::
       "preferences":       PreferencesResponse,             # == GET /api/me/preferences
       "mcp_enabled":       bool,
       "fx_rates":          {"CAD": 1.0, "USD": float, ...}, # household currency per unit; no entry = no rate yet
+      "demo_data_available": bool                           # the caller may load the demo data
     }
 
 Preferences ride along so start-up is one request: a second request at the
@@ -66,6 +67,7 @@ class BootstrapResponse(BaseModel):
     preferences: PreferencesResponse
     mcp_enabled: bool = True
     fx_rates: dict[str, float] = {}
+    demo_data_available: bool = False
 
 
 @router.get("/bootstrap", response_model=BootstrapResponse)
@@ -97,4 +99,6 @@ def get_bootstrap(
         "preferences": preferences_for(db, actor.user_key),
         "mcp_enabled": settings.FOLIO_MCP_ENABLED,
         "fx_rates": {settings.DEFAULT_CURRENCY.upper(): 1.0, **load_rates(db)},
+        # The same two conditions as POST /maintenance/seed-demo-data.
+        "demo_data_available": actor.is_owner and not settings.is_production,
     }

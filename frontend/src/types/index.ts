@@ -648,6 +648,8 @@ export interface BootstrapResponse {
   preferences?: PreferencesResponse;
   /** Household currency per unit of each currency; one without a known rate is absent. */
   fx_rates?: FxRates;
+  /** Whether this person may load the demo data (an owner, outside production). */
+  demo_data_available?: boolean;
 }
 
 export type FxRates = Record<string, number>;

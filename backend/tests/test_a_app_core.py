@@ -417,7 +417,7 @@ def test_bootstrap_matches_the_four_initial_requests(client):
     body = boot.json()
     assert set(body) == {
         "accounts", "categories", "analytics", "household_members", "limits", "me", "people", "closed_through_year",
-        "preferences", "mcp_enabled", "fx_rates",
+        "preferences", "mcp_enabled", "fx_rates", "demo_data_available",
     }
     assert body["preferences"] == client.get("/api/me/preferences").json()
     assert body["me"] == client.get("/api/people/me").json()
@@ -432,6 +432,12 @@ def test_bootstrap_carries_exchange_rates(client, db_session):
     db_session.add(FxRate(currency="USD", rate=Decimal("1.37"), as_of_date=date(2026, 3, 1), source="t"))
     db_session.commit()
     assert client.get("/api/bootstrap").json()["fx_rates"] == {"CAD": 1.0, "USD": 1.37}
+
+
+def test_bootstrap_offers_demo_data_only_where_it_can_be_loaded(client, monkeypatch):
+    assert client.get("/api/bootstrap").json()["demo_data_available"] is True
+    monkeypatch.setattr(type(settings), "is_production", property(lambda self: True))
+    assert client.get("/api/bootstrap").json()["demo_data_available"] is False
 
 
 def test_bootstrap_carries_saved_preferences(client):
