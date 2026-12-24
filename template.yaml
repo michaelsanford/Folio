@@ -549,6 +549,46 @@ Resources:
       TreatMissingData: notBreaching
       AlarmActions: !If [HasAlarmEmail, [!Ref FolioAlarmTopic], !Ref AWS::NoValue]
 
+  # A backup that fails, or can't start inside its window (EXPIRED), goes
+  # unnoticed until a restore is needed. AWS Backup delivers these metrics late
+  # at times, so a whole day is summed.
+  BackupJobsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: UseBackups
+    Properties:
+      AlarmDescription: !Sub 'Folio ${EnvironmentName}: a database backup failed or expired without starting.'
+      Metrics:
+        - Id: problems
+          Label: Failed or expired backup jobs
+          Expression: 'FILL(failed, 0) + FILL(expired, 0)'
+        - Id: failed
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/Backup
+              MetricName: NumberOfBackupJobsFailed
+              Dimensions:
+                - Name: BackupVaultName
+                  Value: !Ref FolioBackupVault
+            Period: 86400
+            Stat: Sum
+        - Id: expired
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/Backup
+              MetricName: NumberOfBackupJobsExpired
+              Dimensions:
+                - Name: BackupVaultName
+                  Value: !Ref FolioBackupVault
+            Period: 86400
+            Stat: Sum
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlarmEmail, [!Ref FolioAlarmTopic], !Ref AWS::NoValue]
+
   # Account-wide cost budget (filtering by the app tag requires activating it
   # as a cost allocation tag in Billing first).
   FolioMonthlyBudget:

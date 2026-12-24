@@ -677,7 +677,7 @@ You can sign out and lock the session at any time using the **Sign out** button 
 - **Logs**: The app writes one JSON object per line. Lambda sends application and platform logs to the stack-owned log group `/folio/<env>/app` (output `AppLogGroup`), kept for 90 days.
 - **Request IDs**: Every response carries an `x-request-id` header. Behind the Lambda Web Adapter it is the request ID from the invocation's request context, and every log line for that request carries the same `request_id`, so a user-reported ID leads straight to the logs.
 - **Tracing**: AWS X-Ray active tracing is on for the function.
-- **Alarms**: Metric filters turn log events into metrics in the `Folio/<env>` namespace. All alarms are created on every deploy; they only send notifications when `-AlarmEmail` is set.
+- **Alarms**: Metric filters turn log events into metrics in the `Folio/<env>` namespace. All alarms are created on every deploy (the backup one only with backups on); they only send notifications when `-AlarmEmail` is set.
 
   | Alarm | Fires when |
   | :--- | :--- |
@@ -686,6 +686,7 @@ You can sign out and lock the session at any time using the **Sign out** button 
   | Database DPUs | The database used more than `-DailyDpuAlarmThreshold` DPUs (default 3,000, about the daily share of the 100,000-DPU monthly free tier) in a day. |
   | Lambda `Errors` | Any invocation error (crash, timeout, failed init) in 5 minutes. |
   | Lambda `Throttles` | Any throttled request in 5 minutes (concurrency limit reached). |
+  | Backup jobs | A database backup failed, or expired without starting, in the last day (only with backups on). |
 
 - **Email notifications**: `-AlarmEmail` subscribes the address to an SNS topic. AWS sends an "AWS Notification - Subscription Confirmation" email after the first deploy, and no alarm emails are delivered until you confirm it.
 - **Budget**: With `-AlarmEmail` set, an AWS Budget of `-MonthlyBudgetUsd` (default `$5`) emails you when actual spend passes 80% and when forecast spend passes 100%. The budget is account-wide, not limited to Folio's resources. Budget alerts are emailed directly and need no confirmation.
@@ -694,7 +695,7 @@ You can sign out and lock the session at any time using the **Sign out** button 
 
 For a single household the deployment typically costs a few dollars a month:
 
-- **Baseline, roughly $0-3/month**: Lambda usage for a household fits within or close to the free tier, CloudFront stays within its always-free allowance, and the 5 alarms fit within CloudWatch's 10 free alarms unless your account already uses them (each extra alarm is about $0.10/month).
+- **Baseline, roughly $0-3/month**: Lambda usage for a household fits within or close to the free tier, CloudFront stays within its always-free allowance, and the 6 alarms (7 alarm metrics, the backup one watching two) fit within CloudWatch's 10 free alarm metrics unless your account already uses them (each extra alarm is about $0.10/month).
 - **Aurora DSQL**: billed per request in DPUs and per GB-month of storage, with nothing charged while idle. The free tier covers 100,000 DPUs and 1 GB of storage each month, which a household normally stays well inside (50,000 transactions take a few tens of MB). Past it, DPUs cost about $8 per million and storage about $0.33/GB-month (us-east-1 prices; check the ca-central-1 rates). The DPU alarm warns before a month's usage would leave the free tier.
 - **AWS Backup**: daily backups kept 14 days, billed per GB-month of backup storage: cents for a household. Turn off with `-EnableBackups:$false`.
 - **Secrets Manager, about $0.80/month**: two secrets at about $0.40 each.
