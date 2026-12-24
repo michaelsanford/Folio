@@ -539,19 +539,33 @@ def cognito_global_sign_out(access_token: str | None) -> None:
         logger.debug(f"Cognito global_sign_out ignored: {exc}")
 
 
+_REFUSED_REVOCATION = frozenset(
+    {
+        "NotAuthorizedException",
+        "UnauthorizedException",
+        "InvalidParameterException",
+        "UnsupportedTokenTypeException",
+        "UnsupportedOperationException",
+        "OperationNotEnabledException",
+        "ForbiddenException",
+    }
+)
+
+
 def cognito_revoke_refresh_token(refresh_token: str | None) -> None:
     """End the session the refresh token belongs to, even once its access token
-    has expired. A token that no longer works is already done; raises when the
-    token may still be usable."""
+    has expired. Raises only for a failure worth retrying: a refusal is the same
+    every time (usually the token no longer works), and must not leave someone
+    unable to sign out."""
     if not refresh_token:
         return
     try:
         get_cognito_client().revoke_token(Token=refresh_token, ClientId=settings.COGNITO_CLIENT_ID)
     except (ClientError, BotoCoreError) as exc:
         code = exc.response.get("Error", {}).get("Code", "") if isinstance(exc, ClientError) else ""
-        if code in ("NotAuthorizedException", "InvalidParameterException"):
-            return  # expired, revoked, or never a refresh token
         logger.warning("Could not revoke the refresh token: %s", code or type(exc).__name__)
+        if code in _REFUSED_REVOCATION:
+            return
         raise CognitoAuthError(
             502, "Couldn't reach the sign-in service, so you're still signed in. Please try again."
         ) from exc

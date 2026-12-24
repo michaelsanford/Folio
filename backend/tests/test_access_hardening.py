@@ -395,10 +395,23 @@ def test_signing_out_revokes_the_refresh_token_without_an_access_token(signed_in
     provider.revoke_token.assert_called_once_with(Token="refresh", ClientId=settings.COGNITO_CLIENT_ID)
 
 
-def test_a_dead_refresh_token_does_not_stop_signing_out(signed_in):
+@pytest.mark.parametrize(
+    "code", ["NotAuthorizedException", "UnauthorizedException", "UnsupportedTokenTypeException", "UnsupportedOperationException"]
+)
+def test_a_refusal_that_a_retry_cannot_change_does_not_stop_signing_out(signed_in, code):
     client, provider = signed_in
-    provider.revoke_token.side_effect = _cognito_client_error("NotAuthorizedException", "Refresh Token has expired")
-    assert client.post("/api/auth/logout").status_code == 200
+    provider.revoke_token.side_effect = _cognito_client_error(code, "refused")
+    response = client.post("/api/auth/logout")
+    assert response.status_code == 200
+
+
+@pytest.mark.parametrize("code", ["TooManyRequestsException", "InternalErrorException"])
+def test_a_temporary_failure_to_sign_out_can_be_retried(signed_in, code):
+    client, provider = signed_in
+    provider.revoke_token.side_effect = _cognito_client_error(code, "later")
+    response = client.post("/api/auth/logout")
+    assert response.status_code == 502
+    assert not response.headers.get_list("set-cookie")
 
 
 def test_a_sign_out_that_could_not_revoke_says_so_and_can_be_retried(signed_in):
