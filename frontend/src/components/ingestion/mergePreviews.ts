@@ -1,4 +1,6 @@
+import { isAssetAccount } from "../../constants/canadianAccountTypes";
 import type {
+  AccountType,
   DetectedAccountPreview,
   IngestionPreviewResponse,
   ParsedRowError,
@@ -52,6 +54,25 @@ function parseIsoDay(iso: string): number | null {
 }
 
 /**
+ * Mirrors backend `may_pair`: a categorized row pairs only when it reads as a
+ * payment onto a debt, or lands on a loan.
+ */
+function mayPair(
+  outflow: ParsedTransactionItem,
+  inflow: ParsedTransactionItem,
+  inflowType: AccountType | undefined
+): boolean {
+  if (outflow.currency && inflow.currency && outflow.currency.toUpperCase() !== inflow.currency.toUpperCase()) {
+    return false;
+  }
+  const owed = inflowType !== undefined && !isAssetAccount(inflowType);
+  const loan = owed && inflowType !== "CREDIT_CARD" && inflowType !== "LINE_OF_CREDIT";
+  return [outflow, inflow].every(({ transfer_pairing: pairing = "ANY" }) =>
+    pairing === "ANY" || (pairing === "PAYMENT" ? owed : loan)
+  );
+}
+
+/**
  * Mirrors backend `annotate_in_batch_transfers` for cross-file previews so
  * offsetting payments (e.g. Chequing PDF -> Visa PDF) show transfer badges
  * before commit.
@@ -59,6 +80,7 @@ function parseIsoDay(iso: string): number | null {
 function annotateCrossFileTransfers(
   items: ParsedTransactionItem[],
   accountLabels: Map<string, string>,
+  accountTypes: Map<string, AccountType>,
   windowDays = 3
 ): void {
   const byCents = new Map<number, Array<{ idx: number; key: string; day: number }>>();
@@ -102,6 +124,7 @@ function annotateCrossFileTransfers(
       if (paired.has(cand.idx) || cand.key === keyA) continue;
 
       const b = items[cand.idx];
+      if (!mayPair(a, b, accountTypes.get(cand.key))) continue;
       if (!a.potential_transfer_account_name) {
         a.potential_transfer_account_name = accountLabels.get(cand.key) ?? b.account_label ?? null;
         if (!a.potential_transfer_account_id && b.account_id) {
@@ -348,7 +371,8 @@ export function mergePreviewResults(results: FilePreviewOutcome[]): MergedIngest
 
   const detectedAccounts = Array.from(accountByIdentity.values());
   if (detectedAccounts.length > 1) {
-    annotateCrossFileTransfers(mergedItems, accountLabels);
+    const accountTypes = new Map(detectedAccounts.map((det) => [det.source_account_key, det.suggested_type]));
+    annotateCrossFileTransfers(mergedItems, accountLabels, accountTypes);
   }
 
   // Chronological descending sort (stable by original insertion order).

@@ -62,7 +62,7 @@ def register_classification_tools(mcp: MCPServer) -> None:
 
     @mcp.tool(
         name="upsert_categorization_rule",
-        description="Create or update a Tier 1 categorization rule (EXACT, STARTS_WITH, CONTAINS, or safe RE2 REGEX). Requires mcp:write.",
+        description="Create or update a Tier 1 categorization rule (EXACT, STARTS_WITH, CONTAINS, or safe RE2 REGEX). CONTAINS matches from the start of a word; use REGEX to match inside one. Rules created here run before the built-in ones, then by priority (1 first). Requires mcp:write.",
         annotations=WRITE_SAFE,
     )
     def upsert_categorization_rule(

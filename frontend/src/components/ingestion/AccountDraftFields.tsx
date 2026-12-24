@@ -19,11 +19,22 @@ const CATEGORY_ORDER: AccountCategoryGroup[] = ["CASH", "REGISTERED", "INVESTMEN
 export interface AccountResolutionDraft {
   mode: "create" | "existing";
   existing_account_id: string;
+  /** Sent when creating, so retrying an import never makes the account twice. */
+  client_account_id: string;
   name: string;
   type: AccountType;
   institution: string;
   account_number_mask: string;
   currency: string;
+}
+
+/** A random UUID. `crypto.randomUUID` is missing when Folio is served over plain http. */
+export function newClientId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
 }
 
 /** Asks, inline, before an edited import review is thrown away. */
@@ -64,7 +75,7 @@ export const DestinationSelect: React.FC<DestinationSelectProps> = ({ id, draft,
         const val = e.target.value;
         onChange(
           val === "create"
-            ? { mode: "create", existing_account_id: "" }
+            ? { mode: "create", existing_account_id: "", client_account_id: newClientId() }
             : { mode: "existing", existing_account_id: val }
         );
       }}

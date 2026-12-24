@@ -1,10 +1,12 @@
 import io
 import re
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from sqlalchemy.orm import Session
 from app.core import clock
 from app.core.config import settings
-from app.models.account import Account, AccountType
+from app.core.money import to_cents
+from app.models.account import LIABILITY_TYPES, Account, AccountType
 from app.schemas.ingestion import (
     DetectedAccountPreview,
     ParsedRowError,
@@ -23,12 +25,15 @@ from app.services.ingestion.deduplication import (
     apply_possible_duplicates,
     check_existing_duplicates,
 )
-from app.services.ingestion.csv_parser import clean_amount_str
 from app.services.ingestion.preview_common import (
     HashSequencer,
+    PrintedAmount,
     classify_preview_items,
     collect_full_dates,
+    infer_day_first,
+    parse_printed_amount,
     parse_statement_date,
+    resolve_printed_signs,
     row_error,
 )
 from app.services.ingestion.rbc_pdf import try_parse_rbc_pdf
@@ -38,15 +43,235 @@ from app.services.categorization.transfer_matcher import apply_potential_transfe
 # Pages read from one statement; a longer file is read up to here and flagged.
 MAX_PDF_PAGES = 200
 
-# Common line regex patterns in bank/credit card PDF statements
-PDF_LINE_PATTERNS = [
-    # 08/15/2026 or 08/15  PAYEE DESCRIPTION  $123.45 or -$123.45 or 123.45 CR
-    re.compile(r"^(\d{1,2}[\/\-\.]\d{1,2}(?:[\/\-\.]\d{2,4})?)\s+(.+?)\s+([-\$]?[\d,]+\.\d{2}(?:\s*CR)?)$", re.IGNORECASE),
-    # 08/15  08/16  PAYEE DESCRIPTION  $123.45 (transaction date + post date)
-    re.compile(r"^(\d{1,2}[\/\-\.]\d{1,2})\s+\d{1,2}[\/\-\.]\d{1,2}\s+(.+?)\s+([-\$]?[\d,]+\.\d{2}(?:\s*CR)?)$", re.IGNORECASE),
-    # Jan 15, 2026 PAYEE DESCRIPTION $123.45
-    re.compile(r"^([A-Za-z]{3}\s+\d{1,2}(?:,?\s+\d{4})?)\s+(.+?)\s+([-\$]?[\d,]+\.\d{2}(?:\s*CR)?)$", re.IGNORECASE),
-]
+_MONTH = r"(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[A-Z]{0,6}\.?"
+_NUMERIC_DATE = r"(?:\d{4}[/\-.]\d{1,2}[/\-.]\d{1,2}|\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4}|\d{1,2}[/\-]\d{1,2})"
+_WORDED_DATE = rf"(?:{_MONTH}\s+\d{{1,2}}(?:,?\s+\d{{4}})?|\d{{1,2}}[\s\-]?{_MONTH}(?:[\s\-,]+\d{{4}})?)"
+# "08/15", "08/15/2026", "Jan 15, 2026" or "15 Jan", then the rest of the line.
+_DATED_LINE_RE = re.compile(rf"^({_NUMERIC_DATE}|{_WORDED_DATE})(?=\s)\s+(.+)$", re.IGNORECASE)
+
+# An amount as printed: "$1,234.56", "-$500.00", "500.00-", "(50.00)", "1 234,56 $", "12.00 CR".
+_AMOUNT = (
+    r"(?:[-+\u2212\u2013]\s?)?(?:\$\s?)?\(?[-\u2212\u2013]?\$?"
+    r"(?:\d{1,3}(?:,\d{3})+\.|\d{1,3}(?:[ \u00a0\u202f]\d{3})+,|\d{1,3}(?:\.\d{3})+,|\d*[.,])\d{2}"
+    r"\)?[-\u2212\u2013]?(?:\s?\$)?[-\u2212\u2013]?(?:\s?(?:CR|DR|OD)\b)?"
+)
+# The description, the amount and, on some statements, the running balance.
+_AMOUNTS_AT_END_RE = re.compile(rf"^(.*?\S)??\s*(?<!\S)({_AMOUNT})(?:\s+({_AMOUNT}))?\s*$", re.IGNORECASE)
+
+# A row that states a balance, as opposed to a shop with "balance" in its name.
+_BALANCE_ROW_RE = re.compile(
+    r"^(?:(?:your|the|last|opening|closing|previous|prior|new|starting|beginning|ending|final|current"
+    r"|statement|account|total|available|daily|outstanding)\s+)*balance"
+    r"(?:\s+(?:brought\s+|carried\s+)?(?:forward|fwd))?(?:\s+(?:as|at|on|from|due|owing)\b.*)?[\s:.*-]*$"
+    r"|^(?:(?:nouveau|ancien|dernier)\s+)?solde"
+    r"(?:\s+(?:d['\u2019]ouverture|de\s+fermeture|initial|final|report[ée]|pr[ée]c[ée]dent|courant|nouveau|ant[ée]rieur|au|le)\b.*)?"
+    r"[\s:.*-]*$",
+    re.IGNORECASE,
+)
+# Dated lines that describe the statement itself.
+_STATEMENT_LINE_RE = re.compile(
+    r"\b(?:statement|period|page|due|relev[ée]|p[ée]riode|[ée]ch[ée]ance|limit|summary)\b", re.IGNORECASE
+)
+# "Jan 5 - Feb 4, 2026"
+_DATE_RANGE_RE = re.compile(rf"^(?:[-\u2013]|to|through|au)?\s*(?:{_NUMERIC_DATE}|{_WORDED_DATE})", re.IGNORECASE)
+# Days between the transaction date and the posting date printed beside it.
+_MAX_POSTING_DAYS = 10
+
+
+NO_AMOUNT_MESSAGE = "This dated line has no amount that could be read"
+
+
+@dataclass
+class _PdfRow:
+    """One dated row of a generic statement; ``amount`` is None for a balance row."""
+
+    date_raw: str
+    payee: str
+    amount: PrintedAmount | None
+    balance: float | None = None
+    # "line": an unsigned amount is money out. "table": amounts are as printed.
+    # "settled": separate debit and credit columns already gave the sign.
+    source: str = "line"
+
+
+def _drop_posting_date(date_raw: str, rest: str) -> str:
+    """``rest`` without a second (posting) date, printed like the first and close to it."""
+    second = _DATED_LINE_RE.match(rest)
+    if second is None:
+        return rest
+    posted_raw = second.group(1)
+    if re.sub(r"\d+", "0", posted_raw)[:3].isalpha() != re.sub(r"\d+", "0", date_raw)[:3].isalpha():
+        return rest
+    separators = [re.sub(r"[\dA-Za-z]", "", d)[:1] for d in (date_raw, posted_raw)]
+    if separators[0] != separators[1]:
+        return rest
+    for day_first in (False, True):
+        try:
+            first, posted = (parse_statement_date(d, date(2000, 12, 31), day_first) for d in (date_raw, posted_raw))
+        except (ValueError, OverflowError):
+            continue
+        gap = abs((posted - first).days)
+        if min(gap, abs(365 - gap)) <= _MAX_POSTING_DAYS + 1:
+            return second.group(2)
+    return rest
+
+
+def _names_a_day(date_raw: str) -> bool:
+    try:
+        parse_statement_date(date_raw, clock.today(), infer_day_first([date_raw]))
+    except (ValueError, OverflowError):
+        return False
+    return True
+
+
+def _parse_line(line: str) -> _PdfRow | ParsedRowError | None:
+    """Read one text line. None: not a dated row. An error: dated, but not readable."""
+    dated = _DATED_LINE_RE.match(line)
+    if dated is None:
+        # An undated opening balance still anchors the first row's running balance.
+        stated = _AMOUNTS_AT_END_RE.match(line) if re.search("balance|solde", line, re.IGNORECASE) else None
+        if stated is None or not _BALANCE_ROW_RE.match((stated.group(1) or "").strip()):
+            return None
+        printed = parse_printed_amount(stated.group(3) or stated.group(2))
+        return _PdfRow("", "", None, printed.value) if printed else None
+    date_raw = dated.group(1)
+    rest = _drop_posting_date(date_raw, dated.group(2))
+    tail = _AMOUNTS_AT_END_RE.match(rest)
+    description = (tail.group(1) or "").strip() if tail else rest
+    if _BALANCE_ROW_RE.match(description):
+        printed = parse_printed_amount(tail.group(3) or tail.group(2)) if tail else None
+        return _PdfRow(date_raw, "", None, printed.value) if printed else None
+    amount = parse_printed_amount(tail.group(2)) if tail else None
+    if amount is None or not any(ch.isalnum() for ch in description):
+        if not any(ch.isalpha() for ch in rest) or _STATEMENT_LINE_RE.search(rest) or _DATE_RANGE_RE.match(rest):
+            return None
+        return row_error(None, "line", line, NO_AMOUNT_MESSAGE) if _names_a_day(date_raw) else None
+    balance = parse_printed_amount(tail.group(3)) if tail.group(3) else None
+    return _PdfRow(date_raw, description, amount, balance.value if balance else None)
+
+
+def _balance_steps(rows: list[_PdfRow]) -> list[float | None]:
+    """Each row's change in the running balance, where the balances prove it.
+
+    Rows may be printed oldest or newest first, so both directions are tried
+    and the one that explains more rows wins.
+    """
+    best: list[float | None] = [None] * len(rows)
+    for step in (-1, 1):
+        changes: list[float | None] = []
+        for i, row in enumerate(rows):
+            neighbour = rows[i + step] if 0 <= i + step < len(rows) else None
+            change = None
+            if row.amount and neighbour and row.balance is not None and neighbour.balance is not None:
+                moved = to_cents(row.balance) - to_cents(neighbour.balance)
+                if moved and abs(moved) == abs(to_cents(row.amount.value)):
+                    change = moved / 100
+            changes.append(change)
+        if sum(c is not None for c in changes) > sum(c is not None for c in best):
+            best = changes
+    return best
+
+
+def _settle_rows(rows: list[_PdfRow], account_type: AccountType) -> list[tuple[str, str, float, str | None]]:
+    """The transactions among ``rows`` as ``(date, payee, signed amount, notes)``.
+
+    The running balance decides the sign where it can: it rises with money in,
+    or with money out on an account that is owed. Otherwise the statement's own
+    convention does (``resolve_printed_signs``).
+    """
+    owes_money = account_type in LIABILITY_TYPES
+    steps = _balance_steps(rows)
+    with_two = [i for i, row in enumerate(rows) if row.source == "line" and row.amount and row.balance is not None]
+    if account_type == AccountType.CREDIT_CARD and 2 * sum(steps[i] is not None for i in with_two) < len(with_two):
+        # Two amounts on a card line that do not add up as a balance: a foreign
+        # amount, then what was charged.
+        for i in with_two:
+            row = rows[i]
+            row.payee = f"{row.payee} {abs(row.amount.value):,.2f}"
+            row.amount = PrintedAmount(row.balance)
+            steps[i] = None
+
+    amounts: dict[int, float] = {}
+    for source in ("line", "table"):
+        group = [i for i, row in enumerate(rows) if row.source == source and row.amount]
+        signed = resolve_printed_signs(
+            [(rows[i].amount, rows[i].payee) for i in group],
+            owes_money=owes_money,
+            unsigned_is_outflow=source == "line",
+        )
+        amounts.update(zip(group, signed, strict=True))
+
+    settled = []
+    for i, row in enumerate(rows):
+        if row.amount is None:
+            continue
+        amount = amounts.get(i, row.amount.value)
+        if steps[i] is not None and row.source != "settled":
+            amount = -steps[i] if owes_money else steps[i]
+        settled.append((row.date_raw, row.payee, amount, None))
+    return settled
+
+
+def _table_rows(table: list[list[str | None]]) -> tuple[list[_PdfRow], list[ParsedRowError]]:
+    """Transactions of an extracted table whose header names its columns."""
+    rows: list[_PdfRow] = []
+    errors: list[ParsedRowError] = []
+    if not table or len(table) < 2:
+        return rows, errors
+
+    header = [str(c).strip().lower() if c else "" for c in table[0]]
+    date_idx = desc_idx = amt_idx = debit_idx = credit_idx = balance_idx = -1
+    for idx, col in enumerate(header):
+        if "date" in col and date_idx == -1:
+            date_idx = idx
+        elif any(k in col for k in ["description", "payee", "transaction", "detail"]) and desc_idx == -1:
+            desc_idx = idx
+        elif "debit" in col or "withdrawal" in col:
+            debit_idx = idx
+        elif "credit" in col or "deposit" in col:
+            credit_idx = idx
+        elif "amount" in col and amt_idx == -1:
+            amt_idx = idx
+        elif "balance" in col or "solde" in col:
+            balance_idx = idx
+    if date_idx == -1 or desc_idx == -1 or (amt_idx == -1 and (debit_idx == -1 or credit_idx == -1)):
+        return rows, errors
+
+    for cells in table[1:]:
+        if not cells:
+            continue
+
+        def cell(idx: int, cells: list[str | None] = cells) -> str:
+            return str(cells[idx] or "").strip() if 0 <= idx < len(cells) else ""
+
+        date_val, desc_val = cell(date_idx), " ".join(cell(desc_idx).split())
+        if not date_val or not desc_val:
+            continue
+        balance = parse_printed_amount(cell(balance_idx)) if cell(balance_idx) else None
+        if _BALANCE_ROW_RE.match(desc_val):
+            if balance:
+                rows.append(_PdfRow(date_val, "", None, balance.value, "table"))
+            continue
+
+        columns = [amt_idx] if cell(amt_idx) else [debit_idx, credit_idx]
+        read = [(header[i], cell(i), parse_printed_amount(cell(i))) for i in columns if cell(i)]
+        unreadable = next(((name, raw) for name, raw, amount in read if amount is None), None)
+        if unreadable:
+            errors.append(row_error(None, *unreadable, "Unrecognized amount"))
+            continue
+        if not read:
+            if not balance and _names_a_day(date_val):
+                errors.append(row_error(None, "line", f"{date_val} {desc_val}", NO_AMOUNT_MESSAGE))
+            continue
+        if columns == [amt_idx]:
+            amount, source = read[0][2], "table"
+        else:
+            debit, credit = (abs((parse_printed_amount(cell(i)) or PrintedAmount(0.0)).value) for i in columns)
+            amount, source = PrintedAmount(-debit if debit else credit), "settled"
+        if amount.value:
+            rows.append(_PdfRow(date_val, desc_val, amount, balance.value if balance else None, source))
+    return rows, errors
+
 
 _PDF_ACCOUNT_NUMBER_HINT = re.compile(
     r"(?:account|card|ending\s+in)[^\n\d]{0,20}(?:\*{2,}|x{2,}|#)?(\d{4})\b",
@@ -79,7 +304,7 @@ def _infer_pdf_account_hint(full_text: str, filename: str) -> tuple[str | None, 
     return None, AccountType.CHECKING
 
 
-def _statement_reference_date(header_texts: list[str]) -> date:
+def _statement_reference_date(header_texts: list[str], day_first: bool = False) -> date:
     """Closing date to anchor year-less row dates on.
 
     The latest fully dated value in the statement header (period end or due
@@ -88,7 +313,7 @@ def _statement_reference_date(header_texts: list[str]) -> date:
     """
     today = clock.today()
     horizon = today + timedelta(days=62)
-    candidates = [d for d in collect_full_dates(header_texts) if d <= horizon]
+    candidates = [d for d in collect_full_dates(header_texts, day_first) if d <= horizon]
     return max(candidates) if candidates else today
 
 
@@ -108,18 +333,19 @@ def parse_pdf_content(
     raw_rows: list[tuple[str, str, float, str | None]] = []
     page_texts: list[str] = []
 
-    page_limit_error: ParsedRowError | None = None
+    generic_rows: list[_PdfRow] = []
+    row_errors: list[ParsedRowError] = []
 
     with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
         all_pages = pdf.pages
         if len(all_pages) > MAX_PDF_PAGES:
-            page_limit_error = row_error(
+            row_errors.append(row_error(
                 None,
                 "file",
                 filename,
                 f"This statement has {len(all_pages)} pages; only the first {MAX_PDF_PAGES} were read. "
                 "Split the file and import the remainder separately.",
-            )
+            ))
 
         rbc = try_parse_rbc_pdf(pdf, filename)
         if rbc is not None:
@@ -136,77 +362,25 @@ def parse_pdf_content(
                         page_texts.append(page_text)
 
                 # 1. Try extracting structured tables first
-                tables = page.extract_tables()
-                table_found_rows = False
+                found: list[_PdfRow] = []
+                for table in page.extract_tables():
+                    table_rows, table_errors = _table_rows(table)
+                    found.extend(table_rows)
+                    row_errors.extend(table_errors)
 
-                for table in tables:
-                    if not table or len(table) < 2:
-                        continue
-
-                    header = [str(c).strip().lower() if c else "" for c in table[0]]
-                    date_idx = -1
-                    desc_idx = -1
-                    amt_idx = -1
-                    debit_idx = -1
-                    credit_idx = -1
-
-                    for idx, col in enumerate(header):
-                        if "date" in col and date_idx == -1:
-                            date_idx = idx
-                        elif any(k in col for k in ["description", "payee", "transaction", "detail"]) and desc_idx == -1:
-                            desc_idx = idx
-                        elif "debit" in col or "withdrawal" in col:
-                            debit_idx = idx
-                        elif "credit" in col or "deposit" in col:
-                            credit_idx = idx
-                        elif "amount" in col and amt_idx == -1:
-                            amt_idx = idx
-
-                    if date_idx != -1 and desc_idx != -1 and (amt_idx != -1 or (debit_idx != -1 and credit_idx != -1)):
-                        for row in table[1:]:
-                            if not row or len(row) <= max(date_idx, desc_idx):
-                                continue
-                            date_val = str(row[date_idx] or "").strip()
-                            desc_val = str(row[desc_idx] or "").strip()
-                            if not date_val or not desc_val or "balance" in desc_val.lower():
-                                continue
-
-                            amount = 0.0
-                            if amt_idx != -1 and len(row) > amt_idx and row[amt_idx]:
-                                amount = clean_amount_str(str(row[amt_idx]))
-                            elif debit_idx != -1 and credit_idx != -1:
-                                deb = clean_amount_str(str(row[debit_idx] or "0"))
-                                cred = clean_amount_str(str(row[credit_idx] or "0"))
-                                if deb > 0:
-                                    amount = -deb
-                                elif cred > 0:
-                                    amount = cred
-
-                            if date_val and desc_val and amount != 0.0:
-                                raw_rows.append((date_val, desc_val, amount, None))
-                                table_found_rows = True
-
-                # 2. If table extraction didn't find transactions on this page, fall back to line text regex
-                if not table_found_rows:
+                # 2. If table extraction didn't find transactions on this page, fall back to its text lines
+                if not any(row.amount for row in found):
                     if page_index != 0:
                         page_text = page.extract_text() or ""
                         if page_text:
                             page_texts.append(page_text)
                     for line in page_text.splitlines():
-                        line = line.strip()
-                        if not line:
-                            continue
-                        for pattern in PDF_LINE_PATTERNS:
-                            match = pattern.match(line)
-                            if match:
-                                date_str, desc_str, amt_str = match.groups()
-                                amt = clean_amount_str(amt_str)
-                                if "cr" in amt_str.lower():
-                                    amt = abs(amt)
-                                else:
-                                    amt = -abs(amt)
-                                raw_rows.append((date_str, desc_str, amt, None))
-                                break
+                        parsed = _parse_line(line.strip())
+                        if isinstance(parsed, ParsedRowError):
+                            row_errors.append(parsed)
+                        elif parsed is not None:
+                            found.append(parsed)
+                generic_rows.extend(found)
 
     detected_accounts: list[DetectedAccountPreview] = []
     source_key: str | None = None
@@ -303,9 +477,15 @@ def parse_pdf_content(
         else (source_key or make_source_account_key(None, None))
     )
 
+    if rbc is None:
+        raw_rows = _settle_rows(
+            generic_rows,
+            AccountType(effective_account_type) if effective_account_type else AccountType.CHECKING,
+        )
+    day_first = infer_day_first(row[0] for row in raw_rows)
+
     parsed_items: list[ParsedTransactionItem] = []
     hashes: list[str] = []
-    row_errors: list[ParsedRowError] = [page_limit_error] if page_limit_error else []
     sequencer = HashSequencer()
     transfer_rows: list[tuple[str, datetime, float]] = []
     # Statement lines usually omit the year ("08/15"): infer it from the
@@ -313,18 +493,18 @@ def parse_pdf_content(
     reference_date = (
         rbc.reference_date
         if rbc is not None and rbc.reference_date is not None
-        else _statement_reference_date(page_texts[:1])
+        else _statement_reference_date(page_texts[:1], day_first)
     )
 
     for row_number, (date_raw, desc_raw, amount, notes) in enumerate(raw_rows, start=1):
         try:
-            dt = parse_statement_date(date_raw, reference_date)
+            dt = parse_statement_date(date_raw, reference_date, day_first)
             iso_date = dt.strftime("%Y-%m-%d")
         except (ValueError, OverflowError):
             row_errors.append(row_error(row_number, "date", date_raw, "Unrecognized transaction date"))
             continue
 
-        item_hash = sequencer.next_hash(hash_scope, iso_date, amount, desc_raw)
+        item_hash, ordinal = sequencer.next_entry(hash_scope, iso_date, amount, desc_raw)
         hashes.append(item_hash)
 
         transfer_rows.append((effective_account_id or "__new__", dt, amount))
@@ -337,6 +517,7 @@ def parse_pdf_content(
                 currency=rbc.currency if rbc is not None else settings.DEFAULT_CURRENCY,
                 is_duplicate=False,
                 import_hash=item_hash,
+                duplicate_ordinal=ordinal,
                 notes=notes,
                 source_account_key=source_key,
                 account_id=effective_account_id,
@@ -344,8 +525,9 @@ def parse_pdf_content(
             )
         )
 
-    apply_potential_transfers(db, parsed_items, transfer_rows)
-    classify_preview_items(db, parsed_items, [effective_account_type] * len(parsed_items))
+    account_types = [effective_account_type] * len(parsed_items)
+    classify_preview_items(db, parsed_items, account_types)
+    apply_potential_transfers(db, parsed_items, transfer_rows, account_types)
 
     duplicates_count = 0
     existing_hashes_by_account: dict[str, set[str]] = {}

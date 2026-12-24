@@ -45,6 +45,18 @@ NOISE_PATTERNS = [
 ]
 
 COMPILED_NOISE = [re.compile(p, re.IGNORECASE) for p in NOISE_PATTERNS]
+_PREFIX_NOISE = [re.compile(p, re.IGNORECASE) for p in NOISE_PATTERNS if p.startswith("^")]
+
+
+def strip_payee_prefix(raw_payee: str) -> str:
+    """The payee without its leading bank wording ("SQ *", "ACHAT INTERAC").
+
+    Unlike ``normalize_payee`` the result is always a piece of the raw text.
+    """
+    text = raw_payee.strip()
+    for pattern in _PREFIX_NOISE:
+        text = pattern.sub("", text).strip()
+    return text
 
 KNOWN_MERCHANT_MAP = {
     # Tech & Subscriptions

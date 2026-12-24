@@ -28,6 +28,7 @@ import {
   DestinationSelect,
   DiscardPrompt,
   NewAccountFields,
+  newClientId,
 } from "./AccountDraftFields";
 import {
   mergePreviewResults,
@@ -96,7 +97,7 @@ const usePrimaryTouch = (): boolean => {
 };
 
 function makeRowKey(item: ParsedTransactionItem, idx: number): string {
-  return `${item.import_hash}::${idx}`;
+  return item.row_id ?? `${item.import_hash}::${idx}`;
 }
 
 const GENERIC_BANK_PAYEES = new Set([
@@ -259,6 +260,7 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const addFilesInputRef = useRef<HTMLInputElement>(null);
   const uploadAbortRef = useRef<AbortController | null>(null);
+  const uploadCountRef = useRef(0);
   const inputId = useId();
   const dropTitleId = useId();
   const dropHelpId = useId();
@@ -422,7 +424,16 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
             file,
             controller.signal
           );
-          outcomes[idx] = { filename: file.name, ok: true, preview: resp };
+          const clientKey = `upload-${++uploadCountRef.current}`;
+          outcomes[idx] = {
+            filename: file.name,
+            ok: true,
+            preview: {
+              ...resp,
+              client_key: clientKey,
+              items: resp.items.map((item, i) => ({ ...item, row_id: `${clientKey}:${i}` })),
+            },
+          };
         } catch (err: unknown) {
           if (err instanceof DOMException && err.name === "AbortError") {
             return;
@@ -509,11 +520,14 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
         setPage(1);
       }
 
+      // Rows already under review keep the choices made for them.
+      const reviewed = new Set(append ? indexedItems.map(({ rowKey }) => rowKey) : []);
       const initialSelected = new Set<string>();
       const initialCats: Record<string, string> = {};
 
       merged.preview.items.forEach((item, idx) => {
         const rk = makeRowKey(item, idx);
+        if (reviewed.has(rk)) return;
         if (!item.is_duplicate && !item.in_closed_period && !item.is_possible_duplicate) {
           initialSelected.add(rk);
         }
@@ -529,14 +543,11 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
 
       const nextResolutions: Record<string, AccountResolutionDraft> = {};
       (merged.preview.detected_accounts || []).forEach((det) => {
-        if (append && accountResolutions[det.source_account_key]) {
-          nextResolutions[det.source_account_key] = accountResolutions[det.source_account_key];
-          return;
-        }
         const matched = Boolean(det.matched_account_id);
         nextResolutions[det.source_account_key] = {
           mode: matched ? "existing" : "create",
           existing_account_id: det.matched_account_id || "",
+          client_account_id: newClientId(),
           name: det.suggested_name,
           type: det.suggested_type,
           institution: det.institution || "",
@@ -545,9 +556,9 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
         };
       });
 
-      setSelectedRowKeys(initialSelected);
-      setRowCategories(initialCats);
-      setAccountResolutions(nextResolutions);
+      setSelectedRowKeys((prev) => (append ? new Set([...prev, ...initialSelected]) : initialSelected));
+      setRowCategories((prev) => (append ? { ...initialCats, ...prev } : initialCats));
+      setAccountResolutions((prev) => (append ? { ...nextResolutions, ...prev } : nextResolutions));
     } finally {
       if (uploadAbortRef.current === controller) {
         uploadAbortRef.current = null;
@@ -746,6 +757,7 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
           }
           accountsPayload.push({
             source_account_key: det.source_account_key,
+            client_account_id: draft.client_account_id,
             name: draft.name.trim(),
             type: draft.type,
             institution: draft.institution.trim() || null,
@@ -758,6 +770,8 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
 
     setIsCommitting(true);
     let totalCommitted = 0;
+    // Accounts the import has reached so far, by source key.
+    const resolvedAccountIds = new Map<string, string>();
     try {
       const itemsToCommit = chosenEntries.map(({ item, rowKey }) => {
         const effectiveCatId = getEffectiveCategory(
@@ -781,6 +795,7 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
           category_name: effectiveCatName,
           notes: item.notes || undefined,
           import_hash: item.import_hash,
+          duplicate_ordinal: item.duplicate_ordinal ?? undefined,
           source_account_key: item.source_account_key || undefined,
           account_id: hasDetectedAccounts
             ? undefined
@@ -792,6 +807,7 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
       let accountsCreatedCount = 0;
       let transfersLinkedCount = 0;
       let skippedClosedCount = 0;
+      let skippedDuplicateCount = 0;
       let lastBalance = 0;
       const latestSummaries = new Map<string, CommittedAccountSummary>();
 
@@ -809,12 +825,12 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
         accountsCreatedCount = res.accounts_created_count;
         transfersLinkedCount = res.transfers_linked_count;
         skippedClosedCount = res.skipped_closed_count ?? 0;
+        skippedDuplicateCount = res.skipped_duplicate_count ?? 0;
         lastBalance = res.new_account_balance;
         for (const acc of res.accounts || []) {
           latestSummaries.set(acc.account_id, acc);
         }
       } else {
-        const resolvedAccountIds = new Map<string, string>();
         const payloadByKey = new Map<string, IngestionAccountResolution>();
         for (const acc of accountsPayload || []) {
           payloadByKey.set(acc.source_account_key, acc);
@@ -862,6 +878,7 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
           accountsCreatedCount += res.accounts_created_count;
           transfersLinkedCount += res.transfers_linked_count;
           skippedClosedCount += res.skipped_closed_count ?? 0;
+          skippedDuplicateCount += res.skipped_duplicate_count ?? 0;
           lastBalance = res.new_account_balance;
 
           for (const acc of res.accounts || []) {
@@ -903,6 +920,10 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
         parts.push(`· ${skippedClosedCount} skipped (closed year)`);
       }
 
+      if (skippedDuplicateCount) {
+        parts.push(`· ${skippedDuplicateCount} skipped (already imported)`);
+      }
+
       setSuccessMessage(parts.join(" "));
       if (holdingsQueue.length > 0) {
         const [nextHoldings, ...remainingHoldings] = holdingsQueue;
@@ -923,6 +944,16 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
       setPropagationNote(null);
       onCommitSuccess();
     } catch (err: unknown) {
+      if (resolvedAccountIds.size > 0) {
+        // Point a retry at the accounts that now exist.
+        setAccountResolutions((prev) => {
+          const next = { ...prev };
+          for (const [key, id] of resolvedAccountIds) {
+            if (next[key]) next[key] = { ...next[key], mode: "existing", existing_account_id: id };
+          }
+          return next;
+        });
+      }
       if (totalCommitted > 0) {
         setError(
           failure(
@@ -933,6 +964,8 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
         onCommitSuccess();
       } else {
         setError(failure("Couldn't import the transactions.", err));
+        // An account may exist even though the answer never arrived.
+        if (accountsPayload?.some((acc) => acc.client_account_id)) onCommitSuccess();
       }
     } finally {
       setIsCommitting(false);
@@ -1107,6 +1140,7 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
       {/* Holdings export: positions, cash and destination */}
       {preview?.kind === "HOLDINGS" && preview.holdings && (
         <HoldingsImportReview
+          key={preview.client_key}
           holdings={preview.holdings}
           filename={preview.filename}
           fileId={preview.file_id}

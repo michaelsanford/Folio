@@ -246,6 +246,43 @@ describe("mergePreviewResults", () => {
     expect(inPmt?.potential_transfer_account_name).toBe("RBC Chequing (*8908)");
   });
 
+  it("marks a cross-file transfer only when the rows can be one", () => {
+    const merge = (
+      inType: "CREDIT_CARD" | "SAVINGS" | "MORTGAGE",
+      pairing: "ANY" | "PAYMENT" | "LOAN",
+      inCurrency = "CAD"
+    ) => {
+      const file = (key: string, type: "CHECKING" | typeof inType, amount: number, currency: string) => ({
+        filename: `${key}.csv`,
+        ok: true as const,
+        preview: makePreview({
+          detected_accounts: [
+            {
+              source_account_key: key, suggested_name: key, suggested_type: type, currency,
+              transaction_count: 1, new_count: 1, duplicates_count: 0,
+            },
+          ],
+          items: [
+            {
+              transaction_date: "2026-11-28", raw_payee: key, normalized_payee: key, amount, currency,
+              is_duplicate: false, import_hash: key, source_account_key: key, confidence_score: 1,
+              transfer_pairing: amount < 0 ? pairing : "ANY",
+            },
+          ],
+        }),
+      });
+      const res = mergePreviewResults([file("out", "CHECKING", -50, "CAD"), file("in", inType, 50, inCurrency)]);
+      return res.preview!.items.every((it) => Boolean(it.potential_transfer_account_name));
+    };
+
+    expect(merge("SAVINGS", "ANY")).toBe(true);
+    expect(merge("SAVINGS", "ANY", "USD")).toBe(false);
+    expect(merge("SAVINGS", "PAYMENT")).toBe(false);
+    expect(merge("CREDIT_CARD", "PAYMENT")).toBe(true);
+    expect(merge("CREDIT_CARD", "LOAN")).toBe(false);
+    expect(merge("MORTGAGE", "LOAN")).toBe(true);
+  });
+
   it("separates holdings previews and keeps per-file errors", () => {
     const res = mergePreviewResults([
       { filename: "broken.pdf", ok: false, error: "Bad PDF" },

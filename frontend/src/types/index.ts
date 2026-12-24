@@ -346,6 +346,12 @@ export interface ParsedTransactionItem {
   /** Dated in a closed year: the import skips it. */
   in_closed_period?: boolean;
   import_hash: string;
+  /** Which repeat of an identical row this is; sent back on import. Absent when the bank gave the row an id. */
+  duplicate_ordinal?: number | null;
+  /** How freely this row can pair as a transfer (see `mayPair`). */
+  transfer_pairing?: "ANY" | "PAYMENT" | "LOAN";
+  /** Set in the browser: identifies the row while files are added to the review. */
+  row_id?: string;
   notes?: string | null;
   source_account_key?: string | null;
   account_id?: string | null;
@@ -443,6 +449,8 @@ export interface IngestionPreviewResponse {
   kind?: "TRANSACTIONS" | "HOLDINGS";
   holdings?: HoldingsImportPreview | null;
   file_id?: string | null;
+  /** Set in the browser: identifies this upload, even of a file seen before. */
+  client_key?: string;
   filename: string;
   file_type: string;
   account_id?: string | null;
@@ -468,6 +476,8 @@ export interface ParsedRowError {
 export interface IngestionAccountResolution {
   source_account_key: string;
   existing_account_id?: string | null;
+  /** UUID for a new account; repeating it finds the account made the first time. */
+  client_account_id?: string;
   name?: string;
   type: AccountType;
   institution?: string | null;
@@ -494,6 +504,8 @@ export interface IngestionCommitResponse {
   transfers_linked_count: number;
   /** Rows dated in a closed year, left out. */
   skipped_closed_count?: number;
+  /** Rows already in the account, left out. */
+  skipped_duplicate_count?: number;
 }
 
 export interface AmortizationScheduleRow {

@@ -2,7 +2,10 @@ import re
 
 import re2
 
-from app.services.categorization.normalizer import normalize_payee
+from app.models.rule import RulePatternType
+from app.services.categorization.default_rules import DEFAULT_RULES
+from app.services.categorization.normalizer import normalize_payee, strip_payee_prefix
+from app.services.categorization.rules_engine import contains_matches
 
 GENERIC_BANK_PAYEES: frozenset[str] = frozenset(
     {
@@ -167,6 +170,54 @@ def is_generic_bank_note(notes: str | None) -> bool:
     return upper.startswith(GENERIC_BANK_PAYEE_PREFIXES)
 
 
+# Built-in CONTAINS patterns, longest first.
+_BUILT_IN_PATTERNS = sorted(
+    (r["pattern"].upper().strip() for r in DEFAULT_RULES if r["pattern_type"] == RulePatternType.CONTAINS),
+    key=len,
+    reverse=True,
+)
+# A store number or reference: "#12", "W1234", "CA*1A2B3", but not the "3" of a name.
+_REFERENCE_TOKEN_RE = re.compile(r"#|\d\D|\D\d|\d{3}")
+
+
+def _leading_words(text: str) -> str:
+    """The start of ``text`` up to its first store or reference number."""
+    words = list(re.finditer(r"\S+", text))
+    end = 0
+    for i, word in enumerate(words):
+        if i and _REFERENCE_TOKEN_RE.search(word.group()):
+            break
+        end = word.end()
+    return text[:end].rstrip(" -*#")
+
+
+def _pattern_found_in(text: str, norm: str) -> str | None:
+    """The CONTAINS pattern to learn for ``text``, which that pattern matches.
+
+    Usually the merchant's display name. When the statement does not spell it
+    that way ("OpenAI / ChatGPT" for CHATGPT SUBSCRIPTION) the statement's own
+    leading words are used, since a pattern absent from the payee would never
+    match again. When a built-in rule is about something narrower that the
+    payee also names (UBER EATS rather than UBER), its pattern is used, so the
+    lesson does not spill over to the merchant's other services.
+    """
+    pattern = norm.upper()
+    if not contains_matches(pattern, text):
+        pattern = _leading_words(strip_payee_prefix(text)).upper()
+        if (
+            sum(ch.isalpha() for ch in pattern) < 3
+            or is_generic_bank_payee(pattern)
+            or not contains_matches(pattern, text)
+        ):
+            return None
+    for built_in in _BUILT_IN_PATTERNS:
+        if len(built_in) <= len(pattern):
+            break
+        if contains_matches(pattern, built_in) and contains_matches(built_in, text):
+            return built_in
+    return pattern
+
+
 def extract_learnable_pattern(
     raw_payee: str,
     normalized_payee: str | None = None,
@@ -176,6 +227,7 @@ def extract_learnable_pattern(
 
     Generic bank labels (e.g. ``MISC PAYMENT``, ``Email Trfs``) defer to
     cleaned ``notes`` instead of creating an over-broad ``CONTAINS`` rule.
+    The pattern always matches the text it was learned from.
     Returns ``None`` when neither payee nor notes uniquely identifies a merchant.
     """
     if not raw_payee or not raw_payee.strip():
@@ -185,7 +237,8 @@ def extract_learnable_pattern(
         norm = (normalized_payee or normalize_payee(raw_payee)).strip()
         if not norm or len(norm) < 2:
             return None
-        return (norm.upper(), norm)
+        pattern = _pattern_found_in(raw_payee, norm)
+        return (pattern, norm) if pattern else None
 
     if is_generic_bank_note(notes):
         return None
@@ -195,4 +248,5 @@ def extract_learnable_pattern(
     if not norm_note or len(norm_note) < 3 or sum(1 for ch in norm_note if ch.isalpha()) < 3:
         return None
 
-    return (norm_note.upper(), norm_note)
+    pattern = _pattern_found_in(cleaned_note, norm_note)
+    return (pattern, norm_note) if pattern else None

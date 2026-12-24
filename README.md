@@ -75,6 +75,9 @@ flowchart TD
 
 - **Tier 1 — Deterministic Rules Engine**:
   - Evaluates user-defined and default rules using `EXACT`, `STARTS_WITH`, `CONTAINS`, and safe bounded `REGEX` pattern matching across both merchant payees and bank memo/notes (`Description 2`).
+  - Your own rules, written or learned, run before the built-in ones, so correcting a payee sticks. Within each group the priority decides (1 first).
+  - `CONTAINS` matches from the start of a word: `ESSO` matches `ESSO1234` but not `CAFE ESPRESSO`. A pattern of five characters or fewer must also end the word (`MOBIL` does not match `MOBILE`), apart from a plural `S` or a glued `COM`. To match inside a word, use `REGEX`.
+  - A learned pattern always comes from the statement's own wording. Accepting what a built-in rule suggested learns nothing new.
   - Prioritized by numeric rank (lower number = higher priority).
   - Matches execute in $< 1\text{ ms}$ with **100% confidence**.
   - Seeded with North American and Canadian merchant & banking patterns (transfers, Interac e-Transfers, mortgages, auto loans, credit card payments, municipal bills, bank rebates/interest, Costco, Loblaws, Metro, Hydro-Québec, Bell, Rogers, SAQ, LCBO, Petro-Canada, Tim Hortons, etc.).
@@ -200,21 +203,27 @@ Folio provides statutory tracking for Canadian tax-advantaged accounts:
   - Upload a bank export directly into an empty workspace (or select **Auto-detect from file**) to automatically detect accounts, infer Canadian account types (`CHECKING`, `SAVINGS`, `HISA`, `CREDIT_CARD`, `LINE_OF_CREDIT`, etc.) and institutions, mask account/card numbers to `*XXXX`, and review or rename accounts before committing.
   - Supports single-file multi-account exports (such as RBC CSV exports combining Chequing, Savings, Visa, MasterCard, and Royal Credit Line rows), matching existing accounts by `*XXXX` mask on subsequent re-imports, automatically pairing offsetting cross-account transfers, and propagating manual category selections to identical uncategorized rows in the import preview.
 - **Multi-File Batch Upload & Chunked Commits**:
-  - Select or drop multiple CSV, PDF, and OFX/QFX/QBO files at once (or click **Add files** during review). Files upload and preview in a bounded parallel queue (3 at a time, with progress and cancel) so batches work safely within AWS Lambda's payload and timeout limits.
+  - Select or drop multiple CSV, PDF, and OFX/QFX/QBO files at once (or click **Add files** during review, which keeps the rows, categories and accounts already chosen). Files upload and preview in a bounded parallel queue (3 at a time, with progress and cancel) so batches work safely within AWS Lambda's payload and timeout limits.
   - Previews consolidate matching accounts across files, highlight cross-file transfers, filter by account/status (`New`, `Possible duplicates`, `Duplicates`, `Closed year`), paginate large batches (100 rows per page), and commit sequentially in 500-row chunks while attributing each imported transaction to its source `StatementFile`.
+  - An import that stops partway can be retried safely: rows already saved are skipped and counted, and an account the first try created is used again instead of being made twice.
 - **CSV Auto-Detection**:
   - Auto-detects delimiters (comma, semicolon, tab), `cp1252`/UTF-8 encodings, and column layouts across major Canadian institutions (RBC, TD, BMO, Scotiabank, CIBC, Desjardins, National Bank, Tangerine, EQ Bank, Wealthsimple) and US/Global banks (`Debit`, `Credit`, `Amount`, `Description 1`, `Description 2`, `CAD$`, `USD$`).
+  - Files without a header row are read by position when the layout is clear: date, description, then amount (and balance) or debit and credit (and balance). Otherwise the upload fails with a message asking for a header row.
+  - Dates are read day first or month first for the whole file: one date such as `15/08/2026` settles it. If no date does, month first is assumed.
+  - Amounts may use English or French notation (`1,234.56`, `1 234,56`), a leading or trailing minus, parentheses, or `CR`/`DR`.
+  - A credit card file that prints purchases as positive and payments as negative is turned into money out and money in.
 - **PDF Bank Statements**:
   - Dedicated coordinate-based extraction via `pdfplumber` for **RBC PDF statements** across Personal Banking/Chequing, Personal Savings (eSavings/HISA, Leo's Young Savers), Visa & MasterCard (sidebar-isolated, FX notes preserved, payment/purchase sign-normalized), and Royal Credit Line (memo `Interest/Fees/Insurance` column skipped to match RBC CSV exports and avoid double-counting chequing-debited interest; annual summaries yield 0 rows cleanly).
-  - Tabular transaction and text pattern extraction fallback using `pdfplumber` for other banks.
+  - Tabular transaction and text pattern extraction fallback using `pdfplumber` for other banks. A running balance column is told apart from the amount and used to work out which way the money went; otherwise the account type and the statement's own signs decide. Dated lines without a readable amount are listed as skipped rows.
 - **OFX / QFX / QBO Formats**:
-  - Direct ingestion of bank export formats via `ofxtools`, including statement currency (`CURDEF`) and account metadata detection.
+  - Direct ingestion of bank export formats via `ofxtools`, including statement currency (`CURDEF`) and account metadata detection. Each row keeps the calendar date printed in the file, whatever its time zone.
 - **Zero-Duplicate Import Engine**:
   - Deterministic SHA-256 fingerprinting per transaction:
     $$\text{SHA-256}(\text{account\_id} \mid \text{date} \mid \text{amount\_cents} \mid \text{raw\_payee})$$
   - Filters out exact duplicate rows across overlapping statement imports (and across files within the same batch).
   - Flags non-exact matches sharing the same `(account_id, date, amount_cents)` as **Possible duplicate** (deselected by default in the review table) to catch overlapping PDF ↔ CSV imports where merchant wording differs slightly.
-  - Identical rows within one statement (two coffees on the same day for the same amount) are kept as separate transactions: the second and later occurrences get an occurrence number appended to the fingerprint, and the first keeps the original fingerprint so earlier imports still de-duplicate.
+  - Identical rows within one statement (two coffees on the same day for the same amount) are kept as separate transactions: the second and later occurrences get an occurrence number appended to the fingerprint, and the first keeps the original fingerprint so earlier imports still de-duplicate. The occurrence number travels with the row, so importing only the second coffee of an overlapping export works.
+- **Transfer Pairing**: Opposite amounts in two accounts within 3 days are paired when they share a currency and nothing says otherwise. A row categorized as income or spending is paired only if it reads as a transfer, or as a payment arriving on a card or loan; loan payments pair whatever their category.
 - **Unreadable Rows**: Rows whose date or amount cannot be read are skipped and listed in the import preview ("N rows skipped because they couldn't be read") instead of being imported with a guessed date.
 - **Upload Storage & Size**: Statement files are limited to `FOLIO_MAX_UPLOAD_MB` (25 MB by default, 4 MB on AWS) per file. Uploaded statements are **never stored in S3** (S3 is used solely for closed-year cold archives). On AWS Lambda, uploads are ephemeral and discarded immediately after parsing—only the `StatementFile` metadata record is saved in Aurora DSQL. On local/Docker installs, a SHA-256-deduped copy is kept under `backend/data/uploads/` until removed via `DELETE /api/ingestion/statement-files/{id}`. See [Limits](#limits).
 

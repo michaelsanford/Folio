@@ -935,3 +935,106 @@ describe("IngestionWorkspace multi-file, possible duplicates, pagination and chu
     expect(screen.getByText(/Imported 550 transactions.*3 transfers paired/)).toBeDefined();
   });
 });
+
+describe("IngestionWorkspace retries and added files", () => {
+  beforeEach(() => vi.resetAllMocks());
+
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+  const file = (count: number, prefix: string, date = "2026-01-05"): IngestionPreviewResponse => ({
+    file_id: null,
+    filename: `${prefix}.csv`,
+    file_type: "CSV",
+    total_parsed: count,
+    duplicates_count: 0,
+    new_count: count,
+    detected_accounts: [
+      {
+        source_account_key: "acct", suggested_name: "Example Chequing", suggested_type: "CHECKING",
+        account_number_mask: "*8908", currency: "CAD", transaction_count: count, new_count: count, duplicates_count: 0,
+      },
+    ],
+    items: Array.from({ length: count }, (_, i) => ({
+      transaction_date: date, raw_payee: `${prefix} ${i}`, normalized_payee: `${prefix} ${i}`, amount: -(i + 1),
+      currency: "CAD", is_duplicate: false, import_hash: `${prefix}-${i}`, duplicate_ordinal: i % 2,
+      source_account_key: "acct", confidence_score: 0.8,
+    })),
+  });
+
+  const committed = (count: number, created: boolean, extra = {}) => ({
+    committed_count: count, account_id: "new-id", new_account_balance: 0, accounts_created_count: created ? 1 : 0,
+    accounts: [
+      {
+        account_id: "new-id", account_name: "Example Chequing", account_type: "CHECKING" as const, created,
+        committed_count: count, new_account_balance: 0, source_account_key: "acct",
+      },
+    ],
+    transfers_linked_count: 0,
+    ...extra,
+  });
+
+  const open = (preview: IngestionPreviewResponse) => {
+    vi.mocked(api.uploadStatementPreview).mockResolvedValueOnce(preview);
+    const { container } = render(
+      <IngestionWorkspace accounts={[]} categories={mockCategories} onCommitSuccess={vi.fn()} />
+    );
+    fireEvent.change(container.querySelector('input[type="file"]') as HTMLInputElement, {
+      target: { files: [new File(["x"], preview.filename)] },
+    });
+    return container;
+  };
+
+  it("retries into the account the first part created, and reports repeats", async () => {
+    open(file(501, "SHOP"));
+    vi.mocked(api.commitIngestionBatch)
+      .mockResolvedValueOnce(committed(500, true))
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(committed(0, false, { skipped_duplicate_count: 500 }))
+      .mockResolvedValueOnce(committed(1, false));
+
+    fireEvent.click(await screen.findByRole("button", { name: /Import 501/ }));
+    await screen.findByText(/Saved 500 transactions before stopping/);
+    fireEvent.click(screen.getByRole("button", { name: /Import 501/ }));
+    await screen.findByText(/Imported 1 transactions.*500 skipped \(already imported\)/);
+
+    const calls = vi.mocked(api.commitIngestionBatch).mock.calls.map(([req]) => req);
+    expect(calls[0].accounts?.[0].client_account_id).toMatch(UUID);
+    expect(calls[2].accounts?.[0].existing_account_id).toBe("new-id");
+    expect(calls[0].items.slice(0, 2).map((it) => it.duplicate_ordinal)).toEqual([0, 1]);
+  });
+
+  it("sends the same account id again when the answer was lost", async () => {
+    open(file(1, "SHOP"));
+    vi.mocked(api.commitIngestionBatch)
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(committed(1, false));
+
+    fireEvent.click(await screen.findByRole("button", { name: /Import 1/ }));
+    await screen.findByText(/Couldn't import the transactions/);
+    fireEvent.click(screen.getByRole("button", { name: /Import 1/ }));
+    await screen.findByText(/Imported 1 transactions/);
+
+    const [first, second] = vi.mocked(api.commitIngestionBatch).mock.calls.map(([req]) => req.accounts?.[0]);
+    expect(first?.client_account_id).toMatch(UUID);
+    expect(second?.client_account_id).toBe(first?.client_account_id);
+  });
+
+  it("keeps deselected rows and chosen accounts when files are added", async () => {
+    const container = open(file(2, "FIRST"));
+    await screen.findByRole("button", { name: /Import 2/ });
+    fireEvent.change(screen.getByLabelText("Account name for Example Chequing"), { target: { value: "My account" } });
+    fireEvent.click(screen.getAllByRole("checkbox", { name: /FIRST 0/ })[0]);
+    await screen.findByRole("button", { name: /Import 1/ });
+
+    // Newer rows sort above the ones already reviewed.
+    vi.mocked(api.uploadStatementPreview).mockResolvedValueOnce(file(2, "SECOND", "2026-02-05"));
+    const inputs = container.querySelectorAll('input[type="file"]');
+    fireEvent.change(inputs[inputs.length - 1], { target: { files: [new File(["x"], "second.csv")] } });
+    vi.mocked(api.commitIngestionBatch).mockResolvedValue(committed(3, true));
+    fireEvent.click(await screen.findByRole("button", { name: /Import 3/ }));
+    await waitFor(() => expect(api.commitIngestionBatch).toHaveBeenCalled());
+    const [req] = vi.mocked(api.commitIngestionBatch).mock.calls[0];
+    expect(req.items.map((it) => it.raw_payee)).toEqual(["SECOND 0", "SECOND 1", "FIRST 1"]);
+    expect(req.accounts?.[0].name).toBe("My account");
+  });
+});

@@ -27,8 +27,13 @@ from app.services.ingestion.deduplication import (
 )
 from app.services.ingestion.preview_common import (
     HashSequencer,
+    PrintedAmount,
+    StatementFormatError,
     classify_preview_items,
+    infer_day_first,
+    parse_printed_amount,
     parse_statement_date,
+    resolve_printed_signs,
     row_error,
 )
 from app.services.categorization.normalizer import normalize_payee
@@ -38,35 +43,10 @@ from app.services.categorization.transfer_matcher import (
 )
 
 
-def clean_amount_str(val: str) -> float:
-    """Converts raw string like '$1,234.56', '(50.00)', '-19.47', or '1 234,56 $' to a float."""
-    if not val or not val.strip():
-        return 0.0
-    cleaned = val.strip()
-
-    # Guard: If value looks like a date (e.g. 6/27/2026 or 2026-06-27), do NOT parse as amount
-    if re.search(r"^\d{1,4}[/\-\.]\d{1,2}[/\-\.]\d{1,4}$", cleaned):
-        return 0.0
-
-    is_negative = False
-    if cleaned.startswith("(") and cleaned.endswith(")"):
-        is_negative = True
-        cleaned = cleaned[1:-1].strip()
-
-    # Handle French/European decimal comma: e.g. "19,47" or "-1 234,56"
-    if "," in cleaned and "." not in cleaned:
-        cleaned = cleaned.replace(",", ".")
-    elif "," in cleaned and "." in cleaned:
-        # e.g. "1,234.56" -> remove thousands comma
-        cleaned = cleaned.replace(",", "")
-
-    # Strip currency symbols and whitespace
-    cleaned = re.sub(r"[^\d\.\-]", "", cleaned)
-    try:
-        amt = float(cleaned)
-        return -amt if is_negative and amt > 0 else amt
-    except ValueError:
-        return 0.0
+def clean_amount_str(val: str | None) -> float | None:
+    """'$1,234.56', '(50.00)', '-19.47' or '1 234,56 $' as a float; 0 when blank, None when unreadable."""
+    amount = parse_printed_amount(val)
+    return amount.value if amount is not None else None
 
 
 def _decode_csv_bytes(content: str | bytes) -> str:
@@ -283,30 +263,144 @@ def _extract_row_notes(
     return combined or None
 
 
-def _extract_row_amount(row: dict[str | None, str], mapping: CsvColumnMapping) -> tuple[float, str]:
-    amount = 0.0
-    row_currency = settings.DEFAULT_CURRENCY
+class _UnreadableAmount(ValueError):
+    def __init__(self, column: str, raw: str):
+        super().__init__(raw)
+        self.column = column
+        self.raw = raw
+
+
+def _extract_row_amount(row: dict[str | None, str], mapping: CsvColumnMapping) -> tuple[PrintedAmount, str]:
+    """The row's amount and currency; raises ``_UnreadableAmount`` for text that is not an amount."""
+
+    def read(column: str) -> PrintedAmount:
+        raw = (row.get(column) or "").strip()
+        printed = parse_printed_amount(raw)
+        if printed is None:
+            raise _UnreadableAmount(column, raw)
+        return printed
 
     if "CAD$" in row or "USD$" in row:
-        val_cad = (row.get("CAD$") or "").strip()
-        val_usd = (row.get("USD$") or "").strip()
-        if val_cad:
-            amount = clean_amount_str(val_cad)
-            row_currency = "CAD"
-        elif val_usd:
-            amount = clean_amount_str(val_usd)
-            row_currency = "USD"
-    elif mapping.amount_column and mapping.amount_column in row:
-        amount = clean_amount_str(row.get(mapping.amount_column) or "")
-    elif mapping.debit_column and mapping.credit_column:
-        debit = abs(clean_amount_str(row.get(mapping.debit_column) or "0"))
-        credit = abs(clean_amount_str(row.get(mapping.credit_column) or "0"))
-        if debit > 0:
-            amount = -debit
-        elif credit > 0:
-            amount = credit
+        for column, currency in (("CAD$", "CAD"), ("USD$", "USD")):
+            if (row.get(column) or "").strip():
+                return read(column), currency
+        return PrintedAmount(0.0), settings.DEFAULT_CURRENCY
 
-    return amount, row_currency
+    amount = PrintedAmount(0.0)
+    if mapping.amount_column and mapping.amount_column in row:
+        amount = read(mapping.amount_column)
+    elif mapping.debit_column or mapping.credit_column:
+        debit = abs(read(mapping.debit_column).value) if mapping.debit_column else 0.0
+        credit = abs(read(mapping.credit_column).value) if mapping.credit_column else 0.0
+        amount = PrintedAmount(-debit if debit else credit)
+    return amount, settings.DEFAULT_CURRENCY
+
+
+_CsvRow = tuple[str, str, str, datetime, str, str | None, float, str]
+
+
+def _settle_signs(
+    db: Session,
+    rows: list[_CsvRow],
+    printed: list[PrintedAmount] | None,
+    account_type: AccountType | None,
+    account_id: str | None,
+) -> list[_CsvRow]:
+    """Give one account's rows their cash-flow sign (``resolve_printed_signs``).
+
+    ``printed`` is None when the columns already say which way the money went.
+    A file that was partly imported as printed keeps being read that way, so
+    that its rows still de-duplicate.
+    """
+    if printed is None:
+        return rows
+    amounts = resolve_printed_signs(
+        [(amount, row[4]) for amount, row in zip(printed, rows, strict=True)],
+        owes_money=account_type == AccountType.CREDIT_CARD,
+        unsigned_is_outflow=False,
+    )
+    changed = [i for i, row in enumerate(rows) if amounts[i] != row[6]]
+    if not changed:
+        return rows
+    if account_id:
+        sequencer = HashSequencer()
+        as_printed = [sequencer.next_hash(account_id, row[2], row[6], row[4]) for row in rows]
+        if check_existing_duplicates(db, account_id, [as_printed[i] for i in changed]):
+            return rows
+    return [(*row[:6], amount, row[7]) for row, amount in zip(rows, amounts, strict=True)]
+
+
+_DATE_CELL_RE = re.compile(
+    r"^(?:\d{1,4}[/\-.]\d{1,2}[/\-.]\d{1,4}|\d{8}|\d{1,2}[/\-]\d{1,2}"
+    r"|\d{1,2}[\s\-]?[^\W\d_]{3,9}\.?(?:[\s\-,]*\d{2,4})?|[^\W\d_]{3,9}\.?\s*\d{1,2}(?:,?\s*\d{2,4})?)"
+    r"(?:[T\s]\d{1,2}:\d{2}.*)?$"
+)
+_CARD_NUMBER_RE = re.compile(r"^[\d*xX\s\-]*[*xX]{2,}[\d*xX\s\-]*\d{3,4}$")
+
+
+def _is_date_cell(cell: str, day_first: bool) -> bool:
+    if not _DATE_CELL_RE.match(cell):
+        return False
+    try:
+        parse_statement_date(cell, clock.today(), day_first)
+    except (ValueError, OverflowError):
+        return False
+    return True
+
+
+def _headerless_columns(rows: list[list[str]]) -> list[str]:
+    """Column names for a file whose first row is already a transaction.
+
+    The layouts recognised are date,
+    description, then amount[, balance] or debit, credit[, balance], with an
+    optional masked card number last. Anything else raises: a guess would turn
+    income into spending.
+    """
+    rows = [[cell.strip() for cell in row] for row in rows if any(cell.strip() for cell in row)]
+    day_first = infer_day_first(cell for row in rows for cell in row[:1])
+
+    width = max(len(row) for row in rows)
+    columns = [[row[i] if i < len(row) else "" for row in rows] for i in range(width)]
+    while columns and not any(columns[-1]):
+        columns.pop()
+    card = len(columns) > 3 and all(_CARD_NUMBER_RE.match(cell) for cell in columns[-1] if cell)
+    if card:
+        columns.pop()
+
+    def is_money(column: list[str]) -> bool:
+        return all(parse_printed_amount(cell) is not None for cell in column)
+
+    names: list[str] | None = None
+    if (
+        3 <= len(columns) <= 5
+        and all(_is_date_cell(cell, day_first) for cell in columns[0])
+        and any(ch.isalpha() for cell in columns[1] for ch in cell)
+        and not is_money(columns[1])
+        and all(map(is_money, columns[2:]))
+    ):
+        first, second = columns[2], columns[3] if len(columns) > 3 else []
+        one_of_two = bool(second) and all(bool(a) != bool(b) for a, b in zip(first, second, strict=True))
+        if len(columns) == 3 and all(first):
+            names = ["Amount"]
+        elif len(columns) == 4 and one_of_two:
+            names = ["Debit", "Credit"]
+        elif len(columns) == 4 and all(first) and all(second):
+            names = ["Amount", "Balance"]
+        elif len(columns) == 5 and (one_of_two or _one_is_zero(first, second)):
+            names = ["Debit", "Credit", "Balance"]
+    if names is None:
+        raise StatementFormatError(
+            "This file has no header row and its columns couldn't be told apart. "
+            "Add a first row that names them, such as Date, Description, Amount, and try again."
+        )
+    return ["Date", "Description", *names, *(["Card number"] if card else [])]
+
+
+def _one_is_zero(first: list[str], second: list[str]) -> bool:
+    """Debit and credit columns that print 0.00 instead of leaving a cell blank."""
+    return all(
+        (clean_amount_str(a) == 0) != (clean_amount_str(b) == 0) for a, b in zip(first, second, strict=True)
+    )
 
 
 def parse_csv_content(
@@ -346,43 +440,64 @@ def parse_csv_content(
     except Exception:
         delimiter = ","
 
-    reader = csv.DictReader(lines, delimiter=delimiter)
+    # A file may start straight with a transaction: name its columns by position.
+    headerless = None
+    first_row = [cell.strip() for cell in next(csv.reader(lines, delimiter=delimiter), [])]
+    if custom_mapping is None and any(_is_date_cell(c, True) or _is_date_cell(c, False) for c in first_row):
+        headerless = _headerless_columns(list(csv.reader(lines, delimiter=delimiter)))
+    reader = csv.DictReader(lines, fieldnames=headerless, delimiter=delimiter)
     fieldnames = reader.fieldnames or []
 
     mapping = custom_mapping or auto_detect_csv_columns(fieldnames)
+    if headerless:
+        mapping.has_header = False
     cheque_col = next((c for c in fieldnames if c and "cheque" in c.lower()), None)
 
-    extracted_rows: list[tuple[str, str, str, datetime, str, str | None, float, str]] = []
+    extracted_rows: list[_CsvRow] = []
+    printed: list[PrintedAmount] = []
     row_errors: list[ParsedRowError] = []
     today = clock.today()
-    for row in reader:
+    rows = [(reader.line_num, row) for row in reader]
+    day_first = infer_day_first((row.get(mapping.date_column) or "") for _, row in rows)
+    for line_num, row in rows:
         raw_date_str = (row.get(mapping.date_column) or "").strip()
         raw_payee = (row.get(mapping.payee_column) or "").strip()
         if not raw_date_str or not raw_payee:
             continue
 
         try:
-            dt = parse_statement_date(raw_date_str, today)
+            dt = parse_statement_date(raw_date_str, today, day_first)
             iso_date = dt.strftime("%Y-%m-%d")
         except (ValueError, OverflowError):
             # Reported, not guessed: a row stamped with today's date (or quietly
             # dropped) corrupts the ledger without anyone noticing.
             row_errors.append(
-                row_error(reader.line_num, mapping.date_column, raw_date_str, "Unrecognized transaction date")
+                row_error(line_num, mapping.date_column, raw_date_str, "Unrecognized transaction date")
             )
             continue
 
         raw_type = (row.get(mapping.account_type_column) or "").strip() if mapping.account_type_column else ""
         raw_number = (row.get(mapping.account_number_column) or "").strip() if mapping.account_number_column else ""
         row_notes = _extract_row_notes(row, mapping, raw_payee, cheque_col)
-        amount, row_currency = _extract_row_amount(row, mapping)
+        try:
+            amount, row_currency = _extract_row_amount(row, mapping)
+        except _UnreadableAmount as exc:
+            row_errors.append(row_error(line_num, exc.column, exc.raw, "Unrecognized amount"))
+            continue
 
-        extracted_rows.append((raw_type, raw_number, iso_date, dt, raw_payee, row_notes, amount, row_currency))
+        printed.append(amount)
+        extracted_rows.append(
+            (raw_type, raw_number, iso_date, dt, raw_payee, row_notes, amount.value, row_currency)
+        )
+
+    # Only a single amount column leaves the direction to be worked out.
+    one_amount_column = mapping.amount_column in fieldnames and not {"CAD$", "USD$"} & set(fieldnames)
+    signs_to_settle = printed if one_amount_column else None
 
     if account_id is not None:
-        preview = _build_single_account_csv_preview(db, account_id, filename, extracted_rows)
+        preview = _build_single_account_csv_preview(db, account_id, filename, extracted_rows, signs_to_settle)
     else:
-        preview = _build_auto_detected_csv_preview(db, filename, fieldnames, extracted_rows)
+        preview = _build_auto_detected_csv_preview(db, filename, fieldnames, extracted_rows, signs_to_settle)
     preview.row_errors = row_errors
     return preview
 
@@ -391,11 +506,15 @@ def _build_single_account_csv_preview(
     db: Session,
     account_id: str,
     filename: str,
-    extracted_rows: list[tuple[str, str, str, datetime, str, str | None, float, str]],
+    extracted_rows: list[_CsvRow],
+    printed: list[PrintedAmount] | None = None,
 ) -> IngestionPreviewResponse:
     target_account = db.query(Account).filter(Account.id == account_id).first()
     account_type_str = target_account.type.value if target_account else None
     account_label = target_account.name if target_account else None
+    extracted_rows = _settle_signs(
+        db, extracted_rows, printed, target_account.type if target_account else None, account_id
+    )
 
     parsed_items: list[ParsedTransactionItem] = []
     hashes: list[str] = []
@@ -404,7 +523,7 @@ def _build_single_account_csv_preview(
     transfer_rows: list[tuple[str, datetime, float]] = []
 
     for _, _, iso_date, dt, raw_payee, row_notes, amount, row_currency in extracted_rows:
-        item_hash = sequencer.next_hash(account_id, iso_date, amount, raw_payee)
+        item_hash, ordinal = sequencer.next_entry(account_id, iso_date, amount, raw_payee)
         hashes.append(item_hash)
         transfer_rows.append((account_id, dt, amount))
 
@@ -417,14 +536,16 @@ def _build_single_account_csv_preview(
                 currency=row_currency,
                 is_duplicate=False,
                 import_hash=item_hash,
+                duplicate_ordinal=ordinal,
                 notes=row_notes,
                 account_id=account_id,
                 account_label=account_label,
             )
         )
 
-    apply_potential_transfers(db, parsed_items, transfer_rows)
-    classify_preview_items(db, parsed_items, [account_type_str] * len(parsed_items))
+    account_types = [account_type_str] * len(parsed_items)
+    classify_preview_items(db, parsed_items, account_types)
+    apply_potential_transfers(db, parsed_items, transfer_rows, account_types)
 
     existing_hashes = check_existing_duplicates(db, account_id, hashes)
     duplicates_count = 0
@@ -463,7 +584,8 @@ def _build_auto_detected_csv_preview(
     db: Session,
     filename: str,
     fieldnames: list[str],
-    extracted_rows: list[tuple[str, str, str, datetime, str, str | None, float, str]],
+    extracted_rows: list[_CsvRow],
+    printed: list[PrintedAmount] | None = None,
 ) -> IngestionPreviewResponse:
     has_account_columns = any(raw_type or raw_number for raw_type, raw_number, *_ in extracted_rows)
     existing_accounts = db.query(Account).all()
@@ -540,6 +662,21 @@ def _build_auto_detected_csv_preview(
             matched_account_name=matched.name if matched else None,
         )
 
+    if printed is not None:
+        settled = list(extracted_rows)
+        for key, acc_preview in detected_map.items():
+            indexes = [i for i, row_key in enumerate(row_group_keys) if row_key == key]
+            group = _settle_signs(
+                db,
+                [extracted_rows[i] for i in indexes],
+                [printed[i] for i in indexes],
+                acc_preview.suggested_type,
+                acc_preview.matched_account_id,
+            )
+            for i, row in zip(indexes, group, strict=True):
+                settled[i] = row
+        extracted_rows = settled
+
     parsed_items: list[ParsedTransactionItem] = []
     account_types: list[str | None] = []
     transfer_rows: list[tuple[str, datetime, float]] = []
@@ -550,7 +687,7 @@ def _build_auto_detected_csv_preview(
         acc_preview = detected_map[key]
         matched_id = acc_preview.matched_account_id
         hash_scope = matched_id if matched_id else key
-        item_hash = sequencer.next_hash(hash_scope, iso_date, amount, raw_payee)
+        item_hash, ordinal = sequencer.next_entry(hash_scope, iso_date, amount, raw_payee)
 
         if matched_id:
             hashes_by_matched_account.setdefault(matched_id, []).append(item_hash)
@@ -566,6 +703,7 @@ def _build_auto_detected_csv_preview(
                 currency=row_currency,
                 is_duplicate=False,
                 import_hash=item_hash,
+                duplicate_ordinal=ordinal,
                 notes=row_notes,
                 source_account_key=key,
                 account_id=matched_id,
@@ -574,8 +712,8 @@ def _build_auto_detected_csv_preview(
         )
         account_types.append(acc_preview.suggested_type.value)
 
-    apply_potential_transfers(db, parsed_items, transfer_rows)
     classify_preview_items(db, parsed_items, account_types)
+    apply_potential_transfers(db, parsed_items, transfer_rows, account_types)
 
     # Batch duplicate lookup per matched existing account
     existing_hashes_by_account: dict[str, set[str]] = {
@@ -606,7 +744,11 @@ def _build_auto_detected_csv_preview(
 
     detected_accounts = list(detected_map.values())
     if len(detected_accounts) > 1:
-        annotate_in_batch_transfers(parsed_items, account_labels)
+        annotate_in_batch_transfers(
+            parsed_items,
+            account_labels,
+            account_types={key: det.suggested_type for key, det in detected_map.items()},
+        )
 
     _apply_transfer_category_fallback(
         db,
