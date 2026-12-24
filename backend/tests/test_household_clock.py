@@ -99,7 +99,7 @@ def test_household_amount_converts_only_foreign_currencies():
     rates = {"USD": 1.40}
     assert household_amount_cents(100_000, "USD", rates) == 140_000
     assert household_amount_cents(100_000, "CAD", rates) == 100_000
-    assert household_amount_cents(100_000, "EUR", rates) == 100_000
+    assert household_amount_cents(100_000, "EUR", rates) == 0
 
 
 def test_usd_account_with_a_stored_rate_converts(client, db_session):
@@ -117,17 +117,17 @@ def test_usd_account_with_a_stored_rate_converts(client, db_session):
     assert forecast["starting_balance"] == pytest.approx(forecast_base + 1400.0)
 
 
-def test_usd_account_without_a_rate_is_kept_and_reported(client, db_session):
+def test_usd_account_without_a_rate_is_left_out_and_reported(client, db_session):
     base = client.get("/api/analytics/dashboard").json()
     forecast_base = client.get("/api/budgets/forecast/cash-flow").json()["starting_balance"]
     _usd_account(db_session)
     assert db_session.query(FxRate).count() == 0
 
     body = client.get("/api/analytics/dashboard").json()
-    assert body["total_assets"] == pytest.approx(base["total_assets"] + 1000.0)
+    assert body["total_assets"] == pytest.approx(base["total_assets"])
     assert body["unconverted_currencies"] == ["USD"]
     forecast = client.get("/api/budgets/forecast/cash-flow").json()
-    assert forecast["starting_balance"] == pytest.approx(forecast_base + 1000.0)
+    assert forecast["starting_balance"] == pytest.approx(forecast_base)
     assert forecast["unconverted_currencies"] == ["USD"]
 
 

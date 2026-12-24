@@ -1,22 +1,38 @@
-from datetime import datetime
+import re
+from collections import defaultdict
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
+
+from dateutil.relativedelta import relativedelta
 from sqlalchemy import func
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased, selectinload
+
 from app.core import clock
+from app.core.category_style import DEFAULT_COLOR
 from app.core.money import from_cents
 from app.models.account import Account, AccountType
 from app.models.category import Category, CategoryType
 from app.models.household import HouseholdMember
+from app.models.investment import InvestmentActivity, InvestmentActivityType
 from app.models.transaction import Transaction, TransactionSplit
-from app.core.category_style import DEFAULT_COLOR
 from app.schemas.goal import (
     CraLimitInfo,
     CraSummaryResponse,
     EmergencyFundCalcResponse,
     EmergencyFundCategoryBreakdown,
 )
+from app.services.analytics.classification import split_kind_case
+from app.services.fx import household_amount_cents, load_rates, unconverted
 
 # Official CRA annual statutory contribution limits
 TFSA_ANNUAL_LIMITS = {
+    **dict.fromkeys(range(2009, 2013), 5000.0),
+    **dict.fromkeys(range(2013, 2015), 5500.0),
+    2015: 10000.0,
+    **dict.fromkeys(range(2016, 2019), 5500.0),
+    **dict.fromkeys(range(2019, 2023), 6000.0),
     2023: 6500.0,
     2024: 7000.0,
     2025: 7000.0,
@@ -26,6 +42,16 @@ TFSA_ANNUAL_LIMITS = {
 
 FHSA_ANNUAL_LIMIT = 8000.0
 FHSA_LIFETIME_LIMIT = 40000.0
+# Unused FHSA room carries forward, up to one year's worth.
+FHSA_MAX_CARRY_FORWARD = 8000.0
+
+
+def tfsa_limit_for(year: int) -> float:
+    """The TFSA dollar limit of ``year``: none before 2009, when it began, and
+    the newest published one for years past the table."""
+    if year < min(TFSA_ANNUAL_LIMITS):
+        return 0.0
+    return TFSA_ANNUAL_LIMITS.get(year, TFSA_ANNUAL_LIMITS[max(TFSA_ANNUAL_LIMITS)])
 
 
 def calculate_emergency_fund(
@@ -38,50 +64,52 @@ def calculate_emergency_fund(
     Computes household emergency fund target based on trailing actual expenditures.
     Supports hypothetical discretionary exclusions (e.g., removing Dining, Shopping,
     and Travel to model a lean survival emergency fund).
+
+    Counts the last ``lookback_months`` complete months: the one in progress
+    would add spending without adding a month to divide by. What is spending
+    is decided as on the dashboard (``split_kind_case``), so transfers and
+    income are left out; a category refunded more than it cost is too.
     """
     excluded_set = set(excluded_category_ids or [])
-    today = clock.today()
+    end = clock.now_local_naive().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    kind = split_kind_case().label("kind")
 
-    # Lookback boundary
-    # Go back `lookback_months`
-    start_year = today.year
-    start_month = today.month - lookback_months
-    while start_month <= 0:
-        start_month += 12
-        start_year -= 1
-    start_date = datetime(start_year, start_month, 1)
-
-    # Fetch spending by category over the lookback window
-    # Exclude internal transfers
-    query = (
-        db.query(
-            TransactionSplit.category_id,
-            Category.name,
-            Category.color,
-            Category.type,
+    rows = [
+        row
+        for row in db.query(
+            kind,
+            Account.currency.label("currency"),
+            TransactionSplit.category_id.label("category_id"),
+            Category.name.label("name"),
+            Category.color.label("color"),
             func.sum(TransactionSplit.amount_cents).label("total_cents"),
         )
         .join(Transaction, TransactionSplit.transaction_id == Transaction.id)
+        .join(Account, Transaction.account_id == Account.id)
         .outerjoin(Category, TransactionSplit.category_id == Category.id)
         .filter(
-            Transaction.transaction_date >= start_date,
-            Transaction.transaction_date <= clock.now_local_naive(),
-            Transaction.transfer_transaction_id.is_(None),  # Exclude transfers
+            Transaction.transaction_date >= end - relativedelta(months=lookback_months),
+            Transaction.transaction_date < end,
         )
-        .group_by(TransactionSplit.category_id, Category.name, Category.color, Category.type)
-    )
+        .group_by(kind, Account.currency, TransactionSplit.category_id, Category.name, Category.color)
+        .all()
+        if row.kind == "EXPENSE"
+    ]
+    rates = load_rates(db)
+    spent_by_category: dict[tuple[str | None, str | None, str | None], int] = defaultdict(int)
+    for row in rows:
+        # Expenses are negative cents; report them as positive spending.
+        spent_by_category[(row.category_id, row.name, row.color)] -= household_amount_cents(
+            row.total_cents or 0, row.currency, rates
+        )
 
-    rows = query.all()
     categories_breakdown: list[EmergencyFundCategoryBreakdown] = []
     included_cents = 0
     total_spent_cents = 0
 
-    for cat_id, cat_name, cat_color, cat_type, total_cents in rows:
-        if cat_type == CategoryType.INCOME or cat_type == CategoryType.TRANSFER:
+    for (cat_id, cat_name, cat_color), spent_cents in spent_by_category.items():
+        if spent_cents <= 0:
             continue
-
-        # Expenses are negative cents; make positive for spend magnitude
-        spent_cents = abs(total_cents or 0)
         total_spent_cents += spent_cents
         is_excl = (cat_id in excluded_set) if cat_id else False
 
@@ -123,6 +151,143 @@ def calculate_emergency_fund(
         monthly_average_total_expense=avg_total,
         category_breakdown=categories_breakdown,
         excluded_category_ids=list(excluded_set),
+        unconverted_currencies=unconverted((row.currency for row in rows), rates),
+    )
+
+
+# How the money that a registered account earns is worded on a statement, for
+# rows nobody has categorized yet.
+_EARNED_IN_ACCOUNT = re.compile(
+    r"\b(div|dividends?|dividendes?|interest|int[ée]r[êe]ts?|distributions?|coupon|drip|reinvest\w*"
+    r"|sell|sold|sale|vente|matur\w*|redemption|redeemed|rachat|refund|rebate)\b",
+    re.IGNORECASE,
+)
+
+# An activity typed in by hand and the statement row for it can be a few days apart.
+_SAME_EVENT = timedelta(days=5)
+
+
+@dataclass(frozen=True)
+class _Contribution:
+    account_id: str
+    day: date
+    cents: int
+
+
+def _contributions(db: Session, account_ids: Collection[str], through: date) -> list[_Contribution]:
+    """Money put into these accounts (one person's, all of one type) up to ``through``.
+
+    An account is tracked by its transactions, by its investment activity, or
+    by both, so the same deposit can be recorded twice. Every positive
+    transaction is judged once:
+
+    - linked as a transfer from another of ``account_ids``: moving money
+      between your own accounts of one type is not a contribution;
+    - matched by a CONTRIBUTION activity (same account and amount, a few days
+      apart): a contribution, and the activity is not counted again;
+    - otherwise the parts left uncategorized or filed as a transfer are, so a
+      deposit counts whether or not it was linked or categorized. Dividends,
+      interest and other income or expense categories are not, nor is an
+      uncategorized row that matches a recorded sale or dividend or is worded
+      like one.
+
+    CONTRIBUTION activities with no transaction of their own are added.
+    """
+    ids = list(account_ids)
+    last_moment = datetime.combine(through + _SAME_EVENT, time.max)
+    partner = aliased(Transaction)
+    rows = (
+        db.query(
+            Transaction.id,
+            Transaction.account_id,
+            Transaction.transaction_date,
+            Transaction.raw_payee,
+            Transaction.amount_cents,
+            partner.account_id.label("from_account_id"),
+            TransactionSplit.amount_cents.label("split_cents"),
+            TransactionSplit.category_id,
+            Category.type.label("category_type"),
+        )
+        .outerjoin(partner, partner.id == Transaction.transfer_transaction_id)
+        .outerjoin(TransactionSplit, TransactionSplit.transaction_id == Transaction.id)
+        .outerjoin(Category, TransactionSplit.category_id == Category.id)
+        .filter(
+            Transaction.account_id.in_(ids),
+            Transaction.amount_cents > 0,
+            Transaction.transaction_date <= last_moment,
+        )
+        .order_by(Transaction.transaction_date, Transaction.id)
+        .all()
+    )
+    by_transaction: dict[str, list] = {}
+    for row in rows:
+        by_transaction.setdefault(row.id, []).append(row)
+
+    # Recorded activity still to be matched with a transaction, oldest first.
+    deposits: dict[tuple[str, int], list[date]] = defaultdict(list)
+    earnings: dict[tuple[str, int], list[date]] = defaultdict(list)
+    for account_id, kind, day, cents in (
+        db.query(
+            InvestmentActivity.account_id,
+            InvestmentActivity.type,
+            InvestmentActivity.trade_date,
+            InvestmentActivity.amount_cents,
+        )
+        .filter(
+            InvestmentActivity.account_id.in_(ids),
+            InvestmentActivity.amount_cents > 0,
+            InvestmentActivity.trade_date <= through + _SAME_EVENT,
+        )
+        .order_by(InvestmentActivity.trade_date)
+    ):
+        if kind == InvestmentActivityType.CONTRIBUTION:
+            deposits[(account_id, cents)].append(day)
+        elif kind in (InvestmentActivityType.DIVIDEND, InvestmentActivityType.SELL):
+            earnings[(account_id, cents)].append(day)
+
+    def take(pending: dict[tuple[str, int], list[date]], account_id: str, cents: int, day: date) -> bool:
+        days = pending.get((account_id, cents), [])
+        match = next((d for d in days if abs(d - day) <= _SAME_EVENT), None)
+        if match is None:
+            return False
+        days.remove(match)
+        return True
+
+    found: list[_Contribution] = []
+    for splits in by_transaction.values():
+        txn = splits[0]
+        day = txn.transaction_date.date()
+        recorded = take(deposits, txn.account_id, txn.amount_cents, day)
+        if txn.from_account_id in ids:
+            continue
+        if recorded or txn.from_account_id is not None:
+            cents = txn.amount_cents
+        else:
+            earned = take(earnings, txn.account_id, txn.amount_cents, day) or bool(
+                _EARNED_IN_ACCOUNT.search(txn.raw_payee or "")
+            )
+            cents = 0
+            for split in splits:
+                if split.category_type == CategoryType.TRANSFER or (split.category_type is None and not earned):
+                    # A transaction without splits is one uncategorized amount.
+                    cents += split.split_cents if split.split_cents is not None else txn.amount_cents
+        if cents > 0:
+            found.append(_Contribution(txn.account_id, day, cents))
+    found += [
+        _Contribution(account_id, day, cents)
+        for (account_id, cents), days in deposits.items()
+        for day in days
+    ]
+    return [c for c in found if c.day <= through]
+
+
+def _household_dollars(
+    contributions: Collection[_Contribution],
+    currency_of: Mapping[str, str | None],
+    rates: Mapping[str, Decimal],
+) -> float:
+    return float(
+        from_cents(sum(household_amount_cents(c.cents, currency_of[c.account_id], rates) for c in contributions))
     )
 
 
@@ -132,23 +297,35 @@ def get_cra_contribution_summary(
     member_id: str | None = None,
 ) -> CraSummaryResponse:
     """
-    Calculates year-to-date contributions against CRA statutory limits for TFSA and FHSA accounts.
-    Segments by household member so spousal/partner individual limits are tracked independently.
+    A year's contributions against CRA statutory limits for TFSA and FHSA accounts.
+
+    Room is personal, so each member's is worked out on its own and the
+    household figures are the sums over the members who have such an account.
+
+    Folio does not know anyone's carried-forward room. Contributing more than
+    the year's amount (``exceeds_annual_amount``) is therefore not proof of an
+    over-contribution; ``is_over_limit`` is only set when no carry-forward
+    could cover it, which happens with the FHSA alone (its carry-forward and
+    lifetime total are capped).
     """
     target_year = year or clock.today().year
-    year_start = datetime(target_year, 1, 1)
-    year_end = datetime(target_year, 12, 31, 23, 59, 59)
+    year_start = date(target_year, 1, 1)
+    year_end = date(target_year, 12, 31)
+    tfsa_annual_limit = tfsa_limit_for(target_year)
 
-    # Years past the table use the newest published limit rather than a stale constant.
-    tfsa_annual_limit = TFSA_ANNUAL_LIMITS.get(target_year, TFSA_ANNUAL_LIMITS[max(TFSA_ANNUAL_LIMITS)])
-
-    # 1. Query all TFSA and FHSA accounts
-    q = db.query(Account).filter(Account.type.in_([AccountType.TFSA, AccountType.FHSA]), Account.is_active.is_(True))
+    # Closed accounts too: what went into one this year used up room.
+    q = (
+        db.query(Account)
+        .options(selectinload(Account.owners))
+        .filter(Account.type.in_([AccountType.TFSA, AccountType.FHSA]))
+    )
     if member_id:
         q = q.filter(Account.owners.any(HouseholdMember.id == member_id))
     registered_accounts = q.all()
 
     members = {m.id: m for m in db.query(HouseholdMember).all()}
+    rates = load_rates(db)
+    currency_of = {a.id: a.currency for a in registered_accounts}
 
     # Group accounts by (account_type, owner). TFSA and FHSA room is personal,
     # so a registered account counts against its first owner.
@@ -160,76 +337,62 @@ def get_cra_contribution_summary(
 
     limits_info: list[CraLimitInfo] = []
 
-    for (acc_type, member_id), acc_list in grouped.items():
-        acc_ids = [a.id for a in acc_list]
-        member_name = members[member_id].name if member_id and member_id in members else "Household"
-
-        # Sum net inflows (deposits / contributions) in target year
-        # Inflows are positive amounts
-        ytd_cents = (
-            db.query(func.sum(Transaction.amount_cents))
-            .filter(
-                Transaction.account_id.in_(acc_ids),
-                Transaction.transaction_date >= year_start,
-                Transaction.transaction_date <= year_end,
-                Transaction.amount_cents > 0,
-            )
-            .scalar()
-        ) or 0
-
-        ytd_dollars = float(from_cents(ytd_cents))
+    for (acc_type, owner_id), acc_list in grouped.items():
+        lifetime = _contributions(db, [a.id for a in acc_list], year_end)
+        this_year = [c for c in lifetime if c.day >= year_start]
+        if not this_year and not any(a.is_active for a in acc_list):
+            continue
+        ytd_dollars = _household_dollars(this_year, currency_of, rates)
+        member_name = members[owner_id].name if owner_id and owner_id in members else "Household"
 
         if acc_type == AccountType.TFSA:
-            annual_limit = tfsa_annual_limit
-            remaining = max(0.0, annual_limit - ytd_dollars)
-            is_over = ytd_dollars > annual_limit
             limits_info.append(
                 CraLimitInfo(
                     account_type="TFSA",
-                    annual_limit=annual_limit,
+                    annual_limit=tfsa_annual_limit,
                     year_to_date_contributions=ytd_dollars,
-                    remaining_annual_room=remaining,
-                    is_over_limit=is_over,
-                    notes=f"{target_year} Statutory TFSA annual room: ${annual_limit:,.0f} CAD.",
-                    owner_member_id=member_id,
+                    remaining_annual_room=max(0.0, round(tfsa_annual_limit - ytd_dollars, 2)),
+                    exceeds_annual_amount=ytd_dollars > tfsa_annual_limit,
+                    is_over_limit=False,
+                    notes=f"{target_year} Statutory TFSA annual room: ${tfsa_annual_limit:,.0f} CAD.",
+                    owner_member_id=owner_id,
                     owner_member_name=member_name,
                 )
             )
-        elif acc_type == AccountType.FHSA:
-            annual_limit = FHSA_ANNUAL_LIMIT
-            remaining = max(0.0, annual_limit - ytd_dollars)
-            is_over = ytd_dollars > annual_limit
-
-            # Calculate lifetime contributions across all years
-            lifetime_cents = (
-                db.query(func.sum(Transaction.amount_cents))
-                .filter(
-                    Transaction.account_id.in_(acc_ids),
-                    Transaction.amount_cents > 0,
-                )
-                .scalar()
-            ) or 0
-            lifetime_dollars = float(from_cents(lifetime_cents))
-
+        else:
+            lifetime_dollars = _household_dollars(lifetime, currency_of, rates)
+            remaining = min(FHSA_ANNUAL_LIMIT - ytd_dollars, FHSA_LIFETIME_LIMIT - lifetime_dollars)
             limits_info.append(
                 CraLimitInfo(
                     account_type="FHSA",
-                    annual_limit=annual_limit,
+                    annual_limit=FHSA_ANNUAL_LIMIT,
                     year_to_date_contributions=ytd_dollars,
-                    remaining_annual_room=remaining,
-                    is_over_limit=is_over,
+                    remaining_annual_room=max(0.0, round(remaining, 2)),
+                    exceeds_annual_amount=ytd_dollars > FHSA_ANNUAL_LIMIT,
+                    is_over_limit=ytd_dollars > FHSA_ANNUAL_LIMIT + FHSA_MAX_CARRY_FORWARD
+                    or lifetime_dollars > FHSA_LIFETIME_LIMIT,
                     lifetime_limit=FHSA_LIFETIME_LIMIT,
                     total_lifetime_contributions=lifetime_dollars,
-                    notes=f"{target_year} Statutory FHSA annual room: ${annual_limit:,.0f} CAD ($40k lifetime).",
-                    owner_member_id=member_id,
+                    notes=f"{target_year} Statutory FHSA annual room: ${FHSA_ANNUAL_LIMIT:,.0f} CAD ($40k lifetime).",
+                    owner_member_id=owner_id,
                     owner_member_name=member_name,
                 )
             )
 
-    tfsa_contrib = sum(l.year_to_date_contributions for l in limits_info if l.account_type == "TFSA")
-    fhsa_contrib = sum(l.year_to_date_contributions for l in limits_info if l.account_type == "FHSA")
-    tfsa_rem = max(0.0, tfsa_annual_limit - tfsa_contrib)
-    fhsa_rem = max(0.0, FHSA_ANNUAL_LIMIT - fhsa_contrib)
+    def totals(account_type: str, annual_limit: float) -> tuple[float, float, float]:
+        """(contributed, remaining, limit) over everyone with such an account;
+        one person's untouched room when nobody has one."""
+        rows = [info for info in limits_info if info.account_type == account_type]
+        if not rows:
+            return 0.0, annual_limit, annual_limit
+        return (
+            round(sum(info.year_to_date_contributions for info in rows), 2),
+            round(sum(info.remaining_annual_room for info in rows), 2),
+            annual_limit * len(rows),
+        )
+
+    tfsa_contributed, tfsa_remaining, tfsa_total_limit = totals("TFSA", tfsa_annual_limit)
+    fhsa_contributed, fhsa_remaining, fhsa_total_limit = totals("FHSA", FHSA_ANNUAL_LIMIT)
 
     return CraSummaryResponse(
         year=target_year,
@@ -237,10 +400,13 @@ def get_cra_contribution_summary(
         tfsa_annual_limit=tfsa_annual_limit,
         fhsa_annual_limit=FHSA_ANNUAL_LIMIT,
         fhsa_lifetime_limit=FHSA_LIFETIME_LIMIT,
-        tfsa_contributed=round(tfsa_contrib, 2),
-        tfsa_remaining_room=round(tfsa_rem, 2),
-        fhsa_contributed=round(fhsa_contrib, 2),
-        fhsa_remaining_room=round(fhsa_rem, 2),
+        tfsa_total_limit=tfsa_total_limit,
+        fhsa_total_limit=fhsa_total_limit,
+        tfsa_contributed=tfsa_contributed,
+        tfsa_remaining_room=tfsa_remaining,
+        fhsa_contributed=fhsa_contributed,
+        fhsa_remaining_room=fhsa_remaining,
         notes=f"{target_year} Canadian Statutory CRA Limits: TFSA ${tfsa_annual_limit:,.0f}/yr; FHSA ${FHSA_ANNUAL_LIMIT:,.0f}/yr.",
         limits=limits_info,
+        unconverted_currencies=unconverted(currency_of.values(), rates),
     )

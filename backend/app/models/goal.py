@@ -1,5 +1,6 @@
 import enum
 import uuid
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from sqlalchemy import Column, String, Integer, Date, DateTime, Enum, ForeignKey, Text
 from sqlalchemy.orm import relationship
@@ -15,6 +16,21 @@ class GoalType(str, enum.Enum):
     FHSA_ANNUAL = "FHSA_ANNUAL"
     HBP_REPAYMENT = "HBP_REPAYMENT"
     DEBT_PAYOFF = "DEBT_PAYOFF"
+
+
+def split_category_ids(stored: str | None) -> list[str]:
+    """The ids in ``Goal.excluded_category_ids``.
+
+    Rows saved before the ids were joined hold a Postgres array literal
+    (``{a,b}``) instead of ``a,b``; both read the same.
+    """
+    ids = (part.strip().strip('"') for part in (stored or "").strip().strip("{}").split(","))
+    return [i for i in ids if i]
+
+
+def join_category_ids(ids: Iterable[str] | None) -> str | None:
+    """``ids`` as ``Goal.excluded_category_ids`` stores them; None when there are none."""
+    return ",".join(dict.fromkeys(i.strip() for i in ids or () if i.strip())) or None
 
 
 @with_money(target_amount=False, current_amount=True)

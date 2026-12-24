@@ -4,6 +4,7 @@ import type {
   Account,
   AccountType,
   AccountVisibility,
+  FxRates,
   HouseholdMember,
   LoanCompounding,
   LoanTermInput,
@@ -19,7 +20,8 @@ import {
 } from "../../constants/canadianAccountTypes";
 import { PAYMENT_FREQUENCIES, paymentFrequencyMeta } from "../../constants/paymentFrequency";
 import { addMonthsIso, formatYearsMonths, todayIsoDate } from "../../utils/loanMath";
-import { formatDate, formatMoney, formatPercent } from "../../utils/format";
+import { formatDate, formatMoney, formatPercent, joinNaturally } from "../../utils/format";
+import { householdTotals } from "../../utils/householdTotals";
 import { RenewTermModal } from "../loans/LoanTermDialogs";
 import { useLoanPaymentEstimate } from "../loans/useLoanPaymentEstimate";
 import { AccountIcon } from "../common/AccountIcon";
@@ -201,6 +203,8 @@ function estimateMinimumPayment(form: AccountForm): number {
 
 interface AccountsManagerViewProps {
   accounts: Account[];
+  /** Rates to the household currency, for the page's totals. */
+  fxRates?: FxRates;
   householdMembers?: HouseholdMember[];
   onAccountsModified: () => void;
   onManageHousehold?: () => void;
@@ -208,6 +212,7 @@ interface AccountsManagerViewProps {
 
 export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
   accounts,
+  fxRates,
   householdMembers,
   onAccountsModified,
   onManageHousehold,
@@ -261,16 +266,14 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
         }
       : null,
   );
-  // Balance and date as the form opened: the date is only sent when one of them changed.
-  const initialBalance = useRef<{ balance: number | null; date: string }>({
-    balance: null,
-    date: todayIsoDate(),
-  });
+  // The form as it opened: balances are only sent when changed, so saving from
+  // a page left open doesn't put an old balance back.
+  const initialForm = useRef<AccountForm>(formData);
 
   const handleOpenCreate = () => {
     setEditingAccount(null);
     const form = { ...emptyForm("CHECKING"), owner_member_ids: myMemberId ? [myMemberId] : [] };
-    initialBalance.current = { balance: form.current_balance, date: form.balance_as_of_date };
+    initialForm.current = form;
     setFormData(form);
     setSaveError(null);
     setIsModalOpen(true);
@@ -331,7 +334,7 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
       minimum_payment_mode: acc.minimum_payment_percent ? "PERCENT" : "INTEREST",
       minimum_payment_percent: acc.minimum_payment_percent || null,
     };
-    initialBalance.current = { balance: form.current_balance, date: form.balance_as_of_date };
+    initialForm.current = form;
     setFormData(form);
     setIsModalOpen(true);
   };
@@ -347,8 +350,8 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
     }));
   };
 
-  /** Type-specific fields. A blank field is saved as 0; `undefined` leaves it untouched. */
-  const typeSpecificFields = (): Partial<Omit<Account, "current_term">> & {
+  /** Type-specific fields. A blank amount is saved as 0; `undefined` leaves it untouched. */
+  const typeSpecificFields = (formData: AccountForm): Partial<Omit<Account, "current_term">> & {
     current_term?: LoanTermInput | null;
   } => {
     const { type } = formData;
@@ -394,7 +397,9 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
       loan_origination_date:
         termLoan && formData.loan_origination_date
           ? `${formData.loan_origination_date}T00:00:00`
-          : undefined,
+          : termLoan && editingAccount
+            ? null
+            : undefined,
       monthly_payment: revolving ? null : loan ? formData.monthly_payment ?? 0 : undefined,
       payment_frequency: termLoan ? formData.payment_frequency : undefined,
       compounding: termLoan ? formData.compounding : undefined,
@@ -413,20 +418,31 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
     if (saving) return;
     const balance = formData.current_balance ?? 0;
     const anchorChanged =
-      (initialBalance.current.balance ?? 0) !== balance ||
-      initialBalance.current.date !== formData.balance_as_of_date;
+      (initialForm.current.current_balance ?? 0) !== balance ||
+      initialForm.current.balance_as_of_date !== formData.balance_as_of_date;
     const sendAnchor = editingAccount ? anchorChanged : balance !== 0;
+    const details = typeSpecificFields(formData);
+    if (
+      editingAccount?.current_term &&
+      JSON.stringify(details.current_term) === JSON.stringify(typeSpecificFields(initialForm.current).current_term)
+    ) {
+      // The term carries the loan's balance; an untouched one stays as the server has it.
+      details.current_term = undefined;
+    }
+    // A cleared field must be sent as null when editing, or the old value stays.
+    const blank = editingAccount ? null : undefined;
     const common = {
       name: formData.name,
-      institution: formData.institution || undefined,
-      account_number_mask: formData.account_number_mask || undefined,
+      institution: formData.institution || blank,
+      account_number_mask: formData.account_number_mask || blank,
       owner_member_ids: formData.owner_member_ids,
       ...(sharedHousehold && canChangeVisibility ? { visibility: formData.visibility } : {}),
       icon: formData.icon || null,
       color: formData.color || null,
-      current_balance: balance,
-      ...(sendAnchor ? { balance_as_of_date: formData.balance_as_of_date || todayIsoDate() } : {}),
-      ...typeSpecificFields(),
+      ...(sendAnchor
+        ? { current_balance: balance, balance_as_of_date: formData.balance_as_of_date || todayIsoDate() }
+        : {}),
+      ...details,
     };
     setSaving(true);
     setSaveError(null);
@@ -483,13 +499,7 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
     }
   };
 
-  const totalAssets = accounts
-    .filter((a) => isAssetAccount(a.type))
-    .reduce((sum, a) => sum + a.current_balance, 0);
-
-  const totalLiabilities = accounts
-    .filter((a) => !isAssetAccount(a.type))
-    .reduce((sum, a) => sum + a.current_balance, 0); // owed is positive; a credit is negative
+  const totals = householdTotals(accounts, fxRates);
 
   const filterTabs: Array<{
     id: AccountCategoryGroup | "ALL" | "ASSETS" | "LIABILITIES";
@@ -651,11 +661,18 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
       </header>
 
       {/* Totals, set straight on the page */}
-      <Stats className="text-main">
-        <Stat label="Assets" value={totalAssets} />
-        <Stat label="Debt" value={totalLiabilities} tone="plain" />
-        <Stat label="Net position" value={totalAssets - totalLiabilities} />
-      </Stats>
+      <div>
+        <Stats className="text-main">
+          <Stat label="Assets" value={totals.assets} />
+          <Stat label="Debt" value={totals.debt} tone="plain" />
+          <Stat label="Net position" value={totals.netWorth} />
+        </Stats>
+        {totals.unconverted.length > 0 && (
+          <p className="mt-2 text-sm text-sub break-words">
+            Not included: balances in {joinNaturally(totals.unconverted)} (no exchange rate yet).
+          </p>
+        )}
+      </div>
 
       <section className={section}>
       {/* Filter Category Tabs */}
@@ -705,6 +722,7 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
                     <Money
                       value={isAsset ? acc.current_balance : Math.abs(acc.current_balance)}
                       tone={isAsset ? "auto" : "plain"}
+                      currency={acc.currency}
                       className={balanceFigure}
                     />
                   </div>
@@ -802,6 +820,7 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
                     <Money
                       value={isAsset ? acc.current_balance : Math.abs(acc.current_balance)}
                       tone={isAsset ? "auto" : "plain"}
+                      currency={acc.currency}
                       className={balanceFigure}
                     />
                   </div>
@@ -825,7 +844,7 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
 
                   {acc.credit_limit ? (
                     <div className="pt-1">
-                      <CreditUsage balance={acc.current_balance} limit={acc.credit_limit} />
+                      <CreditUsage balance={acc.current_balance} limit={acc.credit_limit} currency={acc.currency} />
                     </div>
                   ) : null}
                 </div>
@@ -1439,7 +1458,7 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
           onClose={() => setDirectCustomizingAccount(null)}
           accountType={directCustomizingAccount.type}
           accountName={directCustomizingAccount.name}
-          institution={directCustomizingAccount.institution}
+          institution={directCustomizingAccount.institution ?? undefined}
           balance={directCustomizingAccount.current_balance}
           currentIcon={directCustomizingAccount.icon}
           currentColor={directCustomizingAccount.color}

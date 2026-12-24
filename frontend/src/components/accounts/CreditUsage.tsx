@@ -8,6 +8,7 @@ interface CreditUsageProps {
   limit: number;
   /** One line instead of the bar, for dense lists. */
   compact?: boolean;
+  currency?: string;
 }
 
 /** Utilization under 30% is what Canadian credit bureaus treat as healthy. */
@@ -29,9 +30,9 @@ const BAR_COLOR = {
 } as const;
 
 /** How much of a card's limit is left, as a bar and a line of text. */
-export const CreditUsage: React.FC<CreditUsageProps> = ({ balance, limit, compact = false }) => {
+export const CreditUsage: React.FC<CreditUsageProps> = ({ balance, limit, compact = false, currency }) => {
   const { available, ratio, level } = creditUsage(balance, limit);
-  const money = (v: number, tone: "plain" | "warn" = "plain") => <Money value={v} cents={false} tone={tone} />;
+  const money = (v: number, tone: "plain" | "warn" = "plain") => <Money value={v} cents={false} tone={tone} currency={currency} />;
 
   // Over the limit is a utilisation warning, not a loss: warning colour.
   const headline =

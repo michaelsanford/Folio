@@ -300,15 +300,20 @@ def xirr(flows: list[tuple[date, float]], *, tolerance: float = 1e-7, max_iterat
         return None
 
     low, high = -0.9999, 10.0
-    f_low = _xnpv(low, flows)
-    f_high = _xnpv(high, flows)
-
-    # Expand the bracket if the root is not inside it.
-    attempts = 0
-    while f_low * f_high > 0 and attempts < 60:
-        high *= 2.0
+    # Over many years the extreme rates tried here leave the range of a float.
+    # No rate can be found then, which is not a reason to fail the page.
+    try:
+        f_low = _xnpv(low, flows)
         f_high = _xnpv(high, flows)
-        attempts += 1
+
+        # Expand the bracket if the root is not inside it.
+        attempts = 0
+        while f_low * f_high > 0 and attempts < 60:
+            high *= 2.0
+            f_high = _xnpv(high, flows)
+            attempts += 1
+    except (OverflowError, ZeroDivisionError):
+        return None
     if f_low * f_high > 0:
         return None
 

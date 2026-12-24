@@ -1,5 +1,9 @@
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
+
+from dateutil.relativedelta import relativedelta
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 from app.core import clock
@@ -46,49 +50,75 @@ ASSET_TYPES = {
 
 
 
-def _month_bounds(year: int, month: int) -> tuple[datetime, datetime]:
-    start = datetime(year, month, 1)
-    end = datetime(year + 1, 1, 1) if month == 12 else datetime(year, month + 1, 1)
-    return start, end
+@dataclass(frozen=True)
+class MonthlyAverage:
+    """Average income and spending per month, over ``months`` complete months."""
+
+    income_cents: int
+    expenses_cents: int
+    months: int
+    currencies: frozenset[str]
 
 
-def monthly_income_expense_cents(
+def average_monthly_cash_flow(
     db: Session,
-    year: int | None = None,
-    month: int | None = None,
+    rates: Mapping[str, Decimal],
+    months: int = 3,
+    *,
     exclude_account_ids: Collection[str] = (),
-) -> tuple[int, int]:
-    """(income, expenses) in cents for one calendar month, transfers excluded.
+    exclude_expense_slugs: Collection[str] = (),
+) -> MonthlyAverage:
+    """What a typical month brings in and costs, transfers excluded.
 
-    The same classification the dashboard uses, but a single grouped query with
-    no category join -- for callers (the cash-flow forecast) that need only the
-    two totals and used to build the entire dashboard, net-worth history
-    included, to read them.
+    Looks at the last ``months`` complete calendar months, never the one in
+    progress (its totals only grow until it ends). A month with no income and
+    no spending recorded is one nobody imported, not a free one, so it is left
+    out of the average; with no month at all, everything is zero and
+    ``months`` is 0.
+
+    Spending in the categories ``exclude_expense_slugs`` is not counted.
     """
-    now = clock.now_local()
-    start, end = _month_bounds(year or now.year, month or now.month)
+    end = clock.now_local_naive().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     kind = split_kind_case().label("kind")
-    currency = Account.currency.label("currency")
-    rates = load_rates(db)
-    rows = (
-        db.query(kind, currency, func.sum(TransactionSplit.amount_cents).label("total_cents"))
+    month = func.to_char(Transaction.transaction_date, "YYYY-MM").label("month")
+    query = (
+        db.query(
+            kind,
+            month,
+            Account.currency.label("currency"),
+            Category.slug.label("slug"),
+            func.sum(TransactionSplit.amount_cents).label("total_cents"),
+        )
         .join(Transaction, TransactionSplit.transaction_id == Transaction.id)
         .join(Account, Transaction.account_id == Account.id)
         .outerjoin(Category, TransactionSplit.category_id == Category.id)
-        .filter(Transaction.transaction_date >= start, Transaction.transaction_date < end)
+        .filter(
+            Transaction.transaction_date >= end - relativedelta(months=months),
+            Transaction.transaction_date < end,
+        )
     )
     if exclude_account_ids:
-        rows = rows.filter(Transaction.account_id.notin_(list(exclude_account_ids)))
-    rows = rows.group_by(kind, currency).all()
+        query = query.filter(Transaction.account_id.notin_(list(exclude_account_ids)))
+    rows = [
+        row
+        for row in query.group_by(kind, month, Account.currency, Category.slug).all()
+        if row.kind != "TRANSFER"
+    ]
+    counted = len({row.month for row in rows})
     income_cents = 0
     expenses_cents = 0
     for row in rows:
         total = household_amount_cents(row.total_cents or 0, row.currency, rates)
         if row.kind == "INCOME":
             income_cents += total
-        elif row.kind == "EXPENSE":
+        elif row.slug not in exclude_expense_slugs:
             expenses_cents += -total
-    return income_cents, expenses_cents
+    return MonthlyAverage(
+        income_cents=round(income_cents / counted) if counted else 0,
+        expenses_cents=round(expenses_cents / counted) if counted else 0,
+        months=counted,
+        currencies=frozenset(row.currency for row in rows),
+    )
 
 
 def get_dashboard_analytics(
@@ -124,7 +154,6 @@ def get_dashboard_analytics(
 
     assets_cents = sum(household_balance(a) for a in accounts if a.type in ASSET_TYPES)
     liabilities_cents = sum(household_balance(a) for a in accounts if a.type in LIABILITY_TYPES)
-    missing_rates = unconverted((a.currency for a in accounts), rates)
     net_worth_cents = assets_cents - liabilities_cents
 
     # Real net worth history from recorded balance snapshots. If an account has
@@ -177,6 +206,9 @@ def get_dashboard_analytics(
         )
         .all()
     )
+
+    # An inactive account still counts in the month's cash flow, so its currency does too.
+    missing_rates = unconverted([*(a.currency for a in accounts), *(row.currency for row in rows)], rates)
 
     # Exact integer cents throughout; dollars appear only in the response.
     income_cents = 0

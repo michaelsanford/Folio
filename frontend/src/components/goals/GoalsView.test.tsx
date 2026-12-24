@@ -1,11 +1,11 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
-import { render, screen, waitFor, fireEvent, within } from "@testing-library/react";
+import { act, render, screen, waitFor, fireEvent, within } from "@testing-library/react";
 import React from "react";
 import { GoalsView } from "./GoalsView";
 import { CRA_URLS } from "../../constants/canadianAccountTypes";
 import { api } from "../../services/api";
 import { mockViewport } from "../../test/viewport";
-import type { Goal } from "../../types";
+import type { Account, CraSummaryResponse, Goal, HouseholdMember } from "../../types";
 
 vi.mock("../../services/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../services/api")>()),
@@ -82,7 +82,7 @@ describe("GoalsView", () => {
     expect(fhsaLink.getAttribute("rel")).toBe("noopener noreferrer");
   });
 
-  it("replaces inline CRA excess warning banners with subtle warning icon tooltips", async () => {
+  it("suggests checking the room when more than this year's amount went in, without calling it an excess", async () => {
     vi.mocked(api.goals.getCraLimits).mockResolvedValueOnce({
       tax_year: 2026,
       tfsa_annual_limit: 7000,
@@ -97,21 +97,21 @@ describe("GoalsView", () => {
 
     render(<GoalsView accounts={[]} categories={[]} householdMembers={[]} onDataModified={vi.fn()} />);
 
-    const tfsaWarn = await screen.findByRole("button", { name: "TFSA CRA excess contribution warning" });
-    const fhsaWarn = screen.getByRole("button", { name: "FHSA CRA excess contribution warning" });
+    const tfsaWarn = await screen.findByRole("button", { name: "Check your TFSA contribution room" });
+    const fhsaWarn = screen.getByRole("button", { name: "Check your FHSA contribution room" });
 
-    expect(screen.queryByText(/CRA excess warning:/i)).toBeNull();
+    expect(screen.queryByText(/over limit/i)).toBeNull();
     expect(screen.queryByText(/1% per month penalty tax/i)).toBeNull();
 
     fireEvent.click(tfsaWarn);
-    expect(screen.getByText(/1% per month penalty tax/i)).toBeDefined();
+    expect(screen.getByText(/1% per month penalty tax applies only to a real excess/i)).toBeDefined();
     const tfsaExcessLink = screen.getByRole("link", { name: /CRA TFSA excess rules/i });
     expect(tfsaExcessLink.getAttribute("href")).toBe(CRA_URLS.tfsaOvercontribute);
     expect(tfsaExcessLink.getAttribute("target")).toBe("_blank");
     expect(tfsaExcessLink.getAttribute("rel")).toBe("noopener noreferrer");
 
     fireEvent.click(fhsaWarn);
-    expect(screen.getByText(/1% per month tax penalty applies/i)).toBeDefined();
+    expect(screen.getByText(/1% per month tax penalty applies only to a real excess/i)).toBeDefined();
     const fhsaExcessLink = screen.getByRole("link", { name: /CRA FHSA excess rules/i });
     expect(fhsaExcessLink.getAttribute("href")).toBe(CRA_URLS.fhsaOvercontribute);
     expect(fhsaExcessLink.getAttribute("target")).toBe("_blank");
@@ -264,5 +264,159 @@ describe("GoalsView states", () => {
     fireEvent.click(box);
     await waitFor(() => expect(api.goals.getEmergencyFundCalc).toHaveBeenCalledTimes(2));
     expect(api.goals.getEmergencyFundCalc).toHaveBeenLastCalledWith(3, 6, ["c1"]);
+  });
+});
+
+const craFor = (overrides: Partial<CraSummaryResponse> = {}): CraSummaryResponse => ({
+  tax_year: 2026,
+  tfsa_annual_limit: 7000,
+  fhsa_annual_limit: 8000,
+  fhsa_lifetime_limit: 40000,
+  tfsa_contributed: 0,
+  tfsa_remaining_room: 7000,
+  fhsa_contributed: 0,
+  fhsa_remaining_room: 8000,
+  notes: "",
+  ...overrides,
+});
+const members: HouseholdMember[] = ["Robin", "Kim"].map((name, i) => ({
+  id: `m-${i + 1}`,
+  name,
+  color: "#3B82F6",
+  role: "Member",
+  created_at: "2026-01-01T00:00:00Z",
+  updated_at: "2026-01-01T00:00:00Z",
+}));
+const carLoan: Account = {
+  id: "acc-loan",
+  name: "Car loan",
+  type: "VEHICLE_LOAN",
+  currency: "USD",
+  current_balance: 6000,
+  is_active: true,
+  created_at: "2026-01-01T00:00:00Z",
+  updated_at: "2026-01-01T00:00:00Z",
+};
+
+const roomCard = (kind: string) =>
+  screen.getByRole("heading", { name: new RegExp(`${kind} contribution room`) }).closest("section")!;
+
+describe("GoalsView figures", () => {
+  beforeEach(() => {
+    mockViewport("desktop");
+    vi.mocked(api.goals.getGoals).mockReset().mockResolvedValue([]);
+    vi.mocked(api.goals.getCraLimits).mockReset().mockResolvedValue(craFor());
+    vi.mocked(api.goals.updateGoal).mockReset().mockResolvedValue({} as never);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("measures the household against everyone's limit, and warns when one person went over", async () => {
+    const row = { annual_limit: 7000, remaining_annual_room: 0, notes: "" };
+    vi.mocked(api.goals.getCraLimits).mockResolvedValue(
+      craFor({
+        tfsa_total_limit: 14000,
+        tfsa_contributed: 9000,
+        tfsa_remaining_room: 7000,
+        limits: [
+          { ...row, account_type: "TFSA", year_to_date_contributions: 9000, exceeds_annual_amount: true, is_over_limit: false },
+          { ...row, account_type: "TFSA", year_to_date_contributions: 0, exceeds_annual_amount: false, is_over_limit: false },
+        ],
+      })
+    );
+    renderView();
+    expect(await screen.findByRole("button", { name: "Check your TFSA contribution room" })).toBeDefined();
+    expect(roomCard("TFSA").textContent).toContain("of $14,000 this year");
+    expect(screen.queryByRole("button", { name: "Check your FHSA contribution room" })).toBeNull();
+  });
+
+  it("calls an FHSA excess an excess only when it is certain", async () => {
+    vi.mocked(api.goals.getCraLimits).mockResolvedValue(
+      craFor({
+        fhsa_contributed: 17000,
+        fhsa_remaining_room: 0,
+        limits: [
+          {
+            account_type: "FHSA",
+            annual_limit: 8000,
+            year_to_date_contributions: 17000,
+            remaining_annual_room: 0,
+            exceeds_annual_amount: true,
+            is_over_limit: true,
+            notes: "",
+          },
+        ],
+      })
+    );
+    renderView();
+    fireEvent.click(await screen.findByRole("button", { name: "FHSA CRA excess contribution warning" }));
+    expect(screen.getByText(/over the most anyone can have/)).toBeDefined();
+  });
+
+  it("labels a debt goal by what is paid off and what is left to pay", async () => {
+    vi.mocked(api.goals.getGoals).mockResolvedValue([
+      {
+        ...goal,
+        name: "Clear the car loan",
+        type: "DEBT_PAYOFF",
+        target_amount: 10000,
+        effective_current_amount: 4000,
+        progress_percentage: 40,
+        linked_account_id: "acc-loan",
+      },
+    ]);
+    renderView({ accounts: [carLoan] });
+    await screen.findByText("Clear the car loan");
+    expect(screen.getByText("Paid off")).toBeDefined();
+    expect(screen.getByText("Left to pay")).toBeDefined();
+    expect(screen.getByText("Debt to clear")).toBeDefined();
+    expect(screen.queryByText("Saved")).toBeNull();
+    expect(screen.getByText("Linked account: Car loan").parentElement!.textContent).toContain("US$6,000");
+    expect(screen.queryByText(/Manual tracking/)).toBeNull();
+  });
+
+  it("sends cleared fields as null when editing, so they don't come back", async () => {
+    vi.mocked(api.goals.getGoals).mockResolvedValue([
+      { ...goal, target_date: "2027-01-01", linked_account_id: "acc-loan", owner_member_id: "m-1" },
+    ]);
+    renderView({ accounts: [carLoan], householdMembers: members });
+    fireEvent.click(await screen.findByRole("button", { name: `Edit the ${goal.name} goal` }));
+    fireEvent.change(screen.getByLabelText("Target date (optional)"), { target: { value: "" } });
+    fireEvent.change(screen.getByLabelText("Notes (optional)"), { target: { value: "" } });
+    fireEvent.change(screen.getByLabelText("Linked account (optional)"), { target: { value: "" } });
+    fireEvent.submit(screen.getByLabelText("Goal name *").closest("form")!);
+    await waitFor(() => expect(api.goals.updateGoal).toHaveBeenCalled());
+    expect(vi.mocked(api.goals.updateGoal).mock.calls[0][1]).toMatchObject({
+      target_date: null,
+      notes: null,
+      linked_account_id: null,
+      owner_member_id: "m-1",
+    });
+  });
+
+  it("drops a slow reply for the person chosen before", async () => {
+    renderView({ householdMembers: members });
+    await screen.findByText("No goals yet");
+    const goalReplies = new Map<string | undefined, (g: Goal[]) => void>();
+    const craReplies = new Map<string | undefined, (c: CraSummaryResponse) => void>();
+    vi.mocked(api.goals.getGoals).mockImplementation((_type, id) => new Promise((r) => goalReplies.set(id, r)));
+    vi.mocked(api.goals.getCraLimits).mockImplementation((id) => new Promise((r) => craReplies.set(id, r)));
+    const choose = (name: string) => {
+      fireEvent.click(screen.getByRole("button", { name: "Household" }));
+      fireEvent.click(screen.getByRole("option", { name: new RegExp(name) }));
+    };
+    choose("Robin");
+    choose("Kim");
+    expect(screen.queryByText(/TFSA contribution room/)).toBeNull();
+    await act(async () => {
+      goalReplies.get("m-2")!([{ ...goal, name: "Kim's goal" }]);
+      craReplies.get("m-2")!(craFor({ tfsa_contributed: 222 }));
+    });
+    await act(async () => {
+      goalReplies.get("m-1")!([{ ...goal, name: "Robin's goal" }]);
+      craReplies.get("m-1")!(craFor({ tfsa_contributed: 111 }));
+    });
+    expect(screen.getByText("Kim's goal")).toBeDefined();
+    expect(screen.queryByText("Robin's goal")).toBeNull();
+    expect(roomCard("TFSA").textContent).toContain("$222.00");
   });
 });

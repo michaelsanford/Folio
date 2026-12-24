@@ -18,6 +18,7 @@ import type {
   QuoteSource,
   SymbolLookupResponse,
 } from "../../types";
+import { normalizeAmount, parseAmount } from "../../utils/parseAmount";
 import { api, errorMessage } from "../../services/api";
 import { useCanEdit } from "../../hooks/useSession";
 import { ActionSheet, DetailList } from "../common/ActionSheet";
@@ -53,12 +54,6 @@ const emptyHolding = () => ({
   fee: "0",
   price: "",
 });
-
-/** A dollar amount from a form field, or null when it isn't one. */
-const parseAmount = (raw: string): number | null => {
-  const n = Number(raw.replace(/[\s,$]/g, ""));
-  return raw.trim() !== "" && Number.isFinite(n) ? n : null;
-};
 
 const PERIOD_ORDER = ["1M", "3M", "YTD", "1Y", "ALL"] as const;
 
@@ -223,19 +218,27 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
   const autoRefreshDue = () =>
     !autoRefreshStartedRef.current && canEdit && investmentAccounts.length > 0 && !sessionGet(AUTO_REFRESH_KEY);
 
-  const load = async (id = accountId) => {
+  // Only the newest request may fill the page: a slow reply for the account
+  // chosen before must not show its holdings, with their Delete, under this one.
+  const latestRequest = useRef(0);
+  const load = async () => {
+    const id = accountIdRef.current;
+    const requestId = ++latestRequest.current;
     if (!id) {
       setIsLoading(false);
       return;
     }
     setIsLoading(true);
     try {
-      setPerformance(await api.getPerformance(id));
+      const report = await api.getPerformance(id);
+      if (requestId !== latestRequest.current) return;
+      setPerformance(report);
       setLoadError(null);
     } catch (err) {
+      if (requestId !== latestRequest.current) return;
       setLoadError(errorMessage(err));
     } finally {
-      setIsLoading(false);
+      if (requestId === latestRequest.current) setIsLoading(false);
     }
   };
 
@@ -255,8 +258,13 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
   }, []);
 
   useEffect(() => {
+    latestRequest.current++; // a reply still on its way is for another account
+    setPerformance(null);
+    setLoadError(null);
+    setConfirmingDelete(null);
+    setSheetHolding(null);
     if (!accountId || autoRefreshPendingRef.current || autoRefreshDue()) return;
-    load(accountId);
+    void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accountId]);
 
@@ -293,7 +301,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
       if (!automatic || res.failed_count > 0) setNotice(summarizeRefresh(res));
 
       if (automatic) autoRefreshPendingRef.current = false;
-      await load(accountIdRef.current);
+      await load();
       onDataModified();
     } catch (err) {
       if (!automatic) {
@@ -301,7 +309,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
       } else {
         // The page skipped its first load for this refresh, so load it now.
         autoRefreshPendingRef.current = false;
-        await load(accountIdRef.current);
+        await load();
       }
     } finally {
       setIsFetchingQuotes(false);
@@ -361,16 +369,27 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
   }, [symbolLookup]);
 
   const addQuantity = parseAmount(newHolding.quantity);
-  const addPrice = parseAmount(newHolding.price);
+  // A price the lookup filled in is plain decimal text, whatever the person's number format.
+  const typedPrice = newHolding.price.trim();
+  const isLookedUpPrice = typedPrice !== "" && typedPrice === autoPriceRef.current;
+  const addPriceText = isLookedUpPrice ? typedPrice : normalizeAmount(typedPrice);
+  const addPrice = addPriceText === null ? null : Number(addPriceText);
   const addMarketValue = addQuantity !== null && addPrice !== null ? addQuantity * addPrice : null;
 
   const handleAddHolding = async (e: React.FormEvent) => {
     e.preventDefault();
     if (addSaving) return;
+    const quantity = normalizeAmount(newHolding.quantity);
+    const costBasis = normalizeAmount(newHolding.cost_basis);
+    const fee = newHolding.fee.trim() ? normalizeAmount(newHolding.fee) : "0";
+    if (quantity === null || costBasis === null || fee === null || (typedPrice && addPriceText === null)) {
+      const field = quantity === null ? "quantity" : costBasis === null ? "total cost" : fee === null ? "commission" : "price";
+      setAddError(`Couldn't read the ${field}. Write it as a number, such as 1234.50.`);
+      return;
+    }
     setAddError(null);
     setAddSaving(true);
-    const price = newHolding.price.trim();
-    const lookedUp = Boolean(symbolLookup?.found && price && price === autoPriceRef.current && symbolLookup.source);
+    const lookedUp = Boolean(symbolLookup?.found && isLookedUpPrice && symbolLookup.source);
     try {
       await api.createHolding({
         account_id: accountId,
@@ -380,19 +399,19 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
         lots: [
           {
             trade_date: newHolding.trade_date,
-            quantity: newHolding.quantity,
-            cost_basis: newHolding.cost_basis,
-            fee: newHolding.fee || "0",
+            quantity,
+            cost_basis: costBasis,
+            fee,
           },
         ],
-        ...(price && addPrice !== null
+        ...(typedPrice && addPriceText !== null
           ? lookedUp
             ? {
-                price: String(addPrice),
+                price: addPriceText,
                 price_source: symbolLookup!.source as QuoteSource,
                 price_session: symbolLookup!.session as QuoteSession | null,
               }
-            : { price: String(addPrice), price_source: "MANUAL" as QuoteSource }
+            : { price: addPriceText, price_source: "MANUAL" as QuoteSource }
           : {}),
       });
       setIsAddOpen(false);
@@ -418,16 +437,15 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
     for (const rawLine of priceText.split("\n")) {
       const line = rawLine.trim();
       if (!line) continue;
-      const parts = line.split(",").map((p) => p.trim());
-      if (parts.length < 2) {
-        setPriceError(`Couldn't read the line "${line}". Write each price as SYMBOL,PRICE.`);
+      // Only the first comma separates: the rest is the price, "145,20" included.
+      const comma = line.indexOf(",");
+      const symbol = line.slice(0, Math.max(comma, 0)).trim();
+      const price = comma < 0 ? null : normalizeAmount(line.slice(comma + 1), { strict: true });
+      if (!symbol || price === null) {
+        setPriceError(`Couldn't read the line "${line}". Write each price as SYMBOL,PRICE, such as VFV.TO,145.20.`);
         return;
       }
-      quotes.push({
-        symbol: parts[0].toUpperCase(),
-        as_of_date: priceDate,
-        price: parts[1],
-      });
+      quotes.push({ symbol: symbol.toUpperCase(), as_of_date: priceDate, price });
     }
     if (quotes.length === 0) {
       setPriceError("Enter at least one price.");

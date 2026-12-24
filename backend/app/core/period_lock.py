@@ -25,9 +25,19 @@ from app.models.transaction import Transaction, TransactionSplit
 class PeriodClosedError(Exception):
     """A change touched a transaction in a closed year."""
 
-    def __init__(self, year: int):
+    def __init__(self, year: int, message: str | None = None):
         self.year = year
-        super().__init__(f"{year} is closed. An owner can reopen it.")
+        super().__init__(message or f"{year} is closed. An owner can reopen it.")
+
+
+class TransferPartnerClosedError(PeriodClosedError):
+    """The change would undo a transfer whose other side is in a closed year."""
+
+    def __init__(self, year: int):
+        super().__init__(
+            year,
+            f"The other side of this transfer is in {year}, which is closed. An owner can reopen it.",
+        )
 
 
 def closed_through_year(db: Session) -> int | None:

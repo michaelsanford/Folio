@@ -420,3 +420,15 @@ describe("requests from a session that has ended", () => {
     }
   });
 });
+
+describe("emergency fund calculation request", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("names the excluded categories the way the route expects", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(200, {}));
+    vi.stubGlobal("fetch", fetchMock);
+    await api.goals.getEmergencyFundCalc(3, 6, ["c1", "c2"]);
+    const url = new URL(String(fetchMock.mock.calls[0][0]), "http://localhost");
+    expect(url.searchParams.get("excluded_categories")).toBe("c1,c2");
+  });
+});

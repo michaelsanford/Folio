@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import React from "react";
 import { InvestmentsView, summarizeRefresh } from "./InvestmentsView";
 import { ThemeProvider } from "../../context/ThemeContext";
@@ -194,5 +194,65 @@ describe("summarizeRefresh", () => {
     expect(
       summarizeRefresh(refreshResult({ quotes: [], updated_count: 0, skipped_recent: ["A"], skipped_manual: ["B"] }))
     ).toBe("Updated 0 · Already current: 1 · Priced by hand today: B");
+  });
+});
+
+describe("InvestmentsView accounts and typed numbers", () => {
+  const second: Account = { ...mockAccount, id: "acc-rrsp-1", name: "RRSP" };
+  const holding = (symbol: string): PerformanceResponse => ({
+    ...mockPerformance,
+    holdings: [{ ...mockPerformance.holdings[0], holding_id: symbol, symbol }],
+  });
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    sessionStorage.setItem("folio.quotes.autoRefreshed", "1");
+    vi.spyOn(api, "getFxRate").mockResolvedValue({ pair: "USDCAD", rate: null });
+    vi.spyOn(api, "getPerformance").mockResolvedValue(mockPerformance);
+    vi.spyOn(api, "revalueInvestments").mockResolvedValue({} as never);
+  });
+
+  it("clears the old account's holdings on switching and drops its late reply", async () => {
+    const replies = new Map<string, (p: PerformanceResponse) => void>();
+    vi.mocked(api.getPerformance).mockImplementation((id) => new Promise((r) => replies.set(id, r)));
+    renderWithTheme(<InvestmentsView accounts={[mockAccount, second]} onDataModified={vi.fn()} />);
+    await act(async () => replies.get(mockAccount.id)!(holding("AAA.TO")));
+    fireEvent.click(screen.getAllByRole("button", { name: "Delete AAA.TO" })[0]);
+    const pick = (id: string) => fireEvent.change(screen.getByLabelText("Account"), { target: { value: id } });
+
+    pick(second.id);
+    expect(screen.queryAllByText(/AAA\.TO/)).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: "Delete for good" })).toBeNull();
+    const slowSecond = replies.get(second.id)!;
+    pick(mockAccount.id);
+    await act(async () => replies.get(mockAccount.id)!(holding("AAA.TO")));
+    await act(async () => slowSecond(holding("BBB.TO")));
+    expect(screen.queryAllByText("BBB.TO")).toHaveLength(0);
+    expect(screen.getAllByText("AAA.TO").length).toBeGreaterThan(0);
+  });
+
+  const enterPrices = async (text: string) => {
+    renderWithTheme(<InvestmentsView accounts={[mockAccount]} onDataModified={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Enter prices/ }));
+    const quotes = screen.getByLabelText("Quotes");
+    fireEvent.change(quotes, { target: { value: text } });
+    fireEvent.submit(quotes.closest("form")!);
+  };
+
+  it("reads a decimal comma in pasted prices", async () => {
+    const upsert = vi.spyOn(api, "upsertPrices").mockResolvedValue([]);
+    await enterPrices("vfv.to,145,20\nXEQT.TO,33.8512\nBIG.TO,1,234.50");
+    await waitFor(() => expect(upsert).toHaveBeenCalled());
+    expect(upsert.mock.calls[0][0].map((q) => [q.symbol, q.price])).toEqual([
+      ["VFV.TO", "145.20"],
+      ["XEQT.TO", "33.8512"],
+      ["BIG.TO", "1234.50"],
+    ]);
+  });
+
+  it.each(["VFV.TO,145,200", "VFV.TO", "VFV.TO,abc", ",145.20"])("refuses the unclear line %s", async (line) => {
+    const upsert = vi.spyOn(api, "upsertPrices").mockResolvedValue([]);
+    await enterPrices(`XEQT.TO,33.85\n${line}`);
+    expect((await screen.findByRole("alert")).textContent).toContain(`Couldn't read the line "${line}"`);
+    expect(upsert).not.toHaveBeenCalled();
   });
 });

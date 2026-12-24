@@ -52,12 +52,13 @@ def load_rates(db: Session) -> dict[str, Decimal]:
 
 def household_amount_cents(amount_cents: int, currency: str | None, rates: Mapping[str, Decimal | float]) -> int:
     """``amount_cents`` in the household currency. An amount in a currency with
-    no stored rate is returned as is (see ``unconverted``)."""
+    no stored rate counts as zero: totals leave it out, and name the currency
+    with ``unconverted`` so the person knows."""
     if not amount_cents or _is_home(currency):
         return amount_cents
     rate = rates.get(currency.upper())
     if rate is None:
-        return amount_cents
+        return 0
     converted = (Decimal(amount_cents) * Decimal(str(rate))).quantize(Decimal(1), rounding=ROUND_HALF_UP)
     return int(converted)
 

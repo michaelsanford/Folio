@@ -3,8 +3,8 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.money import from_cents, to_cents
 from app.core.visibility import visible_account_ids
-from app.models.account import Account
-from app.models.goal import Goal
+from app.models.account import LIABILITY_TYPES, Account
+from app.models.goal import Goal, GoalType, join_category_ids, split_category_ids
 from app.schemas.goal import (
     GoalCreate,
     GoalUpdate,
@@ -37,6 +37,10 @@ def _to_goal_response(
     if goal.linked_account_id:
         acc = accounts.get(goal.linked_account_id)
         effective_current = float(acc.current_balance) if acc else 0.0
+        if acc and goal.type == GoalType.DEBT_PAYOFF and acc.type in LIABILITY_TYPES:
+            # The target is the debt to clear and the balance is what is still
+            # owed, so progress is what has been paid off so far.
+            effective_current = max(0.0, float(from_cents(goal.target_amount_cents)) - effective_current)
     else:
         effective_current = float(from_cents(goal.current_amount_cents)) if goal.current_amount_cents is not None else 0.0
 
@@ -53,7 +57,7 @@ def _to_goal_response(
         progress_percentage=min(progress, 999.0),
         target_date=goal.target_date,
         emergency_fund_months=goal.emergency_fund_months,
-        excluded_category_ids=goal.excluded_category_ids,
+        excluded_category_ids=split_category_ids(goal.excluded_category_ids) or None,
         linked_account_id=goal.linked_account_id
         if goal.linked_account_id and goal.linked_account_id in visible
         else None,
@@ -85,6 +89,7 @@ def create_goal(goal_in: GoalCreate, db: Session = Depends(get_db)):
     data["target_amount_cents"] = to_cents(data.pop("target_amount"))
     cur = data.pop("current_amount", None)
     data["current_amount_cents"] = to_cents(cur) if cur is not None else None
+    data["excluded_category_ids"] = join_category_ids(data["excluded_category_ids"])
 
     goal = Goal(**data)
     db.add(goal)
@@ -155,6 +160,9 @@ def update_goal(
     if "current_amount" in data:
         cur = data.pop("current_amount")
         data["current_amount_cents"] = to_cents(cur) if cur is not None else None
+
+    if "excluded_category_ids" in data:
+        data["excluded_category_ids"] = join_category_ids(data["excluded_category_ids"])
 
     for field, val in data.items():
         setattr(goal, field, val)

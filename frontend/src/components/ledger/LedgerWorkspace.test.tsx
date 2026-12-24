@@ -122,6 +122,15 @@ afterEach(() => {
   setTableColumns({});
 });
 
+describe("An empty ledger", () => {
+  it.each([true, false])("offers the sample data only where it can be loaded (%s)", async (available) => {
+    vi.spyOn(api, "getTransactions").mockResolvedValue({ items: [], total: 0, page: 1, page_size: 50 });
+    renderLedger({ demoDataAvailable: available });
+    expect((await screen.findAllByText("No transactions yet")).length).toBeGreaterThan(0);
+    expect(screen.queryAllByRole("button", { name: "Load Canadian sample ledger" }).length > 0).toBe(available);
+  });
+});
+
 describe("LedgerWorkspace household features", () => {
   beforeEach(() => {
     mockViewport("desktop");

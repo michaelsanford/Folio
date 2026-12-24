@@ -25,7 +25,7 @@ import { InfoTip } from "../common/InfoTip";
 import { Money } from "../common/Money";
 import { Figures } from "../common/Figures";
 import { NumberField } from "../common/NumberField";
-import { formatDate, formatMoney, formatPercent } from "../../utils/format";
+import { formatDate, formatMoney, formatPercent, joinNaturally } from "../../utils/format";
 import { useCanEdit } from "../../hooks/useSession";
 import { getSession } from "../../utils/session";
 import { useIsPhone } from "../../hooks/useMediaQuery";
@@ -109,6 +109,10 @@ interface CraRoomCardProps {
   contributed: number;
   limit: number;
   remainingRaw: number | undefined;
+  /** More than this year's amount went in: someone should check their room. */
+  exceeded: boolean;
+  /** Over whatever room was carried forward, so a real excess. */
+  certain: boolean;
   warning: string;
   warningLabel: string;
   warningUrl: string;
@@ -128,6 +132,8 @@ const CraRoomCard: React.FC<CraRoomCardProps> = ({
   contributed,
   limit,
   remainingRaw,
+  exceeded,
+  certain,
   warning,
   warningLabel,
   warningUrl,
@@ -137,7 +143,6 @@ const CraRoomCard: React.FC<CraRoomCardProps> = ({
 }) => {
   const isOver = (remainingRaw ?? limit) < 0;
   const remainingAbs = Math.abs(remainingRaw ?? limit);
-  const exceeded = contributed > limit;
 
   return (
     <section className={`${section} flex flex-col justify-between`}>
@@ -160,19 +165,19 @@ const CraRoomCard: React.FC<CraRoomCardProps> = ({
           <div className="font-display text-2xl md:text-3xl font-medium leading-tight text-main break-words min-w-0">
             <Money value={contributed ?? 0} />
             <span className="ml-2 font-sans text-sm text-sub">
-              of <Money value={limit} cents={false} /> limit
+              of <Money value={limit} cents={false} /> this year
             </span>
           </div>
-          <span className={`inline-flex items-center gap-1 text-sm ${isOver ? "text-negative" : "text-sub"}`}>
+          <span className={`inline-flex items-center gap-1 text-sm ${certain ? "text-negative" : isOver ? "text-warning" : "text-sub"}`}>
             <span>
-              <Money value={remainingAbs} cents={false} tone={isOver ? "neg" : "auto"} />{" "}
-              {isOver ? "over limit" : "remaining"}
+              <Money value={remainingAbs} cents={false} tone={certain ? "neg" : isOver ? "warn" : "auto"} />{" "}
+              {isOver ? "over this year's amount" : "remaining"}
             </span>
             {exceeded && (
               <InfoTip
-                tone="negative"
+                tone={certain ? "negative" : "subtle"}
                 label={warningLabel}
-                title="CRA excess warning"
+                title={certain ? "Over the limit" : "Check your room"}
                 description={warning}
                 href={warningUrl}
                 linkLabel={warningLinkLabel}
@@ -184,7 +189,7 @@ const CraRoomCard: React.FC<CraRoomCardProps> = ({
         <div className="mt-4 w-full h-1.5 rounded-full bg-surface-subtle overflow-hidden">
           <div
             className={`h-full rounded-full transition-[width] duration-500 ${
-              exceeded ? "bg-negative" : ""
+              certain ? "bg-negative" : exceeded ? "bg-warning" : ""
             }`}
             style={{
               width: `${limit > 0 ? Math.min(100, (contributed / limit) * 100) : 0}%`,
@@ -278,29 +283,42 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
     notes: "",
   });
 
+  // Only the newest request of each kind may fill the page, so a slow reply for
+  // the person or type chosen before is dropped.
+  const latestGoals = useRef(0);
+  const latestCra = useRef(0);
   const loadGoals = useCallback(async () => {
+    const requestId = ++latestGoals.current;
     setIsLoading(true);
     try {
       const memberParam = selectedMemberId === "ALL" ? undefined : selectedMemberId || undefined;
       const typeParam = typeFilter === "ALL" ? undefined : typeFilter || undefined;
       const data = await api.goals.getGoals(typeParam, memberParam);
+      if (requestId !== latestGoals.current) return;
       setGoals(data);
       setError(null);
     } catch (err) {
+      if (requestId !== latestGoals.current) return;
+      setGoals([]);
       setError(errorMessage(err));
     } finally {
-      setIsLoading(false);
+      if (requestId === latestGoals.current) setIsLoading(false);
     }
   }, [selectedMemberId, typeFilter]);
 
   const loadCraLimits = useCallback(async () => {
+    const requestId = ++latestCra.current;
     try {
       const memberParam = selectedMemberId === "ALL" ? undefined : selectedMemberId || undefined;
-      setCraSummary(await api.goals.getCraLimits(memberParam));
+      const summary = await api.goals.getCraLimits(memberParam);
+      if (requestId === latestCra.current) setCraSummary(summary);
     } catch (err) {
       console.error("CRA limits error:", err);
     }
   }, [selectedMemberId]);
+
+  // Another person: never show the last one's room under their name.
+  useEffect(() => setCraSummary(null), [selectedMemberId]);
 
   useEffect(() => {
     void Promise.allSettled([loadGoals(), loadCraLimits()]).then(() => setReady(true));
@@ -434,15 +452,17 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
     setSaving(true);
     setSaveError(null);
 
+    // A cleared field must be sent as null when editing, or the old value stays.
+    const blank = editingGoal ? null : undefined;
     const body = {
       name: goalForm.name.trim(),
       type: goalForm.type,
       target_amount: goalForm.target_amount ?? 0,
       current_amount: goalForm.current_amount ?? 0,
-      target_date: goalForm.target_date || undefined,
-      linked_account_id: goalForm.linked_account_id || undefined,
-      owner_member_id: goalForm.owner_member_id || undefined,
-      notes: goalForm.notes.trim() || undefined,
+      target_date: goalForm.target_date || blank,
+      linked_account_id: goalForm.linked_account_id || blank,
+      owner_member_id: goalForm.owner_member_id || blank,
+      notes: goalForm.notes.trim() || blank,
     };
     try {
       if (editingGoal) await api.goals.updateGoal(editingGoal.id, body);
@@ -478,6 +498,18 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
       setDeleting(false);
     }
   };
+
+  const formIsDebt = goalForm.type === "DEBT_PAYOFF";
+
+  /** Whether anyone put in more than this year's amount, and whether that is surely an excess. */
+  const roomFor = (accountType: string, contributed: number, limit: number) => {
+    const people = craSummary?.limits?.filter((l) => l.account_type === accountType);
+    if (!people?.length) return { exceeded: contributed > limit, certain: false };
+    const certain = people.some((l) => l.is_over_limit);
+    return { exceeded: certain || people.some((l) => l.exceeds_annual_amount), certain };
+  };
+  const tfsaRoom = roomFor("TFSA", craSummary?.tfsa_contributed ?? 0, craSummary?.tfsa_annual_limit ?? 0);
+  const fhsaRoom = roomFor("FHSA", craSummary?.fhsa_contributed ?? 0, craSummary?.fhsa_annual_limit ?? 0);
 
   return (
     <div className={`max-w-7xl mx-auto ${pageStack}`}>
@@ -538,10 +570,12 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
             infoUrl={CRA_URLS.tfsaContributing}
             infoLinkLabel="CRA TFSA contribution rules (Canada.ca)"
             contributed={craSummary.tfsa_contributed}
-            limit={craSummary.tfsa_annual_limit}
+            limit={craSummary.tfsa_total_limit ?? craSummary.tfsa_annual_limit}
             remainingRaw={craSummary.tfsa_remaining_room}
-            warning="You have exceeded the annual TFSA dollar limit. The CRA levies a 1% per month penalty tax on the excess amount until withdrawn."
-            warningLabel="TFSA CRA excess contribution warning"
+            exceeded={tfsaRoom.exceeded}
+            certain={tfsaRoom.certain}
+            warning={`More than this year's ${formatMoney(craSummary.tfsa_annual_limit, { cents: false })} went in. That is fine if unused room from earlier years, or withdrawals made last year, cover it. Folio doesn't know that room, so check it in CRA My Account. The 1% per month penalty tax applies only to a real excess.`}
+            warningLabel="Check your TFSA contribution room"
             warningUrl={CRA_URLS.tfsaOvercontribute}
             warningLinkLabel="CRA TFSA excess rules (Canada.ca)"
             footnote="Federal annual limit indexed to inflation"
@@ -555,15 +589,26 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
             infoUrl={CRA_URLS.fhsaContributing}
             infoLinkLabel="CRA FHSA contribution rules (Canada.ca)"
             contributed={craSummary.fhsa_contributed}
-            limit={craSummary.fhsa_annual_limit}
+            limit={craSummary.fhsa_total_limit ?? craSummary.fhsa_annual_limit}
             remainingRaw={craSummary.fhsa_remaining_room}
-            warning={`FHSA contributions exceed the ${formatMoney(craSummary.fhsa_annual_limit, { cents: false })} annual statutory allowance. A 1% per month tax penalty applies on the excess.`}
-            warningLabel="FHSA CRA excess contribution warning"
+            exceeded={fhsaRoom.exceeded}
+            certain={fhsaRoom.certain}
+            warning={
+              fhsaRoom.certain
+                ? `FHSA contributions are over the most anyone can have: ${formatMoney(craSummary.fhsa_annual_limit * 2, { cents: false })} in a year, with a full year carried forward, or ${formatMoney(craSummary.fhsa_lifetime_limit, { cents: false })} in a lifetime. A 1% per month tax penalty applies to the excess.`
+                : `More than this year's ${formatMoney(craSummary.fhsa_annual_limit, { cents: false })} went in. That is fine if up to one year's unused room was carried forward. Folio doesn't know that room, so check it in CRA My Account. A 1% per month tax penalty applies only to a real excess.`
+            }
+            warningLabel={fhsaRoom.certain ? "FHSA CRA excess contribution warning" : "Check your FHSA contribution room"}
             warningUrl={CRA_URLS.fhsaOvercontribute}
             warningLinkLabel="CRA FHSA excess rules (Canada.ca)"
             footnote={`${formatMoney(craSummary.fhsa_lifetime_limit, { cents: false })} lifetime statutory ceiling`}
             onTrack={() => handleOpenCreateGoal("FHSA_ANNUAL")}
           />
+          {(craSummary.unconverted_currencies ?? []).length > 0 && (
+            <p className="md:col-span-2 text-sm text-sub break-words">
+              Not included: contributions in {joinNaturally(craSummary.unconverted_currencies ?? [])} (no exchange rate yet).
+            </p>
+          )}
         </div>
       )}
 
@@ -657,6 +702,9 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
             const isCompleted = progress >= 100;
             const owner = householdMembers.find((m) => m.id === g.owner_member_id);
             const current = g.effective_current_amount ?? g.current_amount ?? 0;
+            const linked = accounts.find((a) => a.id === g.linked_account_id);
+            // A debt goal counts what has been paid off, not what is saved up.
+            const isDebt = g.type === "DEBT_PAYOFF";
 
             return (
               <div key={g.id} className={`min-w-0 pt-5 ${hairline} flex flex-col justify-between`}>
@@ -726,7 +774,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                       )}
                     </div>
                     <div className="text-right text-main">
-                      <div className="text-sm text-sub">Saved</div>
+                      <div className="text-sm text-sub">{isDebt ? "Paid off" : "Saved"}</div>
                       <Money value={current} cents={false} className="font-display text-2xl font-medium" />
                     </div>
                   </div>
@@ -753,19 +801,25 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                     className="mt-4"
                     cents={false}
                     items={[
-                      { label: "Target", value: g.target_amount ?? 0 },
+                      { label: isDebt ? "Debt to clear" : "Target", value: g.target_amount ?? 0 },
                       ...(isCompleted
                         ? []
-                        : [{ label: "Left to save", value: Math.max(0, (g.target_amount ?? 0) - current) }]),
-                      ...(g.linked_account
-                        ? [{ label: `Linked account: ${g.linked_account.name}`, value: g.linked_account.current_balance ?? 0 }]
+                        : [{ label: isDebt ? "Left to pay" : "Left to save", value: Math.max(0, (g.target_amount ?? 0) - current) }]),
+                      ...(linked
+                        ? [
+                            {
+                              label: `Linked account: ${linked.name}`,
+                              value: linked.current_balance,
+                              currency: linked.currency,
+                            },
+                          ]
                         : []),
                     ]}
                   />
 
                   {/* Target date and notes */}
                   <div className="mt-4 flex flex-col gap-1 text-sm text-sub">
-                    {!g.linked_account && <div>Manual tracking, no linked account</div>}
+                    {!g.linked_account_id && <div>Manual tracking, no linked account</div>}
 
                     {g.target_date && (
                       <div className="flex items-center gap-2">
@@ -858,7 +912,12 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                     value={calcData.suggested_target_amount ?? calcData.suggested_target ?? 0}
                     className="block mt-2 font-display text-3xl font-medium leading-none text-main"
                   />
-                  <p className="mt-2 text-sm text-sub">Average spending over the past {calcLookback} months</p>
+                  <p className="mt-2 text-sm text-sub">Average spending over the past {calcLookback} complete months</p>
+                  {(calcData.unconverted_currencies ?? []).length > 0 && (
+                    <p className="mt-1 text-sm text-sub break-words">
+                      Not included: spending in {joinNaturally(calcData.unconverted_currencies ?? [])} (no exchange rate yet).
+                    </p>
+                  )}
                   <Figures
                     className="mt-1"
                     items={[
@@ -1049,7 +1108,9 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
               </div>
 
               <div>
-                <label htmlFor={`${uid}-target`} className={labelCls}>Target amount (CAD) *</label>
+                <label htmlFor={`${uid}-target`} className={labelCls}>
+                  {formIsDebt ? "Debt to clear (CAD) *" : "Target amount (CAD) *"}
+                </label>
                 <NumberField
                   id={`${uid}-target`}
                   step="0.01"
@@ -1064,7 +1125,9 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label htmlFor={`${uid}-current`} className={labelCls}>Current amount (CAD)</label>
+                <label htmlFor={`${uid}-current`} className={labelCls}>
+                  {formIsDebt ? "Paid off so far (CAD)" : "Current amount (CAD)"}
+                </label>
                 <NumberField
                   id={`${uid}-current`}
                   aria-describedby={`${uid}-current-hint`}
@@ -1075,7 +1138,9 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                   className={`${inputCls} tabular-nums`}
                 />
                 <span id={`${uid}-current-hint`} className="mt-1 block text-sm text-sub">
-                  A linked account overrides this
+                  {formIsDebt
+                    ? "A linked loan or card sets this: the debt to clear, less what is still owed"
+                    : "A linked account overrides this"}
                 </span>
               </div>
 
@@ -1092,7 +1157,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                   <option value="">None (manual balance)</option>
                   {accounts.map((a) => (
                     <option key={a.id} value={a.id}>
-                      {a.name} ({formatMoney(a.current_balance)})
+                      {a.name} ({formatMoney(a.current_balance, { currency: a.currency })})
                     </option>
                   ))}
                 </select>

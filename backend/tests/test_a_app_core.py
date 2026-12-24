@@ -4,7 +4,8 @@ import logging
 import os
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -20,6 +21,7 @@ from app.core.config import MASTER_HASH_FILENAME, Settings, settings
 import app.core.logging as app_logging
 from app.core.rate_limit import SlidingWindowLimiter, client_key
 from app.core.database import get_db
+from app.models.fx_rate import FxRate
 from app.main import app
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -415,7 +417,7 @@ def test_bootstrap_matches_the_four_initial_requests(client):
     body = boot.json()
     assert set(body) == {
         "accounts", "categories", "analytics", "household_members", "limits", "me", "people", "closed_through_year",
-        "preferences", "mcp_enabled",
+        "preferences", "mcp_enabled", "fx_rates", "demo_data_available",
     }
     assert body["preferences"] == client.get("/api/me/preferences").json()
     assert body["me"] == client.get("/api/people/me").json()
@@ -424,6 +426,18 @@ def test_bootstrap_matches_the_four_initial_requests(client):
     assert body["household_members"] == client.get("/api/household/members").json()
     assert body["analytics"].keys() == client.get("/api/analytics/dashboard").json().keys()
     assert body["limits"] == {"max_upload_mb": settings.MAX_UPLOAD_MB}
+
+
+def test_bootstrap_carries_exchange_rates(client, db_session):
+    db_session.add(FxRate(currency="USD", rate=Decimal("1.37"), as_of_date=date(2026, 3, 1), source="t"))
+    db_session.commit()
+    assert client.get("/api/bootstrap").json()["fx_rates"] == {"CAD": 1.0, "USD": 1.37}
+
+
+def test_bootstrap_offers_demo_data_only_where_it_can_be_loaded(client, monkeypatch):
+    assert client.get("/api/bootstrap").json()["demo_data_available"] is True
+    monkeypatch.setattr(type(settings), "is_production", property(lambda self: True))
+    assert client.get("/api/bootstrap").json()["demo_data_available"] is False
 
 
 def test_bootstrap_carries_saved_preferences(client):

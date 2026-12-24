@@ -114,7 +114,7 @@ def query_transactions(
         query = query.filter(Transaction.account_id == account_id)
     if assigned_member_id:
         if assigned_member_id == "unassigned":
-            query = query.filter(Transaction.assigned_member_id.is_(None))
+            query = query.filter(Transaction.is_unassigned())
         else:
             query = query.filter(Transaction.assigned_member_id == assigned_member_id)
     if status:

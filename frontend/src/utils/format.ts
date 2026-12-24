@@ -138,6 +138,10 @@ const withSign = (body: string, negative: boolean, signed: boolean, isPositive: 
   return body;
 };
 
+/** "USD", "USD and EUR", "USD, EUR and GBP". */
+export const joinNaturally = (items: string[]): string =>
+  items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+
 const safe = (v: number): number => (Number.isFinite(v) ? v : 0);
 
 // ---------------------------------------------------------------------------

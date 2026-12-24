@@ -106,6 +106,18 @@ describe("CashFlowForecastView", () => {
     expect(await screen.findByText("Not included: balances in USD and EUR (no exchange rate yet).")).toBeDefined();
   });
 
+  it("names loans it could not include and says when everyday spending is missing", async () => {
+    vi.mocked(api.getCashFlowForecast).mockResolvedValue({
+      ...forecast,
+      loans_not_included: ["Boat loan"],
+      averaged_months: 0,
+    });
+    renderView();
+    enterPaycheck("3000");
+    expect(await screen.findByText(/Not included: payments on Boat loan/)).toBeDefined();
+    expect(screen.getByText(/Everyday spending is not included yet/)).toBeDefined();
+  });
+
   it("describes the chart with its real figures", async () => {
     renderView();
     enterPaycheck("3000");

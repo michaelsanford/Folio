@@ -681,3 +681,77 @@ describe("AccountsManagerView account dialog", () => {
     expect(screen.getByRole("dialog", { name: "Edit account" })).toBeDefined();
   });
 });
+
+describe("AccountsManagerView saving and currencies", () => {
+  const save = async (account: Account, change: () => void) => {
+    vi.mocked(api.updateAccount).mockClear();
+    openEdit(account);
+    change();
+    submitForm();
+    await waitFor(() => expect(api.updateAccount).toHaveBeenCalled());
+    // As the server receives it: undefined fields are not sent at all.
+    return JSON.parse(JSON.stringify(vi.mocked(api.updateAccount).mock.calls.at(-1)![1])) as Record<string, unknown>;
+  };
+  const rename = () => fireEvent.change(screen.getByLabelText(/Account name/i), { target: { value: "New name" } });
+  const chequing: Account = {
+    ...mockAccounts[1],
+    owner_member_ids: [],
+    institution: "Example Bank",
+    account_number_mask: "1234",
+  };
+  const loan: Account = {
+    ...chequing,
+    id: "acc-loan",
+    name: "Boat loan",
+    type: "VEHICLE_LOAN",
+    current_balance: 9000,
+    interest_rate: 6,
+    loan_origination_date: "2025-01-01T00:00:00",
+    current_term: {
+      id: "t-1",
+      account_id: "acc-loan",
+      start_date: "2025-01-01",
+      balance_as_of_date: "2025-01-01",
+      balance_as_of: 10000,
+      interest_rate: 6,
+      compounding: "MONTHLY",
+      payment_frequency: "MONTHLY",
+      payment: 300,
+      term_months: 36,
+      amortization_months: 36,
+    } as Account["current_term"],
+  };
+
+  it("does not send the balance when only the name changed", async () => {
+    const sent = await save(chequing, rename);
+    expect(sent.name).toBe("New name");
+    expect(sent).not.toHaveProperty("current_balance");
+    expect(sent).not.toHaveProperty("balance_as_of_date");
+  });
+
+  it("does not send a loan's untouched term, which would put its old balance back", async () => {
+    const sent = await save(loan, rename);
+    expect(sent).not.toHaveProperty("current_balance");
+    expect(sent).not.toHaveProperty("current_term");
+  });
+
+  it("sends cleared optional fields as null", async () => {
+    const sent = await save(loan, () => {
+      fireEvent.change(screen.getByDisplayValue("Example Bank"), { target: { value: "" } });
+      fireEvent.change(screen.getByDisplayValue("1234"), { target: { value: "" } });
+      fireEvent.change(screen.getByLabelText(/Origination date/i), { target: { value: "" } });
+    });
+    expect(sent).toMatchObject({ institution: null, account_number_mask: null, loan_origination_date: null });
+  });
+
+  it("shows each account in its own currency and the totals in the household's", () => {
+    const usd: Account = { ...chequing, id: "acc-usd", name: "US chequing", currency: "USD", current_balance: 1000 };
+    const eur: Account = { ...usd, id: "acc-eur", name: "Euro chequing", currency: "EUR" };
+    render(
+      <AccountsManagerView accounts={[chequing, usd, eur]} fxRates={{ CAD: 1, USD: 1.4 }} onAccountsModified={vi.fn()} />
+    );
+    expect(screen.getByText("US chequing").closest(".border-b")!.textContent).toContain("US$1,000.00");
+    expect(screen.getByText("Net position").parentElement!.textContent).toContain("$9,900.00");
+    expect(screen.getByText("Not included: balances in EUR (no exchange rate yet).")).toBeDefined();
+  });
+});

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback, useId } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useId, useRef } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -20,7 +20,7 @@ import { Money } from "../common/Money";
 import { Stat, Stats } from "../common/Stat";
 import { NumberField } from "../common/NumberField";
 import { useChartTheme } from "../../hooks/useChartTheme";
-import { formatMoney, formatMoneyCompact, formatDate, formatPercent, getDateLocale, escapeHtml } from "../../utils/format";
+import { formatMoney, formatMoneyCompact, formatDate, formatPercent, getDateLocale, escapeHtml, joinNaturally } from "../../utils/format";
 import { CashFlowForecastView } from "./CashFlowForecastView";
 import type { Budget, Category, Transaction } from "../../types";
 import { api, errorMessage, reportError } from "../../services/api";
@@ -68,6 +68,12 @@ interface BudgetingViewProps {
 type FilterStatus = "ALL" | "OVER" | "WARNING" | "ON_TRACK" | "UNSPENT";
 type SortField = "NAME" | "PLANNED" | "ACTUAL" | "REMAINING" | "PERCENT";
 type SortDirection = "ASC" | "DESC";
+
+/** What a transaction puts in one category: its splits there, not the whole amount. */
+const categoryShare = (t: Transaction, categoryId: string): number =>
+  t.splits.reduce((cents, s) => (s.category_id === categoryId ? cents + Math.round(s.amount * 100) : cents), 0) / 100;
+
+const DRILLDOWN_PAGE_SIZE = 200; // the most the server returns at once
 
 /** Reads a CSS custom property so ECharts can use theme tokens it has no slot for. */
 const readCssVar = (name: string, fallback: string): string => {
@@ -179,22 +185,34 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
   );
   const monthElapsedPercent = Math.round((currentDay / daysInMonth) * 100);
 
+  // Only the newest request may fill the page, and only for the month shown: a
+  // save that finishes after moving on must not bring its month back.
+  const latestRequest = useRef(0);
+  const shownMonth = useRef("");
+  shownMonth.current = `${year}-${month}`;
   const loadBudget = useCallback(async () => {
+    if (shownMonth.current !== `${year}-${month}`) return;
+    const requestId = ++latestRequest.current;
     setIsLoading(true);
     try {
       const data = await api.getBudget(year, month);
+      if (requestId !== latestRequest.current) return;
       setBudget(data);
       setLoadError(null);
     } catch (err) {
+      if (requestId !== latestRequest.current) return;
       // Never leave another month's figures on screen under this month's name.
       setBudget(null);
       setLoadError(errorMessage(err));
     } finally {
-      setIsLoading(false);
+      if (requestId === latestRequest.current) setIsLoading(false);
     }
   }, [year, month]);
 
+  // A different month: drop the old one's figures and any target being edited.
   useEffect(() => {
+    setBudget(null);
+    setEditingTargetId(null);
     loadBudget();
   }, [loadBudget]);
 
@@ -338,29 +356,43 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
   };
 
   // Drilldown to transactions
+  const latestDrilldown = useRef(0);
+  const closeDrilldown = () => {
+    latestDrilldown.current++;
+    setDrilldownCategory(null);
+  };
   const handleOpenDrilldown = async (cat: Category) => {
+    const requestId = ++latestDrilldown.current;
     setDrilldownCategory(cat);
     setDrilldownError(null);
     setDrilldownTransactions([]);
     setIsLoadingTransactions(true);
     try {
       const startDate = `${year}-${String(month).padStart(2, "0")}-01`;
-      const endDate = `${year}-${String(month).padStart(2, "0")}-${String(daysInMonth).padStart(2, "0")}`;
-      const res = await api.getTransactions({
-        category_id: cat.id,
-        start_date: startDate,
-        end_date: endDate,
-        page_size: 100,
-      });
-      setDrilldownTransactions(res.items);
+      const endDate = `${year}-${String(month).padStart(2, "0")}-${String(daysInMonth).padStart(2, "0")}T23:59:59`;
+      const found: Transaction[] = [];
+      for (let page = 1; ; page++) {
+        const res = await api.getTransactions({
+          category_id: cat.id,
+          start_date: startDate,
+          end_date: endDate,
+          page,
+          page_size: DRILLDOWN_PAGE_SIZE,
+        });
+        if (requestId !== latestDrilldown.current) return;
+        found.push(...res.items);
+        if (res.items.length === 0 || found.length >= res.total) break;
+      }
+      setDrilldownTransactions(found);
     } catch (err) {
-      setDrilldownError(errorMessage(err));
+      if (requestId === latestDrilldown.current) setDrilldownError(errorMessage(err));
     } finally {
-      setIsLoadingTransactions(false);
+      if (requestId === latestDrilldown.current) setIsLoadingTransactions(false);
     }
   };
 
   // KPI Computations
+  const unconverted = budget?.unconverted_currencies ?? [];
   const totalPlannedExpenses = budget?.total_expense_target || 0;
   const totalActualExpenses = budget?.total_actual_expense || 0;
   const remainingBudget = totalPlannedExpenses - totalActualExpenses;
@@ -889,6 +921,11 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
           caption={remainingBudget >= 0 ? "Within budget" : "Over the planned total"}
         />
       </Stats>
+      {unconverted.length > 0 && (
+        <p role="status" className="text-sm text-sub break-words">
+          Not included: amounts in {joinNaturally(unconverted)} (no exchange rate yet).
+        </p>
+      )}
 
       {/* Main budget ledger section */}
       <section className={section} aria-busy={isLoading} aria-labelledby={ids.statusGroup + "-title"}>
@@ -1751,10 +1788,10 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
               <CategoryChip category={drilldownCategory} className="text-base align-middle" /> transactions
             </>
           }
-          description={`Charges in ${monthName}`}
-          onClose={() => setDrilldownCategory(null)}
+          description={`Transactions in ${monthName}`}
+          onClose={closeDrilldown}
           footer={
-            <button type="button" onClick={() => setDrilldownCategory(null)} className={secondaryButton}>
+            <button type="button" onClick={closeDrilldown} className={secondaryButton}>
               Close
             </button>
           }
@@ -1788,7 +1825,11 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                 {drilldownTransactions.length === 1 ? "transaction" : "transactions"}
               </div>
               <ul className="money-stack divide-y divide-subtle">
-                {drilldownTransactions.map((t) => (
+                {drilldownTransactions.map((t) => {
+                  const share = categoryShare(t, drilldownCategory.id);
+                  const isRefund = drilldownCategory.type !== "INCOME" && share > 0;
+                  const isPart = Math.round(share * 100) !== Math.round(t.amount * 100);
+                  return (
                   <li key={t.id} className="min-h-14 py-2 flex items-center justify-between gap-4">
                     <div className="min-w-0">
                       <div className={`text-base md:text-sm text-main ${wrapOnPhone}`}>
@@ -1796,11 +1837,19 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                       </div>
                       <div className={`text-sm text-sub tabular-nums ${wrapOnPhone}`}>
                         {formatDate(t.transaction_date, "medium")} · {t.raw_payee}
+                        {isPart && ` · Part of ${formatMoney(Math.abs(t.amount), { currency: t.currency })}`}
+                        {isRefund && " · Refund"}
                       </div>
                     </div>
-                    <Money value={Math.abs(t.amount)} className="text-base md:text-sm text-main shrink-0" />
+                    <Money
+                      value={drilldownCategory.type === "INCOME" || isRefund ? share : -share}
+                      signed={isRefund}
+                      currency={t.currency}
+                      className="text-base md:text-sm text-main shrink-0"
+                    />
                   </li>
-                ))}
+                  );
+                })}
               </ul>
             </div>
           )}

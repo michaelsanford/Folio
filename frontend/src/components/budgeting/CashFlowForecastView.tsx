@@ -5,7 +5,7 @@ import { Money } from "../common/Money";
 import { Stat, Stats } from "../common/Stat";
 import { NumberField } from "../common/NumberField";
 import { useChartTheme } from "../../hooks/useChartTheme";
-import { formatMoney, formatMoneyCompact, formatDate, escapeHtml, localIsoDate } from "../../utils/format";
+import { formatMoney, formatMoneyCompact, formatDate, escapeHtml, joinNaturally, localIsoDate } from "../../utils/format";
 import type { CashFlowForecastResponse } from "../../types";
 import { api, errorMessage } from "../../services/api";
 import {
@@ -26,10 +26,6 @@ import {
 const inputClass = `${baseInput} disabled:opacity-50`;
 
 type Forecast = CashFlowForecastResponse;
-
-/** "USD", "USD and EUR", "USD, EUR and GBP". */
-const joinNaturally = (items: string[]): string =>
-  items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
 
 const EVENT_LABELS: Record<string, string> = {
   INCOME: "Income",
@@ -130,6 +126,7 @@ export const CashFlowForecastView: React.FC = () => {
     )} on ${formatDate(forecast.lowest_balance_date, "month")}`;
   }, [forecast]);
   const unconverted = forecast?.unconverted_currencies ?? [];
+  const loansLeftOut = forecast?.loans_not_included ?? [];
 
   // ECharts line chart configuration
   const chartOptions = useMemo(() => {
@@ -331,6 +328,17 @@ export const CashFlowForecastView: React.FC = () => {
       {unconverted.length > 0 && (
         <p role="status" className="text-sm text-sub break-words">
           Not included: balances in {joinNaturally(unconverted)} (no exchange rate yet).
+        </p>
+      )}
+      {loansLeftOut.length > 0 && (
+        <p role="status" className="text-sm text-sub break-words">
+          Not included: payments on {joinNaturally(loansLeftOut)}, because the payment schedule could not be worked
+          out. Check the rate, payment and dates on the Loans page.
+        </p>
+      )}
+      {forecast?.averaged_months === 0 && (
+        <p role="status" className="text-sm text-sub break-words">
+          Everyday spending is not included yet: it needs at least one complete month of transactions.
         </p>
       )}
 

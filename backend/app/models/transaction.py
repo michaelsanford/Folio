@@ -1,10 +1,11 @@
 import uuid
 from datetime import datetime, timezone
 import enum
-from sqlalchemy import Column, String, Integer, DateTime, Enum, ForeignKey, Index
+from sqlalchemy import Column, String, Integer, DateTime, Enum, ForeignKey, Index, exists
 from sqlalchemy.orm import relationship
 from app.core.database import Base
 from app.models.attribution import AttributedMixin
+from app.models.household import HouseholdMember
 from app.core.config import settings
 from app.models.money_fields import with_money
 
@@ -53,6 +54,12 @@ class Transaction(AttributedMixin, Base):
     statement_file = relationship("StatementFile", back_populates="transactions")
     splits = relationship("TransactionSplit", back_populates="transaction", cascade="all, delete-orphan")
     transfer_pair = relationship("Transaction", remote_side=[id], foreign_keys=[transfer_transaction_id], post_update=True)
+
+    @classmethod
+    def is_unassigned(cls):
+        """SQL condition: assigned to nobody. A closed year keeps the id of a
+        member deleted since, so an id with no member behind it is nobody too."""
+        return ~exists().where(HouseholdMember.id == cls.assigned_member_id)
 
     __table_args__ = (
         Index("ix_transactions_account_date", "account_id", "transaction_date"),

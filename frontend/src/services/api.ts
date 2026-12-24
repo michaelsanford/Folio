@@ -581,7 +581,7 @@ export const api = {
         lookback_months: lookbackMonths.toString(),
       });
       if (excludedCategoryIds.length > 0) {
-        q.append("excluded_category_ids", excludedCategoryIds.join(","));
+        q.append("excluded_categories", excludedCategoryIds.join(","));
       }
       return request<EmergencyFundCalcResponse>(`/goals/emergency-fund-calc?${q.toString()}`);
     },

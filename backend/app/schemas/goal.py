@@ -86,6 +86,8 @@ class EmergencyFundCalcResponse(BaseModel):
     monthly_average_total_expense: float = 0.0
     category_breakdown: list[EmergencyFundCategoryBreakdown] = []
     excluded_category_ids: list[str] = []
+    # Currencies with no stored exchange rate: their spending is left out.
+    unconverted_currencies: list[str] = []
 
 
 class CraLimitInfo(BaseModel):
@@ -93,6 +95,10 @@ class CraLimitInfo(BaseModel):
     annual_limit: float
     year_to_date_contributions: float
     remaining_annual_room: float
+    # More than this year's amount went in. Carried-forward room, which Folio
+    # doesn't know, may still cover it.
+    exceeds_annual_amount: bool = False
+    # Over even with the most room anyone could have carried forward.
     is_over_limit: bool
     lifetime_limit: float | None = None
     total_lifetime_contributions: float | None = None
@@ -107,9 +113,14 @@ class CraSummaryResponse(BaseModel):
     tfsa_annual_limit: float = 7000.0
     fhsa_annual_limit: float = 8000.0
     fhsa_lifetime_limit: float = 40000.0
+    # One person's limit times the people with such an account.
+    tfsa_total_limit: float = 7000.0
+    fhsa_total_limit: float = 8000.0
     tfsa_contributed: float = 0.0
     tfsa_remaining_room: float = 7000.0
     fhsa_contributed: float = 0.0
     fhsa_remaining_room: float = 8000.0
     notes: str = ""
     limits: list[CraLimitInfo] = []
+    # Currencies with no stored exchange rate: those contributions are left out.
+    unconverted_currencies: list[str] = []

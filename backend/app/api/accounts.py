@@ -1,11 +1,11 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 from app.core.actor import Actor, authorize
 from app.core.batching import delete_in_batches, update_in_batches
 from app.core.database import get_db
 from app.core.money import to_cents
-from app.core.period_lock import PeriodClosedError, locked_before
+from app.core.period_lock import PeriodClosedError, TransferPartnerClosedError, locked_before
 from app.core.visibility import is_restricted, totals_scope, unrestricted
 from app.models.household import HouseholdMember
 from app.models.goal import Goal
@@ -398,6 +398,14 @@ def _delete_account_rows(db: Session, account: Account) -> None:
         )
         if locked is not None:
             raise PeriodClosedError(locked.year)
+        own = select(Transaction.id).where(Transaction.account_id == account.id).scalar_subquery()
+        partner = db.scalar(
+            select(func.max(Transaction.transaction_date)).where(
+                Transaction.transfer_transaction_id.in_(own), Transaction.transaction_date < boundary
+            )
+        )
+        if partner is not None:
+            raise TransferPartnerClosedError(partner.year)
 
     account_id = account.id
     own_txns = select(Transaction.id).where(Transaction.account_id == account_id).scalar_subquery()

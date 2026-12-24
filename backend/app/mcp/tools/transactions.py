@@ -98,7 +98,7 @@ def register_transaction_tools(mcp: MCPServer) -> None:
                     sum_q = sum_q.filter(Transaction.account_id == account_id)
                 if member_id:
                     if member_id == "unassigned":
-                        sum_q = sum_q.filter(Transaction.assigned_member_id.is_(None))
+                        sum_q = sum_q.filter(Transaction.is_unassigned())
                     else:
                         sum_q = sum_q.filter(Transaction.assigned_member_id == member_id)
                 if start_dt:

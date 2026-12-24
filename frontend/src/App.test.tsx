@@ -467,3 +467,33 @@ describe("App when one person follows another on the same tab", () => {
     await waitFor(() => expect(getAvatarPref()).toBeNull());
   });
 });
+
+describe("Demo data", () => {
+  const empty: BootstrapResponse = { ...bootstrap, accounts: [] };
+  beforeEach(() => {
+    localStorage.clear();
+    vi.spyOn(api.auth, "getStatus").mockResolvedValue({
+      authenticated: true,
+      auth_required: true,
+      auth_mode: "cognito",
+      cognito_enabled: true,
+    });
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("is offered only when the server says it is available", async () => {
+    vi.spyOn(api, "getBootstrap").mockResolvedValue(empty);
+    render(<App />);
+    expect(await screen.findByText("Welcome to Folio")).toBeDefined();
+    expect(screen.queryByRole("button", { name: /Load demo data/ })).toBeNull();
+  });
+
+  it("never asks to wipe what is there, and shows a failure", async () => {
+    vi.spyOn(api, "getBootstrap").mockResolvedValue({ ...empty, demo_data_available: true });
+    const seed = vi.spyOn(api, "seedDemoData").mockRejectedValue(new ApiError("Only a household owner can do this.", 403));
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /Load demo data/ }));
+    expect(await screen.findByText("Only a household owner can do this.")).toBeDefined();
+    expect(seed).toHaveBeenCalledWith(false);
+  });
+});

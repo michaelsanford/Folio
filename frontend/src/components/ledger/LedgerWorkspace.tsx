@@ -44,6 +44,8 @@ interface LedgerWorkspaceProps {
   categories: Category[];
   householdMembers?: HouseholdMember[];
   onDataModified: (scope?: LedgerRefreshScope) => void;
+  /** Whether this person can load the sample data here. */
+  demoDataAvailable?: boolean;
 }
 
 const PAGE_SIZE = 50;
@@ -138,6 +140,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
   categories,
   householdMembers,
   onDataModified,
+  demoDataAvailable = false,
 }) => {
   const canEdit = useCanEdit();
   const session = useSession();
@@ -751,11 +754,15 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
     <div className="max-w-md mx-auto">
       <div className="text-lg font-semibold text-main">No transactions yet</div>
       <div className={`mt-1 ${loneText}`}>
-        Load Canadian household sample entries to try auto-classification, budget tracking and cash flow forecasting
+        {demoDataAvailable
+          ? "Load Canadian household sample entries to try auto-classification, budget tracking and cash flow forecasting"
+          : "Import a statement or add a transaction to get started"}
       </div>
-      <button type="button" onClick={handleSeedLedger} disabled={isSeedingDemo} className={`mt-4 ${primaryButton}`}>
-        {isSeedingDemo ? "Loading sample…" : "Load Canadian sample ledger"}
-      </button>
+      {demoDataAvailable && (
+        <button type="button" onClick={handleSeedLedger} disabled={isSeedingDemo} className={`mt-4 ${primaryButton}`}>
+          {isSeedingDemo ? "Loading sample…" : "Load Canadian sample ledger"}
+        </button>
+      )}
     </div>
   ) : (
     <span className={loneText}>No transactions match these filters</span>
