@@ -26,7 +26,7 @@ from app.core.period_lock import locked_before
 from app.core.visibility import unrestricted
 from app.models.budget import BudgetItem
 from app.models.category import Category
-from app.models.goal import Goal
+from app.models.goal import Goal, join_category_ids, split_category_ids
 from app.models.rule import CategorizationRule
 from app.models.transaction import Transaction, TransactionSplit
 
@@ -47,13 +47,9 @@ class CategoryUsage:
     blocked_by_closed_year: int | None
 
 
-def _excluded_ids(goal: Goal) -> list[str]:
-    return [c.strip() for c in (goal.excluded_category_ids or "").split(",") if c.strip()]
-
-
-def _goals_excluding(db: Session, category_id: str) -> list[Goal]:
+def goals_excluding(db: Session, category_id: str) -> list[Goal]:
     goals = db.query(Goal).filter(Goal.excluded_category_ids.contains(category_id)).all()
-    return [g for g in goals if category_id in _excluded_ids(g)]
+    return [g for g in goals if category_id in split_category_ids(g.excluded_category_ids)]
 
 
 def closed_year_using(db: Session, category_id: str) -> int | None:
@@ -101,7 +97,7 @@ def category_usage(db: Session, category_id: str) -> CategoryUsage:
         budget_lines=db.scalar(
             select(func.count(BudgetItem.id)).where(BudgetItem.category_id == category_id)
         ),
-        goals=len(_goals_excluding(db, category_id)),
+        goals=len(goals_excluding(db, category_id)),
         blocked_by_closed_year=closed_year_using(db, category_id),
     )
 
@@ -202,9 +198,9 @@ def merge_categories(db: Session, source_id: str, target_id: str) -> None:
                     db.delete(item)
                     batch.changed(2)
 
-            for goal in _goals_excluding(db, source.id):
-                ids = [target.id if c == source.id else c for c in _excluded_ids(goal)]
-                goal.excluded_category_ids = ",".join(dict.fromkeys(ids))
+            for goal in goals_excluding(db, source.id):
+                ids = split_category_ids(goal.excluded_category_ids)
+                goal.excluded_category_ids = join_category_ids(target.id if c == source.id else c for c in ids)
                 batch.changed()
 
             # Save the moves before deleting: the delete cascades to whatever

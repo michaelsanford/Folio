@@ -7,11 +7,11 @@ from app.core.database import get_db
 from app.core.visibility import unrestricted
 from app.models.budget import BudgetItem
 from app.models.category import Category, CategoryType
-from app.models.goal import Goal
+from app.models.goal import join_category_ids, split_category_ids
 from app.models.rule import CategorizationRule
 from app.models.transaction import TransactionSplit
 from app.schemas.category import CategoryCreate, CategoryUpdate, CategoryResponse
-from app.services.categories.merge import closed_year_refusal, closed_year_using
+from app.services.categories.merge import closed_year_refusal, closed_year_using, goals_excluding
 
 router = APIRouter(prefix="/categories", tags=["Categories"])
 
@@ -140,13 +140,12 @@ def update_category(category_id: str, cat_in: CategoryUpdate, db: Session = Depe
 
 def _remove_from_goal_exclusions(db: Session, category_id: str) -> int:
     """Drop the category from goals' comma-separated excluded categories."""
-    changed = 0
-    for goal in db.query(Goal).filter(Goal.excluded_category_ids.contains(category_id)):
-        ids = [c.strip() for c in goal.excluded_category_ids.split(",") if c.strip()]
-        if category_id in ids:
-            goal.excluded_category_ids = ",".join(c for c in ids if c != category_id) or None
-            changed += 1
-    return changed
+    goals = goals_excluding(db, category_id)
+    for goal in goals:
+        goal.excluded_category_ids = join_category_ids(
+            c for c in split_category_ids(goal.excluded_category_ids) if c != category_id
+        )
+    return len(goals)
 
 
 @router.delete("/{category_id}", status_code=status.HTTP_204_NO_CONTENT)
