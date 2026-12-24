@@ -96,7 +96,9 @@ def _new_learned_rule(category_id: str, pattern: str, norm: str) -> Categorizati
     )
 
 
-def _insert_learned_rules(db: Session, rules: list[CategorizationRule]) -> dict[str, CategorizationRule]:
+def _insert_learned_rules(
+    db: Session, rules: list[CategorizationRule], *, only_new: bool = False
+) -> dict[str, CategorizationRule]:
     """Insert new learned rules; a pattern another session added meanwhile is
     reused instead. Returns the rule now in place for each pattern.
 
@@ -142,7 +144,8 @@ def _insert_learned_rules(db: Session, rules: list[CategorizationRule]) -> dict[
         if winner is None:
             # Committed after this transaction's snapshot: not visible here.
             raise OperationalError("learn categorization rule", None, _LostRuleRace(rule.pattern))
-        _relearn(winner, rule.category_id, rule.normalized_payee_override)
+        if not only_new:
+            _relearn(winner, rule.category_id, rule.normalized_payee_override)
         placed[rule.pattern] = winner
     return placed
 
@@ -154,6 +157,7 @@ def auto_learn_rule(
     normalized_payee: str | None = None,
     notes: str | None = None,
     account_id: str | None = None,
+    only_new: bool = False,
 ) -> CategorizationRule | None:
     """
     Adaptive Learning: When a user assigns a category to a transaction,
@@ -162,6 +166,9 @@ def auto_learn_rule(
 
     Generic bank labels (e.g. ``MISC PAYMENT``, ``Transfer``) learn from
     ``notes`` when available, or skip creating an over-broad rule.
+
+    ``only_new`` (AI answers) leaves a rule that already exists for the pattern
+    as it is, active or not, and returns None.
 
     Flush-only: the caller owns the transaction boundary. This used to commit,
     which meant a failure part-way through an import left the earlier rows
@@ -189,14 +196,20 @@ def auto_learn_rule(
 
     existing_rule = _learned_rule_for(db, pattern)
     if existing_rule is not None:
+        if only_new:
+            return None
         _relearn(existing_rule, category_id, norm)
         return existing_rule
-    return _insert_learned_rules(db, [_new_learned_rule(category_id, pattern, norm)]).get(pattern)
+    return _insert_learned_rules(
+        db, [_new_learned_rule(category_id, pattern, norm)], only_new=only_new
+    ).get(pattern)
 
 
 def auto_learn_rules_bulk(
     db: Session,
     learned: dict,
+    *,
+    only_new: bool = False,
 ) -> int:
     """Apply a batch of learned merchant->category associations in one pass.
 
@@ -204,6 +217,7 @@ def auto_learn_rules_bulk(
     ``{(raw_payee, note_key): (category_id, normalized_payee, notes)}``.
     Collecting during a loop and applying once afterwards avoids the two queries
     per transaction that the per-row path incurred on every import.
+    ``only_new`` (AI answers) never changes a rule that already exists.
     """
     if not learned:
         return 0
@@ -254,11 +268,13 @@ def auto_learn_rules_bulk(
             continue
         rule = existing.get(pattern) or new_rules.get(pattern)
         if rule is not None:
+            if only_new:
+                continue
             _relearn(rule, category_id, norm)
         else:
             new_rules[pattern] = _new_learned_rule(category_id, pattern, norm)
         applied += 1
 
-    _insert_learned_rules(db, list(new_rules.values()))
+    _insert_learned_rules(db, list(new_rules.values()), only_new=only_new)
     db.flush()
     return applied

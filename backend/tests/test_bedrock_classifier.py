@@ -6,6 +6,7 @@ from botocore.exceptions import ClientError, EndpointConnectionError
 from app.core.config import settings
 import pytest
 
+from app.services.categorization import bedrock_classifier
 from app.services.categorization.bedrock_classifier import (
     BEDROCK_CLIENT_CONFIG,
     _clean_json_response,
@@ -174,3 +175,26 @@ def test_classify_with_bedrock_malformed_json(monkeypatch):
 
         results = classify_with_bedrock(txns, cats)
         assert results == []
+
+
+@pytest.mark.parametrize("bad", [
+    '"confidence": NaN', '"confidence": Infinity', '"confidence": 1.5', '"confidence": -0.1',
+    '"confidence": true', '"confidence": "high"', '"confidence": null',
+])
+def test_an_answer_with_an_impossible_confidence_counts_as_no_answer(bad):
+    """Only that row is lost; the rest of the chunk keeps its answers."""
+    raw = (
+        '[{"index": 0, "category_slug": "groceries", ' + bad + '},'
+        ' {"index": 1, "category_slug": "groceries", "confidence": 0.9}]'
+    )
+    first, second = bedrock_classifier._parse_results(raw, 2)
+    assert first.confidence == 0.0
+    assert second.confidence == 0.9
+
+
+@pytest.mark.parametrize("payee, kept", [
+    ('"Zorblax  Cloud "', "Zorblax Cloud"), ('["Zorblax"]', None), ("42", None), ('""', None), ('"' + "x" * 101 + '"', None),
+])
+def test_only_a_short_text_payee_is_accepted(payee, kept):
+    raw = '[{"index": 0, "category_slug": "groceries", "confidence": 0.9, "normalized_payee": ' + payee + "}]"
+    assert bedrock_classifier._parse_results(raw, 1)[0].normalized_payee == kept

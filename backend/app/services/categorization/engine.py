@@ -339,6 +339,11 @@ class ClassificationEngine:
 
     Pass ``persist=False`` on preview paths: Bedrock answers are still returned
     but no learned rule is written or committed.
+
+    ``enable_bedrock``: True or False is the caller's choice and is final; None
+    follows the installation's setting. An AI answer may add a rule for a payee
+    that has none, never change an existing one, and the rule's pattern comes
+    from the bank's text, never from the model's.
     """
 
     @classmethod
@@ -443,7 +448,7 @@ class ClassificationEngine:
         amount: float | None = None,
         account_id: str | None = None,
         account_type: str | None = None,
-        enable_bedrock: bool = False,
+        enable_bedrock: bool | None = None,
         min_confidence: float = 0.70,
         notes: str | None = None,
         persist: bool = True,
@@ -465,7 +470,7 @@ class ClassificationEngine:
             return local_result
 
         # Tier 4: AWS Bedrock AI Recourse
-        bedrock_allowed = enable_bedrock or settings.FOLIO_BEDROCK_ENABLED
+        bedrock_allowed = settings.FOLIO_BEDROCK_ENABLED if enable_bedrock is None else enable_bedrock
         if bedrock_allowed:
             tx_data = [
                 {
@@ -480,15 +485,16 @@ class ClassificationEngine:
             bedrock_results = classify_with_bedrock(tx_data, ctx.bedrock_category_summary())
             if bedrock_results:
                 b_res = bedrock_results[0]
-                if b_res.confidence >= min_confidence:
+                # Zero confidence means "no answer", whatever the threshold.
+                if b_res.confidence > 0 and b_res.confidence >= min_confidence:
                     cat = ctx.resolve_slug(b_res.category_slug)
                     if cat:
                         learned_norm = b_res.normalized_payee or norm
                         learned_rule = None
                         if persist:
                             learned_rule = auto_learn_rule(
-                                db, raw_payee, cat.id, learned_norm, notes=notes,
-                                account_id=account_id,
+                                db, raw_payee, cat.id, notes=notes,
+                                account_id=account_id, only_new=True,
                             )
                             db.commit()
                         return ClassificationResult(
@@ -511,7 +517,7 @@ class ClassificationEngine:
         cls,
         db: Session,
         items: list[dict[str, Any]],
-        enable_bedrock: bool = False,
+        enable_bedrock: bool | None = None,
         min_confidence: float = 0.70,
         persist: bool = True,
         context: ClassificationContext | None = None,
@@ -554,7 +560,7 @@ class ClassificationEngine:
             pending_bedrock.append((idx, item, normalize_payee(raw_payee)))
 
         # Tier 4: Batch AWS Bedrock Recourse
-        bedrock_allowed = enable_bedrock or settings.FOLIO_BEDROCK_ENABLED
+        bedrock_allowed = settings.FOLIO_BEDROCK_ENABLED if enable_bedrock is None else enable_bedrock
         if pending_bedrock and bedrock_allowed:
             bedrock_inputs = [item for _, item, _ in pending_bedrock]
             bedrock_results = classify_with_bedrock(bedrock_inputs, ctx.bedrock_category_summary())
@@ -567,7 +573,7 @@ class ClassificationEngine:
                 if b_idx >= len(bedrock_results):
                     break
                 b_res = bedrock_results[b_idx]
-                if b_res.confidence < min_confidence:
+                if b_res.confidence <= 0 or b_res.confidence < min_confidence:
                     continue
                 cat = ctx.resolve_slug(b_res.category_slug)
                 if not cat:
@@ -576,8 +582,8 @@ class ClassificationEngine:
                 if persist:
                     raw = item.get("raw_payee", "") or ""
                     notes = item.get("notes")
-                    learned[(raw, notes)] = (cat.id, learned_norm, notes, item.get("account_id"))
-                    extracted = extract_learnable_pattern(raw, normalized_payee=learned_norm, notes=notes)
+                    learned[(raw, notes)] = (cat.id, None, notes, item.get("account_id"))
+                    extracted = extract_learnable_pattern(raw, notes=notes)
                     if extracted:
                         learned_pattern[orig_idx] = (extracted[0], cat.id)
                 results[orig_idx] = ClassificationResult(
@@ -590,7 +596,7 @@ class ClassificationEngine:
                     tier=ClassificationTier.BEDROCK_AI,
                     reason=f"AI: {b_res.reasoning}",
                 )
-            if learned and auto_learn_rules_bulk(db, learned):
+            if learned and auto_learn_rules_bulk(db, learned, only_new=True):
                 # Each result points at the rule it taught, when one was saved
                 # for that category (none for a private account's payee).
                 rules = _learned_rules_for(db, list({pat for pat, _ in learned_pattern.values()}))

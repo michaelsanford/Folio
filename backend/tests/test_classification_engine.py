@@ -1,6 +1,8 @@
 from datetime import datetime, timezone
 from unittest.mock import patch
 
+import pytest
+
 from app.core.config import settings
 from app.models.category import Category
 from app.models.rule import CategorizationRule, RulePatternType
@@ -405,3 +407,107 @@ def test_batch_ai_answers_are_saved_together_and_point_at_their_rule(
     assert results[0].rule_id == learned.id
     assert results[1].rule_id is None
     assert not db_session.query(CategorizationRule).filter(CategorizationRule.pattern.like("%QUIBBLE%")).count()
+
+
+def _ai(payee="Zorblax Cloud", slug="subscriptions", confidence=0.95):
+    return BedrockClassificationResult(category_slug=slug, confidence=confidence, reasoning="x", normalized_payee=payee)
+
+
+@pytest.fixture
+def ai(monkeypatch):
+    """The AI tier, answering every row with ``ai.return_value``."""
+    monkeypatch.setattr(settings, "FOLIO_BEDROCK_ENABLED", True)
+    with patch("app.services.categorization.engine.classify_with_bedrock", return_value=[_ai()]) as mock:
+        yield mock
+
+
+def _uncategorized(db, account, payee="ZORBLAX CLOUD 11"):
+    txn = Transaction(account_id=account.id, transaction_date=datetime(2026, 3, 1), raw_payee=payee, amount_cents=-1000)
+    db.add(txn)
+    db.commit()
+    return txn
+
+
+@pytest.mark.parametrize("path, body", [
+    ("evaluate", {"raw_payee": "ZORBLAX CLOUD 11", "enable_bedrock": True}),
+    ("batch-evaluate", {"transactions": [{"raw_payee": "ZORBLAX CLOUD 11"}], "enable_bedrock": True}),
+    ("auto-classify-uncategorized", {"dry_run": True, "enable_bedrock": True}),
+])
+def test_previews_never_save_a_rule(client, db_session, sample_checking_account, ai, path, body):
+    _uncategorized(db_session, sample_checking_account)
+    before = db_session.query(CategorizationRule).count()
+    res = client.post(f"/api/classification/{path}", json=body)
+    assert res.status_code == 200, res.text
+    assert ai.called and "BEDROCK_AI" in res.text
+    db_session.expire_all()
+    assert db_session.query(CategorizationRule).count() == before
+
+
+def test_applying_ai_answers_still_learns(client, db_session, sample_checking_account, ai):
+    _uncategorized(db_session, sample_checking_account)
+    before = db_session.query(CategorizationRule).count()
+    res = client.post("/api/classification/auto-classify-uncategorized", json={"dry_run": False, "enable_bedrock": True})
+    assert res.json()["classified_count"] == 1
+    assert db_session.query(CategorizationRule).count() == before + 1
+
+
+def test_turning_ai_off_for_a_request_is_final(client, db_session, sample_checking_account, ai):
+    _uncategorized(db_session, sample_checking_account)
+    for path, body in (
+        ("evaluate", {"raw_payee": "ZORBLAX CLOUD 11", "enable_bedrock": False}),
+        ("batch-evaluate", {"transactions": [{"raw_payee": "ZORBLAX CLOUD 11"}], "enable_bedrock": False}),
+        ("auto-classify-uncategorized", {"dry_run": True, "enable_bedrock": False}),
+    ):
+        assert client.post(f"/api/classification/{path}", json=body).status_code == 200
+    ai.assert_not_called()
+    # Not choosing follows the installation's setting (statement previews).
+    ClassificationEngine.classify_batch(db_session, [{"raw_payee": "ZORBLAX CLOUD 11"}], persist=False)
+    ai.assert_called_once()
+
+
+@pytest.mark.parametrize("active", [True, False])
+@pytest.mark.parametrize("batch", [True, False])
+def test_an_ai_answer_never_changes_an_existing_rule(db_session, sample_checking_account, ai, active, batch):
+    groceries = db_session.query(Category).filter(Category.slug == "groceries").one()
+    # An active exact rule that this longer payee doesn't match, or one switched off.
+    rule = CategorizationRule(
+        category_id=groceries.id, pattern="ZORBLAX CLOUD", priority=1, is_active=active,
+        pattern_type=RulePatternType.EXACT if active else RulePatternType.CONTAINS,
+        normalized_payee_override="Mine",
+    )
+    db_session.add(rule)
+    db_session.commit()
+    before = db_session.query(CategorizationRule).count()
+
+    args = {"raw_payee": "ZORBLAX CLOUD #1234", "amount": -10.0, "account_id": sample_checking_account.id}
+    if batch:
+        result = ClassificationEngine.classify_batch(db_session, [args], enable_bedrock=True)[0]
+    else:
+        result = ClassificationEngine.classify_transaction(db_session, **args, enable_bedrock=True)
+    assert result.tier == ClassificationTier.BEDROCK_AI
+    assert result.rule_id is None
+    db_session.refresh(rule)
+    assert (rule.category_id, rule.is_active, rule.normalized_payee_override) == (groceries.id, active, "Mine")
+    assert db_session.query(CategorizationRule).count() == before
+
+
+@pytest.mark.parametrize("batch", [True, False])
+def test_ai_rules_are_learned_from_the_bank_text(db_session, sample_checking_account, ai, batch):
+    """A model that answers with a broad name must not create a broad rule."""
+    ai.return_value = [_ai(payee="Store")]
+    args = {"raw_payee": "ZORBLAX CLOUD #1234", "amount": -10.0, "account_id": sample_checking_account.id}
+    if batch:
+        result = ClassificationEngine.classify_batch(db_session, [args], enable_bedrock=True)[0]
+    else:
+        result = ClassificationEngine.classify_transaction(db_session, **args, enable_bedrock=True)
+    rule = db_session.get(CategorizationRule, result.rule_id)
+    assert "ZORBLAX" in rule.pattern
+    assert "Store" not in rule.normalized_payee_override
+
+
+def test_no_answer_is_never_applied_even_at_a_zero_threshold(db_session, ai):
+    ai.return_value = [_ai(slug="shopping", confidence=0.0)]
+    result = ClassificationEngine.classify_batch(
+        db_session, [{"raw_payee": "ZORBLAX CLOUD 11"}], enable_bedrock=True, min_confidence=0.0
+    )[0]
+    assert result.matched is False
