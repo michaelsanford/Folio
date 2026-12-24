@@ -26,18 +26,8 @@ depends_on: Union[str, Sequence[str], None] = None
 __all__ = ["revision", "down_revision", "branch_labels", "depends_on", "upgrade", "downgrade"]
 
 
-def _commit_data_on_serverless() -> None:
-    """The serverless database refuses DDL in a transaction that changed rows:
-    commit the data step before the next schema change (Postgres keeps the
-    whole revision in one transaction)."""
-    bind = op.get_bind()
-    if bind.dialect.name == "auroradsql":
-        bind.connection.dbapi_connection.commit()
-
-
 def upgrade() -> None:
     op.execute("UPDATE categories SET color = 'slate', icon = 'receipt-text'")
-    _commit_data_on_serverless()
     op.drop_column("categories", "parent_id")
 
 

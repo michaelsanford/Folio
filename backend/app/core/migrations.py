@@ -88,7 +88,7 @@ def run_migrations(engine=None, url: str | None = None) -> bool:
     if settings.is_dsql:
         raise SchemaOutOfDateError(
             f"Database schema is at {current or 'empty'}, this build needs {head}. "
-            "Run the deploy step (alembic upgrade head) before serving traffic."
+            "Run the deploy step (python -m app.cli migrate) before serving traffic."
         )
 
     command.upgrade(cfg, "head")

@@ -393,7 +393,10 @@ The schema is managed by Alembic.
 
 - History starts at a single baseline revision (`0001_baseline`) that creates the whole schema; later changes are new revisions on top of it. A vault file from the last release that kept the database in SQLite (revision `0001`) has the same tables as an export: compress it with `scripts/vault_zstd.py compress` and load it with `python -m app.cli import` (see [Backups & Restore](#backups--restore)).
 - **Local and Docker** installs migrate on startup. Each revision runs in its own transaction, so a failed upgrade rolls back.
-- **AWS** never migrates from the running app. `deploy.ps1` runs `python -m app.cli migrate` from your machine after `sam deploy`, signed in to the database as its admin role. The app's own database role (`folio_app`) can read and write rows but cannot change the schema; a Lambda instance that finds the database behind its code refuses to start until the migration has run. On the serverless database every schema statement commits on its own and indexes are built asynchronously, so write revisions that add rather than rewrite (new columns and tables, then backfill), and keep each step safe to run against code one version older.
+- **AWS** never migrates from the running app. `deploy.ps1` runs `python -m app.cli migrate` from your machine, signed in to the database as its admin role: before `sam deploy` when the stack already has a database, right after it on a first deploy. The app's own database role (`folio_app`) can read and write rows but cannot change the schema; a Lambda instance that finds the database behind its code refuses to start.
+- **A migration must keep the running release working**, because that release serves from the newer schema until the deploy finishes, and again after a rollback. Add nullable columns, tables and indexes; drop or tighten things in a later release, once no deployed version uses them. The running release can also write rows after a backfill has passed, so new code must cope with a row that was not backfilled.
+- **An interrupted migration is resumed by running it again.** On the serverless database every statement commits on its own and is retried when it conflicts with another change. A rerun repeats the unfinished revision, skipping what already exists or is already gone. Schema operations through `op` do this by themselves; data steps must change nothing when repeated (use `op.execute`, or `execute_in_batches` in `backend/app/core/migration_steps.py` for tables that can hold thousands of rows). `tests/test_migration_resume.py` stops every revision part way and checks that the rerun gives the same result.
+- **Indexes are checked.** They are built in the background on the serverless database, so a revision is recorded only once its indexes are valid, and `migrate` fails with the index name, the reason and the statements to rebuild it if one is not. A failed index of an unfinished revision is dropped and rebuilt on the next run; if duplicate rows caused the failure, remove them first.
 - If the database is at a revision this build does not know (a newer build already migrated it), the app logs a warning and skips migrating rather than attempting a downgrade.
 - Revisions since the baseline include `0007` (balance anchor, see Starting Balances), `0008` (`fx_rates`, stored exchange rates) and `0009` (ledger indexes, including the member filter).
 - Startup compares the database's revision with `HEAD_REVISION` in `backend/app/core/migrations.py` and loads Alembic only when they differ, which keeps cold starts fast. **A new revision must bump `HEAD_REVISION`**; a test fails until it matches Alembic's head.
@@ -593,13 +596,18 @@ What a deploy does:
 
 1. Checks the SAM CLI, Docker and AWS credentials.
 2. Runs `sam build --use-buildkit`.
-3. Runs `sam deploy` with the saved settings, tagging the stack `app=folio` and `env=<Environment>`.
-4. Applies an ECR lifecycle policy to the image repository: untagged images expire after 1 day and only the 5 most recent images are kept.
-5. Prints the outputs, including **`AppUrl`**, and invites `-OwnerEmail` if given.
+3. On an existing stack, migrates the database while the current version keeps serving. If this fails, nothing is deployed.
+4. Runs `sam deploy` with the saved settings, tagging the stack `app=folio` and `env=<Environment>`. A first deploy migrates the new database right after this step.
+5. Applies an ECR lifecycle policy to the image repository: untagged images expire after 1 day and only the 5 most recent images are kept.
+6. Prints the outputs, including **`AppUrl`**, and invites `-OwnerEmail` if given.
 
 **Open the `AppUrl` output (the CloudFront URL) in your browser.** The `FunctionUrlOrigin` output is the raw Lambda Function URL; it rejects every request that does not carry the CloudFront origin-verify header. The first deploy takes several minutes longer than later ones while CloudFront creates the distribution.
 
 `deploy.ps1` fails fast on authentication, `sam build`, `sam deploy`, or `describe-stacks` errors so a failed container build never provisions orphaned CloudFormation companion stacks. If the deploy fails, `samconfig.toml` is restored to its previous content.
+
+**If the migration fails**, the current version stays live. Fix the reported cause and run the same command again; it continues where it stopped (see [Database Migrations & Maintenance](#database-migrations--maintenance)). If `sam deploy` fails after the migration, the current version keeps running on the newer schema and the next deploy has nothing left to migrate. `-Preview` and `-WhatIf` never migrate.
+
+**Upgrading from an old release**: revisions `0002` and `0003` drop columns that the releases before them still use. If the database is at `0001` or `0002`, the old version shows errors from the migration until the deploy finishes, so upgrade when nobody is using the app and rerun the command if the deploy fails. From `0003` on, the running version keeps working throughout.
 
 **Reserved concurrency** is not needed for safety. Several Lambda instances can serve the app at once because they share one database and a save that loses a race is retried (see [Serverless Architecture Highlights](#serverless-architecture-highlights)). `-ReservedConcurrency` is only an optional spend cap, and a low cap has a cost: when all reserved instances are busy, the Function URL answers `429` instead of queueing the request. Accounts whose Lambda concurrency quota is 10 (new or sandbox accounts) cannot reserve any concurrency, so leave it at `0` there.
 
@@ -751,6 +759,7 @@ The script lists the function's published versions (marking the one `live` serve
 - A Lambda version captures its environment variables and settings as well as its image, so rolling back restores that version's configuration too.
 - ECR keeps the 5 most recent images, so rollback reaches back about 5 deploys. A version whose image has expired cannot be served.
 - **Database migrations are forward-only.** Rolling code back past a migration leaves an older build facing a newer schema. The app logs a warning and serves the database anyway when it sees a revision it does not know, which works when the migration only added columns or tables. If it does not, restore from AWS Backup (see [Backups & Restore](#backups--restore)); edits made since that backup are lost.
+- **Use `-RollbackToVersion`, not an older checkout.** Deploying a checkout that lacks the database's latest revision stops at the migration step, before anything is deployed.
 
 ### A stack stuck in `UPDATE_ROLLBACK_FAILED`
 

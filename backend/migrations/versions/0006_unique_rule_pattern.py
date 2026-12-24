@@ -20,7 +20,8 @@ The downgrade drops the index. Deleted duplicates are not restored.
 from typing import Sequence, Union
 
 from alembic import op
-from sqlalchemy import text
+
+from app.core.migration_steps import execute_in_batches
 
 revision: str = "0006"
 down_revision: Union[str, Sequence[str], None] = "0005"
@@ -32,11 +33,7 @@ __all__ = ["revision", "down_revision", "branch_labels", "depends_on", "upgrade"
 
 INDEX = "uq_categorization_rules_pattern"
 
-# Well under the serverless database's 3,000-rows-per-transaction limit.
-BATCH = 1000
-
-_DELETE_DUPLICATES = text(
-    """
+_DELETE_DUPLICATES = """
     DELETE FROM categorization_rules
     WHERE id IN (
         SELECT id FROM (
@@ -49,25 +46,11 @@ _DELETE_DUPLICATES = text(
         WHERE rank > 1
         LIMIT :batch
     )
-    """
-)
-
-
-def _commit_on_serverless() -> None:
-    """The serverless database commits each batch on its own (Postgres keeps
-    the whole revision in one transaction)."""
-    bind = op.get_bind()
-    if bind.dialect.name == "auroradsql":
-        bind.connection.dbapi_connection.commit()
+"""
 
 
 def upgrade() -> None:
-    bind = op.get_bind()
-    while True:
-        deleted = bind.execute(_DELETE_DUPLICATES, {"batch": BATCH}).rowcount
-        _commit_on_serverless()
-        if not deleted:
-            break
+    execute_in_batches(_DELETE_DUPLICATES)
     op.create_index(INDEX, "categorization_rules", ["pattern", "pattern_type"], unique=True)
 
 
