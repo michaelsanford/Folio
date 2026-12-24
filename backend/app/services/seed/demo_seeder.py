@@ -280,7 +280,7 @@ def seed_canadian_demo_dataset(db: Session, force: bool = False) -> dict:
         # Add price quote for today
         quote = db.query(PriceQuote).filter(PriceQuote.security_id == sec.id, PriceQuote.as_of_date == today).first()
         if not quote:
-            db.add(PriceQuote(security_id=sec.id, as_of_date=today, price_cents=to_cents(price)))
+            db.add(PriceQuote(security_id=sec.id, as_of_date=today, price=price, currency=curr))
 
     # Holdings & Lots
     vfv = sec_map["VFV.TO"]

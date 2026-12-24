@@ -13,6 +13,7 @@ from app.core.database import get_db
 from app.main import app, mount_mcp_routes
 from app.models.account import Account, AccountType, AccountVisibility
 from app.models.app_user import AppRole, AppUser, AppUserStatus
+from app.models.fx_rate import FxRate
 from app.models.household import HouseholdMember
 from app.models.investment import (
     Holding,
@@ -244,6 +245,23 @@ def test_upsert_holding_never_doubles_silently(env):
     assert replaced["action"] == "replaced" and replaced["cost_basis"] == 360
     assert _positions(db, accts["tfsa"]) == {"XEQT.TO": [12.0]}
     assert db.query(Lot).count() == 1
+
+
+def test_holding_changes_move_the_account_balance(env):
+    call, db, accts = env
+    tfsa = accts["tfsa"]
+    args = {"account_id": tfsa.id, "symbol": "ZZCO.TO", "cost_basis": 100}
+    first = call("upsert_holding", **args, quantity=1000, price=0.045)
+    assert (first["price"], first["price_currency"], first["market_value"]) == (0.045, "CAD", 45.0)
+    db.refresh(tfsa)
+    assert tfsa.current_balance == 45
+
+    db.add(FxRate(currency="USD", rate=1.5))
+    db.commit()
+    call("upsert_holding", **args, quantity=2000, price=0.05, price_currency="USD", on_existing="replace")
+    db.refresh(tfsa)
+    assert tfsa.current_balance == 150
+    assert db.query(Lot).one().is_snapshot, "no trade_date: held today, bought who knows when"
 
 
 def test_delete_holding_previews_then_deletes(env):

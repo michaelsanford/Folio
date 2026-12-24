@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { QuoteBadge } from "./QuoteBadge";
-import { formatMoney, formatPercent } from "../../utils/format";
+import { formatMoney, formatPercent, priceDecimals } from "../../utils/format";
 import type { HoldingValuation } from "../../types";
 
 interface QuoteTickerProps {
@@ -30,6 +30,7 @@ const usePrefersReducedMotion = () => {
 
 const TickerItem: React.FC<{ h: HoldingValuation; currency: string; flash: boolean; still: boolean }> = ({ h, currency, flash, still }) => {
   const change = h.day_change;
+  const price = { currency: h.price_currency || currency, decimals: priceDecimals(h.price) };
   const tone = change == null || change === 0 ? "text-sub" : change > 0 ? "text-positive" : "text-negative";
   const arrow = change == null || change === 0 ? "" : change > 0 ? "▲" : "▼";
   return (
@@ -40,16 +41,16 @@ const TickerItem: React.FC<{ h: HoldingValuation; currency: string; flash: boole
       <span className="font-mono text-sm text-main">{h.quote_symbol || h.symbol}</span>
       {h.is_priced && h.price != null ? (
         <span className="text-sm text-main tabular-nums">
-          {formatMoney(h.price, { currency })}
+          {formatMoney(h.price, price)}
           <QuoteBadge source={h.price_source} session={h.price_session} quotedAt={h.price_quoted_at} />
         </span>
       ) : (
-        <span className="text-sm text-warning">No price</span>
+        <span className="text-sm text-warning">{h.missing_rate ? `No ${h.missing_rate} exchange rate` : "No price"}</span>
       )}
       {change != null && (
         <span className={`text-sm tabular-nums ${tone}`}>
           <span aria-hidden="true">{arrow} </span>
-          {formatMoney(change, { currency, signed: true })}
+          {formatMoney(change, { ...price, signed: true })}
           {h.day_change_pct != null && ` (${formatPercent(h.day_change_pct, true)})`}
         </span>
       )}

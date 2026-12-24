@@ -1,9 +1,9 @@
 """Performance reporting must price every date from one load, with unchanged numbers.
 
-The legacy implementations (one holdings load and one price query per valued
-date) are kept here verbatim as the oracle; the batched report must match them
-field for field, and its query count must not grow with the number of
-securities or cash flows.
+The legacy implementation of the monthly history (one holdings load and one
+price query per valued date) is kept here verbatim as the oracle, and no
+report's query count may grow with the number of securities or cash flows. The
+returns have known answers of their own in test_investment_returns.py.
 """
 from datetime import date, timedelta
 from decimal import Decimal
@@ -22,14 +22,10 @@ from app.models.investment import (
 )
 from app.services.investments import performance as perf
 from app.services.investments.performance import (
-    PERIODS,
     account_market_value_cents,
     account_performance,
     load_holdings,
     monthly_return_history,
-    time_weighted_return,
-    value_holdings,
-    xirr,
 )
 from tests.b_query_counter import count_queries
 
@@ -37,80 +33,6 @@ END = date(2026, 6, 30)
 
 
 # --------------------------------------------------------------------------- legacy oracle
-
-
-def legacy_twr(db, account_id, start, end):
-    flows = (
-        db.query(InvestmentActivity)
-        .filter(
-            InvestmentActivity.account_id == account_id,
-            InvestmentActivity.trade_date > start,
-            InvestmentActivity.trade_date <= end,
-            InvestmentActivity.type.in_(
-                [InvestmentActivityType.CONTRIBUTION, InvestmentActivityType.WITHDRAWAL]
-            ),
-        )
-        .order_by(InvestmentActivity.trade_date.asc())
-        .all()
-    )
-    start_value = account_market_value_cents(db, account_id, start)
-    if start_value <= 0 and not flows:
-        return None
-    cumulative = 1.0
-    period_start_value = start_value
-    for flow in flows:
-        value_before = account_market_value_cents(db, account_id, flow.trade_date)
-        if period_start_value > 0:
-            cumulative *= value_before / period_start_value
-        period_start_value = value_before + flow.amount_cents
-    end_value = account_market_value_cents(db, account_id, end)
-    if period_start_value > 0:
-        cumulative *= end_value / period_start_value
-    return cumulative - 1.0
-
-
-def legacy_period_start(db, account_id, label, end):
-    if label == "YTD":
-        return date(end.year, 1, 1)
-    if label == "ALL":
-        first = (
-            db.query(InvestmentActivity.trade_date)
-            .filter(InvestmentActivity.account_id == account_id)
-            .order_by(InvestmentActivity.trade_date.asc())
-            .first()
-        )
-        return first[0] if first else end
-    return end - timedelta(days=PERIODS[label])
-
-
-def legacy_returns(db, account_id, end):
-    holdings = load_holdings(db, [account_id])
-    market_cents = sum(v["market_value_cents"] for v in value_holdings(db, holdings, end))
-    activities = (
-        db.query(InvestmentActivity)
-        .filter(InvestmentActivity.account_id == account_id, InvestmentActivity.trade_date <= end)
-        .order_by(InvestmentActivity.trade_date.asc())
-        .all()
-    )
-    returns = {}
-    for label in PERIODS:
-        start = legacy_period_start(db, account_id, label, end)
-        opening = account_market_value_cents(db, account_id, start)
-        window_flows = []
-        if opening:
-            window_flows.append((start, -opening / 100.0))
-        for a in activities:
-            if start < a.trade_date <= end and a.type.is_external_flow:
-                window_flows.append((a.trade_date, -a.amount_cents / 100.0))
-        if market_cents:
-            window_flows.append((end, market_cents / 100.0))
-        mwr = xirr(window_flows)
-        twr = legacy_twr(db, account_id, start, end)
-        returns[label] = {
-            "money_weighted": round(mwr * 100.0, 2) if mwr is not None else None,
-            "time_weighted": round(twr * 100.0, 2) if twr is not None else None,
-        }
-    return returns
 
 
 def legacy_month_values(db, account_id, end):
@@ -126,7 +48,13 @@ def legacy_month_values(db, account_id, end):
 
     start = max(first, end - relativedelta(months=120))
     return [
-        (m, sum(v["market_value_cents"] for v in value_holdings(db, holdings, m)))
+        # Today's quantities, on purpose, at each month's last price.
+        (m, sum(
+            perf.holding_valuation(
+                db, h, quote=perf.latest_quote_rows(db, [h.security_id], m).get(h.security_id), batched=True
+            )["market_value_cents"]
+            for h in holdings
+        ))
         for m in perf._month_ends(start, end)
     ]
 
@@ -207,38 +135,10 @@ def _portfolio(db, securities: int, flows: int, name="TFSA"):
 
 
 @pytest.mark.parametrize("end", [END, date(2026, 1, 1), date(2024, 2, 1), date(2023, 6, 1)])
-def test_performance_matches_legacy(db_session, end):
+def test_performance_values_the_positions_of_the_day(db_session, end):
     account = _portfolio(db_session, securities=7, flows=12)
     report = account_performance(db_session, account.id, end)
-    assert report["returns"] == legacy_returns(db_session, account.id, end)
     assert report["market_value_cents"] == account_market_value_cents(db_session, account.id, end)
-
-
-def test_time_weighted_return_matches_legacy(db_session):
-    account = _portfolio(db_session, securities=5, flows=8)
-    for start, end in [
-        (date(2024, 1, 1), END),
-        (date(2025, 6, 1), date(2025, 12, 31)),
-        (date(2026, 6, 1), END),
-        (date(2023, 1, 1), date(2023, 6, 1)),  # before any quote
-    ]:
-        assert time_weighted_return(db_session, account.id, start, end) == legacy_twr(
-            db_session, account.id, start, end
-        )
-
-
-def test_all_period_starts_at_a_first_activity_after_the_report_date(db_session):
-    """With no activity up to the report date the ALL window starts at the first one after it."""
-    account = _account(db_session)
-    sec = _security(db_session, "LATE")
-    _holding(db_session, account, sec, [(date(2025, 1, 1), "10", 100_000, "0")])
-    _quotes(db_session, sec, date(2025, 1, 1), 30, 20, 10_000, 40)
-    _flow(db_session, account, InvestmentActivityType.CONTRIBUTION, date(2026, 3, 1), 100_000)
-    db_session.flush()
-    end = date(2025, 12, 1)
-    assert account_performance(db_session, account.id, end)["returns"] == legacy_returns(
-        db_session, account.id, end
-    )
 
 
 def test_monthly_history_matches_legacy(db_session):
@@ -253,9 +153,8 @@ def test_monthly_history_matches_legacy(db_session):
 def test_empty_account(db_session):
     account = _account(db_session)
     db_session.flush()
-    assert account_performance(db_session, account.id, END)["returns"] == legacy_returns(
-        db_session, account.id, END
-    )
+    returns = account_performance(db_session, account.id, END)["returns"]
+    assert all(r == {"money_weighted": None, "time_weighted": None} for r in returns.values())
     assert monthly_return_history(db_session, account.id, END)["points"] == []
 
 

@@ -5,6 +5,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from app.models.account import Account, AccountType
 from app.models.investment import Holding, Lot, PriceQuote, Security
+from app.models.snapshot import AccountBalanceSnapshot
 import app.services.investments.quote_fetcher as qf
 from tests.b_query_counter import count_queries
 
@@ -209,4 +210,6 @@ def test_revalue_uses_batched_price_lookups(db_session):
     db_session.expire_all()
     # Prices at or before Jan 31: the January quotes. 10 units each.
     expected = sum(10 * (1000 + i) for i in range(15))
-    assert db_session.get(Account, acc.id).current_balance_cents == expected
+    snapshot = db_session.query(AccountBalanceSnapshot).filter(AccountBalanceSnapshot.account_id == acc.id).one()
+    assert (snapshot.as_of_date, snapshot.balance_cents) == (date(2026, 1, 31), expected)
+    assert db_session.get(Account, acc.id).current_balance_cents == 0, "a past day does not move today's balance"

@@ -131,45 +131,36 @@ def test_bulk_price_entry_upserts_rather_than_duplicating(client, investment_acc
 
 # ------------------------------------------------- the MWR vs TWR distinction
 
-def test_contribution_timing_moves_mwr_but_not_twr(client, db_session, investment_account):
+def test_contribution_timing_moves_mwr_but_not_twr(client, investment_account):
     """A large contribution just before a rally must not flatter the TWR.
 
-    Two positions with identical market performance, but one receives a big
-    deposit right before the gain. Time-weighted return must be identical for
-    both; money-weighted return must not be.
+    The price is flat for half a year, then rises 10%. $50,000 more goes in
+    just before the rise: the investments still made 10%, the investor more
+    than that per year on the money they had in.
     """
-    from app.services.investments.performance import time_weighted_return
-
-    client.post("/api/investments/holdings", json={
-        "account_id": investment_account.id,
-        "symbol": "GROW",
-        "lots": [{"trade_date": "2026-01-01", "quantity": "100", "cost_basis": "10000.00"}],
-    })
+    for trade_date, quantity in (("2026-01-01", "100"), ("2026-06-01", "500")):
+        cost = str(int(quantity) * 100)
+        client.post("/api/investments/holdings", json={
+            "account_id": investment_account.id,
+            "symbol": "GROW",
+            "lots": [{"trade_date": trade_date, "quantity": quantity, "cost_basis": cost}],
+        })
+        client.post("/api/investments/activities", json={
+            "account_id": investment_account.id, "type": "CONTRIBUTION", "trade_date": trade_date, "amount": cost,
+        })
     client.post("/api/investments/prices/bulk", json={"quotes": [
         {"symbol": "GROW", "as_of_date": "2026-01-01", "price": "100.00"},
+        {"symbol": "GROW", "as_of_date": "2026-06-01", "price": "100.00"},
         {"symbol": "GROW", "as_of_date": "2026-06-30", "price": "110.00"},
     ]})
 
-    twr_without_flow = time_weighted_return(
-        db_session, investment_account.id, date(2026, 1, 1), date(2026, 6, 30)
-    )
-    assert twr_without_flow == pytest.approx(0.10, abs=0.001)
-
-    # Now add a contribution mid-period. The securities performed identically.
-    client.post("/api/investments/activities", json={
-        "account_id": investment_account.id,
-        "type": "CONTRIBUTION",
-        "trade_date": "2026-03-01",
-        "amount": "50000.00",
-    })
-
-    twr_with_flow = time_weighted_return(
-        db_session, investment_account.id, date(2026, 1, 1), date(2026, 6, 30)
-    )
-    assert twr_with_flow is not None
-    assert twr_with_flow != pytest.approx(twr_without_flow, abs=0.0001), (
-        "a cash flow must open a new sub-period"
-    )
+    returns = client.get(
+        f"/api/investments/performance?account_id={investment_account.id}&as_of=2026-06-30"
+    ).json()["returns"]["ALL"]
+    assert returns["time_weighted"] == pytest.approx(10.0)
+    # 10,000 for 180 days and 50,000 for 29 became 66,000:
+    # 10,000 * 1.8417 ** (180 / 365) + 50,000 * 1.8417 ** (29 / 365).
+    assert returns["money_weighted"] == pytest.approx(84.17, abs=0.05)
 
 
 def test_performance_report_separates_contributions_from_market_growth(client, investment_account):

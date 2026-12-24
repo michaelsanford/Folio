@@ -34,7 +34,7 @@ from app.core import clock
 from app.core.money import from_cents, to_cents
 from app.core.period_lock import TransferPartnerClosedError, locked_before
 from app.core.visibility import unrestricted
-from app.models.account import Account
+from app.models.account import INVESTMENT_ACCOUNT_TYPES, Account
 from app.models.category import Category
 from app.models.transaction import Transaction, TransactionSplit
 from app.schemas.transaction import TransactionCreate, TransactionSplitCreate, TransactionUpdate
@@ -65,7 +65,6 @@ def _valued_from_holdings(db: Session, accounts: Iterable[Account]) -> set[str]:
     it. An investment account with no holdings is tracked by its transactions
     like any other."""
     from app.models.investment import Holding
-    from app.services.investments.quote_fetcher import INVESTMENT_ACCOUNT_TYPES
 
     ids = [a.id for a in accounts if a.type in INVESTMENT_ACCOUNT_TYPES]
     if not ids:

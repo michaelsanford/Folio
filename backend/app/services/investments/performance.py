@@ -12,22 +12,33 @@ contribution just before a rally flatters MWR while TWR is unchanged.
 """
 import math
 from bisect import bisect_right
+from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 
 from dateutil.relativedelta import relativedelta
 
 from sqlalchemy import and_, func
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.core import clock
+from app.core.config import settings
+from app.core.money import round_half_up_cents, to_cents
 from app.models.investment import (
     AssetClass,
     Holding,
     InvestmentActivity,
     InvestmentActivityType,
+    Lot,
     PriceQuote,
+    QuoteSource,
+    Security,
+    exact_or_cents,
 )
+from app.services.fx import load_rates, rate_between
+from app.services.investments.history import AccountHistory
+from app.services.investments.symbols import is_canadian_listing, listing_currency
 
 DAYS_PER_YEAR = 365.0
 
@@ -36,33 +47,7 @@ DAYS_PER_YEAR = 365.0
 # Valuation
 # --------------------------------------------------------------------------
 
-def latest_price_cents(db: Session, security_id: str, as_of: date | None = None) -> tuple[int | None, date | None]:
-    """Most recent price at or before ``as_of``.
-
-    Returns the date too so callers can show how stale the valuation is -- a
-    price with no "as of" stamp invites mistaking an old quote for a live one.
-    """
-    query = db.query(PriceQuote).filter(PriceQuote.security_id == security_id)
-    if as_of is not None:
-        query = query.filter(PriceQuote.as_of_date <= as_of)
-    quote = query.order_by(PriceQuote.as_of_date.desc()).first()
-    return (quote.price_cents, quote.as_of_date) if quote else (None, None)
-
-
 _ID_CHUNK = 500
-
-
-def latest_prices_cents(
-    db: Session,
-    security_ids: list[str],
-    as_of: date | None = None,
-) -> dict[str, tuple[int, date]]:
-    """Latest price at or before ``as_of`` for many securities in one query.
-
-    Returns ``{security_id: (price_cents, as_of_date)}``; unpriced securities
-    are absent. Replaces one query per holding when valuing a portfolio.
-    """
-    return {sid: (row.price_cents, row.as_of_date) for sid, row in latest_quote_rows(db, security_ids, as_of).items()}
 
 
 def latest_quote_rows(
@@ -101,32 +86,85 @@ def latest_quote_rows(
     return prices
 
 
+def quote_currency(quote, security: Security | None) -> str | None:
+    """The currency a stored price is in, or None: the account's own.
+
+    ``quote`` is a PriceQuote or a row with its columns. Prices from before the
+    currency was stored count in the account's currency, as they always did,
+    except a fetched one whose listing settles it.
+    """
+    stale = quote.exact_price is not None and to_cents(quote.exact_price) != quote.price_cents
+    if quote.currency and not (stale and quote.source == QuoteSource.MANUAL.value):
+        return quote.currency
+    if quote.source == QuoteSource.TMX.value:
+        return "CAD"
+    if quote.source == QuoteSource.YAHOO.value and security is not None:
+        # A bare symbol means a listing only once the listing answered.
+        if security.quote_symbol:
+            return listing_currency(security.quote_symbol)
+        return "CAD" if is_canadian_listing(security.symbol) else None
+    return None
+
+
+def _account_currency(holding: Holding) -> str:
+    account = holding.account
+    return ((account.currency if account is not None else None) or settings.DEFAULT_CURRENCY).upper()
+
+
+def _value_cents(price: Decimal, quantity: Decimal, rate: Decimal) -> int:
+    """Units at a price, converted, rounded once at the end."""
+    return round_half_up_cents(price * quantity * rate * 100)
+
+
+def is_cash(holding: Holding) -> bool:
+    """Uninvested cash: worth its face value, in the account's currency, on any date."""
+    return holding.security is not None and holding.security.asset_class == AssetClass.CASH
+
+
 def load_holdings(db: Session, account_ids: list[str] | None = None) -> list[Holding]:
-    """Holdings with their lots and security loaded up front (no lazy loads per row)."""
-    query = db.query(Holding).options(selectinload(Holding.lots), selectinload(Holding.security))
+    """Holdings with their lots, security and account loaded up front (no lazy loads per row)."""
+    query = db.query(Holding).options(
+        selectinload(Holding.lots), selectinload(Holding.security), joinedload(Holding.account)
+    )
     if account_ids is not None:
         query = query.filter(Holding.account_id.in_(account_ids))
     return query.all()
 
 
+def _lots_on(holding: Holding, as_of: date | None) -> list[Lot]:
+    """The lots held on a past day; every lot for today."""
+    if as_of is None or as_of >= clock.today():
+        return list(holding.lots)
+    return [lot for lot in holding.lots if lot.trade_date <= as_of]
+
+
+def holdings_on(holdings: list[Holding], as_of: date | None) -> list[Holding]:
+    """Leave out positions first bought after ``as_of``."""
+    return [h for h in holdings if not h.lots or _lots_on(h, as_of)]
+
+
 def value_holdings(db: Session, holdings: list[Holding], as_of: date | None = None) -> list[dict]:
     """Value many holdings with a single batched price lookup."""
     rows = latest_quote_rows(db, [h.security_id for h in holdings], as_of)
-    return [holding_valuation(db, h, as_of, quote=rows.get(h.security_id), batched=True) for h in holdings]
+    rates = load_rates(db)
+    return [
+        holding_valuation(db, h, as_of, quote=rows.get(h.security_id), batched=True, rates=rates) for h in holdings
+    ]
 
 
-def open_quantity(holding: Holding) -> Decimal:
-    """Units still held, i.e. purchased minus disposed, across all lots."""
+def open_quantity(holding: Holding, as_of: date | None = None) -> Decimal:
+    """Units held (today, or on ``as_of``), i.e. purchased minus disposed, across lots."""
     return sum(
-        (Decimal(lot.quantity) - Decimal(lot.closed_quantity) for lot in holding.lots),
+        (Decimal(lot.quantity) - Decimal(lot.closed_quantity) for lot in _lots_on(holding, as_of)),
         Decimal(0),
     )
 
 
-def open_cost_basis_cents(holding: Holding) -> int:
-    """Cost of the units still held, pro-rated within each partially sold lot."""
+def open_cost_basis_cents(holding: Holding, as_of: date | None = None) -> int:
+    """Cost of the units held, pro-rated within each partially sold lot, in
+    the account's currency."""
     total = 0
-    for lot in holding.lots:
+    for lot in _lots_on(holding, as_of):
         qty = Decimal(lot.quantity)
         if qty == 0:
             continue
@@ -141,30 +179,39 @@ def holding_valuation(
     as_of: date | None = None,
     quote: PriceQuote | None = None,
     batched: bool = False,
+    rates: Mapping[str, Decimal] | None = None,
 ) -> dict:
-    """Market value, cost basis, and unrealized gain for one position.
+    """Market value, cost basis, and unrealized gain for one position, in the
+    account's currency.
+
+    A price in another currency is converted at the latest stored rate, also
+    for a past ``as_of``: older rates are not kept. With no rate the position
+    is not priced and ``missing_rate`` names the currency.
 
     When valuing many holdings, pass ``quote`` (from :func:`latest_quote_rows`)
-    with ``batched=True`` to avoid one price query per holding.
+    with ``batched=True``, and ``rates``, to avoid queries per holding.
     """
-    quantity = open_quantity(holding)
-    cost_cents = open_cost_basis_cents(holding)
+    quantity = open_quantity(holding, as_of)
+    cost_cents = open_cost_basis_cents(holding, as_of)
     if not batched:
         quote = latest_quote_rows(db, [holding.security_id], as_of).get(holding.security_id)
-    price_cents = quote.price_cents if quote is not None else None
-    price_date = quote.as_of_date if quote is not None else None
 
-    if holding.security is not None and holding.security.asset_class == AssetClass.CASH:
-        # Uninvested cash is worth its face value on any date.
-        price_cents, price_date, quote = 100, as_of or clock.today(), None
-    if price_cents is None:
-        # No price entered yet: report cost rather than pretending the value is
-        # zero, and flag it so the UI can say the valuation is unpriced.
-        market_cents = cost_cents
-        priced = False
-    else:
-        market_cents = int((Decimal(price_cents) * quantity).to_integral_value())
-        priced = True
+    account_currency = _account_currency(holding)
+    price = price_date = rate = missing_rate = None
+    price_currency = account_currency
+    if is_cash(holding):
+        price, price_date, quote, rate = Decimal(1), as_of or clock.today(), None, Decimal(1)
+    elif quote is not None:
+        price, price_date = quote.price, quote.as_of_date
+        price_currency = quote_currency(quote, holding.security) or account_currency
+        rate = rate_between(price_currency, account_currency, rates if rates is not None else load_rates(db))
+        if rate is None:
+            missing_rate = price_currency
+
+    # Without a price, or a rate for it: report cost rather than pretending the
+    # value is zero, and flag it so the UI can say so.
+    priced = rate is not None
+    market_cents = _value_cents(price, quantity, rate) if priced else cost_cents
 
     return {
         "holding_id": holding.id,
@@ -179,13 +226,15 @@ def holding_valuation(
         "unrealized_gain_pct": (
             round(float(market_cents - cost_cents) / cost_cents * 100.0, 2) if cost_cents else 0.0
         ),
-        "price_cents": price_cents,
+        "price": price,
+        "price_currency": price_currency,
         "price_as_of": price_date,
         "is_priced": priced,
+        "missing_rate": missing_rate,
         "price_source": quote.source if quote is not None else None,
         "price_session": quote.session if quote is not None else None,
         "price_quoted_at": quote.quoted_at if quote is not None else None,
-        "previous_close_cents": quote.previous_close_cents if quote is not None else None,
+        "previous_close": quote.previous_close if quote is not None else None,
         "quote_symbol": holding.security.quote_symbol if holding.security else None,
     }
 
@@ -195,80 +244,111 @@ def account_market_value_cents(db: Session, account_id: str, as_of: date | None 
     return sum(v["market_value_cents"] for v in value_holdings(db, holdings, as_of))
 
 
+@dataclass(frozen=True)
+class _DatedPrice:
+    price: Decimal
+    # Into the account's currency; None when no rate is stored.
+    rate: Decimal | None
+    source: str
+    foreign: bool
+
+
 class PositionValuer:
-    """Values a fixed set of holdings on many dates from one price load.
+    """Values one account's holdings on many dates from one price load.
 
     Valuing per date used to reload the holdings and query prices every time,
     so a report's query count grew with securities x dates. Here the prices of
     every security in ``[earliest date, latest date]`` -- plus the latest quote
     on or before the earliest date -- are loaded once, and each date is valued
-    by bisecting that security's sorted quote dates. The arithmetic matches
-    :func:`holding_valuation` exactly: the latest quote on or before the date,
-    cash at face value, and unpriced positions at cost.
+    by bisecting that security's sorted quote dates. Prices and rates are read
+    exactly as in :func:`holding_valuation`.
     """
 
     def __init__(self, db: Session, holdings: list[Holding], dates: list[date]) -> None:
-        self._positions = [
-            (
-                h.security_id,
-                open_quantity(h),
-                open_cost_basis_cents(h),
-                h.security is not None and h.security.asset_class == AssetClass.CASH,
-            )
-            for h in holdings
-        ]
+        self._holdings = holdings
         self._quote_dates: dict[str, list[date]] = {}
-        self._quote_prices: dict[str, list[int]] = {}
+        self._quotes: dict[str, list[_DatedPrice]] = {}
         self._values: dict[date, int] = {}
         self._low = min(dates) if dates else None
         self._high = max(dates) if dates else None
 
-        ids = list(dict.fromkeys(sid for sid, _, _, cash in self._positions if sid and not cash))
+        securities = {h.security_id: h for h in holdings if h.security_id and not is_cash(h)}
+        ids = list(securities)
         if not ids or self._low is None:
             return
+        rates = load_rates(db)
+
+        def add(row) -> None:
+            holding = securities[row.security_id]
+            account_currency = _account_currency(holding)
+            currency = quote_currency(row, holding.security) or account_currency
+            self._quote_dates.setdefault(row.security_id, []).append(row.as_of_date)
+            self._quotes.setdefault(row.security_id, []).append(
+                _DatedPrice(
+                    price=exact_or_cents(row.exact_price, row.price_cents),
+                    rate=rate_between(currency, account_currency, rates),
+                    source=row.source,
+                    foreign=currency != account_currency,
+                )
+            )
+
         # The quote in force on the earliest date, then every later one in range.
-        for sid, (price, as_of) in latest_prices_cents(db, ids, self._low).items():
-            self._quote_dates[sid] = [as_of]
-            self._quote_prices[sid] = [price]
+        for row in latest_quote_rows(db, ids, self._low).values():
+            add(row)
         for i in range(0, len(ids), _ID_CHUNK):
-            chunk = ids[i : i + _ID_CHUNK]
-            rows = (
-                db.query(PriceQuote.security_id, PriceQuote.as_of_date, PriceQuote.price_cents)
+            for row in (
+                db.query(
+                    PriceQuote.security_id,
+                    PriceQuote.as_of_date,
+                    PriceQuote.price_cents,
+                    PriceQuote.exact_price,
+                    PriceQuote.currency,
+                    PriceQuote.source,
+                )
                 .filter(
-                    PriceQuote.security_id.in_(chunk),
+                    PriceQuote.security_id.in_(ids[i : i + _ID_CHUNK]),
                     PriceQuote.as_of_date > self._low,
                     PriceQuote.as_of_date <= self._high,
                 )
                 .order_by(PriceQuote.security_id, PriceQuote.as_of_date)
-                .all()
-            )
-            for sid, as_of, price in rows:
-                self._quote_dates.setdefault(sid, []).append(as_of)
-                self._quote_prices.setdefault(sid, []).append(price)
+            ):
+                add(row)
 
-    def _price_cents(self, security_id: str, as_of: date) -> int | None:
-        dates = self._quote_dates.get(security_id)
-        if not dates:
-            return None
-        i = bisect_right(dates, as_of) - 1
-        return self._quote_prices[security_id][i] if i >= 0 else None
-
-    def market_value_cents(self, as_of: date) -> int:
-        """Total market value on ``as_of`` (which must lie within the loaded dates)."""
+    def _quote(self, security_id: str, as_of: date) -> _DatedPrice | None:
         if self._low is None or not (self._low <= as_of <= self._high):
             raise ValueError(f"{as_of} is outside the valued range {self._low}..{self._high}")
+        i = bisect_right(self._quote_dates.get(security_id, ()), as_of) - 1
+        return self._quotes[security_id][i] if i >= 0 else None
+
+    def quote_dated(self, security_id: str, day: date) -> _DatedPrice | None:
+        """The price recorded for that very day, if there is one."""
+        dates = self._quote_dates.get(security_id, ())
+        i = bisect_right(dates, day) - 1
+        return self._quotes[security_id][i] if i >= 0 and dates[i] == day else None
+
+    def units_value_cents(self, security_id: str, quantity: Decimal, as_of: date) -> int | None:
+        """What ``quantity`` units were worth on ``as_of``; None without a price or a rate."""
+        quote = self._quote(security_id, as_of)
+        if quote is None or quote.rate is None:
+            return None
+        return _value_cents(quote.price, quantity, quote.rate)
+
+    def market_value_cents(self, as_of: date) -> int:
+        """*Today's* positions at the prices of ``as_of`` (within the loaded
+        dates); one without a price counts at cost."""
         cached = self._values.get(as_of)
-        if cached is not None:
-            return cached
-        total = 0
-        for security_id, quantity, cost_cents, is_cash in self._positions:
-            price_cents = 100 if is_cash else self._price_cents(security_id, as_of)
-            if price_cents is None:
-                total += cost_cents
-            else:
-                total += int((Decimal(price_cents) * quantity).to_integral_value())
-        self._values[as_of] = total
-        return total
+        if cached is None:
+            cached = 0
+            for h in self._holdings:
+                quantity = open_quantity(h)
+                value = (
+                    _value_cents(Decimal(1), quantity, Decimal(1))
+                    if is_cash(h)
+                    else self.units_value_cents(h.security_id, quantity, as_of)
+                )
+                cached += open_cost_basis_cents(h) if value is None else value
+            self._values[as_of] = cached
+        return cached
 
 
 # --------------------------------------------------------------------------
@@ -331,65 +411,6 @@ def xirr(flows: list[tuple[date, float]], *, tolerance: float = 1e-7, max_iterat
 
 
 # --------------------------------------------------------------------------
-# Time-weighted return
-# --------------------------------------------------------------------------
-
-_TWR_FLOW_TYPES = (InvestmentActivityType.CONTRIBUTION, InvestmentActivityType.WITHDRAWAL)
-
-
-def time_weighted_return(
-    db: Session,
-    account_id: str,
-    start: date,
-    end: date,
-) -> float | None:
-    """Chain sub-period returns across every external cash flow.
-
-    Each contribution or withdrawal ends a sub-period. Because each sub-period
-    return is computed on the value *before* the flow, deposit timing cancels
-    out -- which is exactly what distinguishes this from XIRR.
-    """
-    flows = (
-        db.query(InvestmentActivity)
-        .filter(
-            InvestmentActivity.account_id == account_id,
-            InvestmentActivity.trade_date > start,
-            InvestmentActivity.trade_date <= end,
-            InvestmentActivity.type.in_(_TWR_FLOW_TYPES),
-        )
-        .order_by(InvestmentActivity.trade_date.asc())
-        .all()
-    )
-    holdings = load_holdings(db, [account_id])
-    valuer = PositionValuer(db, holdings, [start, end, *(f.trade_date for f in flows)])
-    return _chain_twr(flows, start, end, valuer.market_value_cents)
-
-
-def _chain_twr(flows: list[InvestmentActivity], start: date, end: date, value_at) -> float | None:
-    """TWR over ``flows`` (external flows in ``(start, end]``, oldest first)."""
-    start_value = value_at(start)
-    if start_value <= 0 and not flows:
-        return None
-
-    cumulative = 1.0
-    period_start_value = start_value
-
-    for flow in flows:
-        # Value immediately before the flow settles.
-        value_before = value_at(flow.trade_date)
-        if period_start_value > 0:
-            cumulative *= value_before / period_start_value
-        # The flow itself changes the base but is not a return.
-        period_start_value = value_before + flow.amount_cents
-
-    end_value = value_at(end)
-    if period_start_value > 0:
-        cumulative *= end_value / period_start_value
-
-    return cumulative - 1.0
-
-
-# --------------------------------------------------------------------------
 # Combined report
 # --------------------------------------------------------------------------
 
@@ -398,31 +419,38 @@ PERIODS = {
     "3M": 91,
     "YTD": None,   # resolved against 1 January
     "1Y": 365,
-    "ALL": None,   # resolved against the earliest activity
+    "ALL": None,   # resolved against the first record
 }
 
 
-def _period_start(db: Session, account_id: str, label: str, end: date, first_activity: date | None = None) -> date:
+def _period_start(label: str, end: date, first_record: date | None) -> date:
     if label == "YTD":
         return date(end.year, 1, 1)
     if label == "ALL":
-        if first_activity is not None:
-            return first_activity
-        first = (
-            db.query(InvestmentActivity.trade_date)
-            .filter(InvestmentActivity.account_id == account_id)
-            .order_by(InvestmentActivity.trade_date.asc())
-            .first()
-        )
-        return first[0] if first else end
+        # The day before, so the first contribution is a flow like any other.
+        return first_record - timedelta(days=1) if first_record is not None else end
     return end - timedelta(days=PERIODS[label])
 
 
+def _percent(rate: float | None) -> float | None:
+    return round(rate * 100.0, 2) if rate is not None else None
+
+
 def account_performance(db: Session, account_id: str, as_of: date | None = None) -> dict:
-    """Valuation plus money-weighted and time-weighted returns per period."""
+    """Valuation plus money-weighted and time-weighted returns per period.
+
+    A return is None when the account's records don't say what it held, or what
+    that was worth, on a date the return depends on (see ``history``). A
+    purchase no recorded money covers counts as a contribution in the returns;
+    ``implied_contributions_cents`` says how much, over the longest period shown.
+
+    ``net_invested_cents`` includes them when the whole history is known. With no
+    contribution or withdrawal on record and an unknown history (a holdings
+    import, say) it is what the holdings cost. ``net_invested_basis`` says which.
+    """
     end = as_of or clock.today()
 
-    holdings = load_holdings(db, [account_id])
+    holdings = holdings_on(load_holdings(db, [account_id]), end)
     valuations = value_holdings(db, holdings, end)
 
     market_cents = sum(v["market_value_cents"] for v in valuations)
@@ -442,41 +470,37 @@ def account_performance(db: Session, account_id: str, as_of: date | None = None)
         -a.amount_cents for a in activities if a.type == InvestmentActivityType.WITHDRAWAL
     )
     net_invested_cents = contributions_cents - withdrawals_cents
+    net_invested_basis = "RECORDED"
 
-    # activities holds every activity up to ``end`` oldest first, so its head is
-    # the account's first activity whenever that falls on or before ``end``.
-    first_activity = activities[0].trade_date if activities else None
-    starts = {label: _period_start(db, account_id, label, end, first_activity) for label in PERIODS}
-    twr_flows = [a for a in activities if a.type in _TWR_FLOW_TYPES]
-
-    # Every date any period values the positions on, priced in one load; a
-    # value shared by several periods (the end, a flow date) is computed once.
-    valuer = PositionValuer(
-        db, holdings, [end, *starts.values(), *(a.trade_date for a in twr_flows)]
+    first_record = min(
+        [a.trade_date for a in activities]
+        + [lot.trade_date for h in holdings for lot in h.lots if not is_cash(h) and lot.trade_date <= end],
+        default=None,
     )
-    value_at = valuer.market_value_cents
+    starts = {label: _period_start(label, end, first_record) for label in PERIODS}
+
+    # Every date the history can ask for, priced in one load.
+    valuer = PositionValuer(db, holdings, [end, *starts.values()])
+    history = AccountHistory(holdings, activities, end, market_cents, valuer)
 
     returns = {}
+    implied_cents = 0
     for label, start in starts.items():
-        # XIRR over external flows in the window, opened with the starting value
-        # and closed with the ending value.
-        opening = value_at(start)
-        window_flows: list[tuple[date, float]] = []
-        if opening:
-            window_flows.append((start, -opening / 100.0))
-        for a in activities:
-            if start < a.trade_date <= end and a.type.is_external_flow:
-                window_flows.append((a.trade_date, -a.amount_cents / 100.0))
-        if market_cents:
-            window_flows.append((end, market_cents / 100.0))
-
-        mwr = xirr(window_flows)
-        twr = _chain_twr([f for f in twr_flows if start < f.trade_date <= end], start, end, value_at)
-
+        flows = history.cash_flows(start)
         returns[label] = {
-            "money_weighted": round(mwr * 100.0, 2) if mwr is not None else None,
-            "time_weighted": round(twr * 100.0, 2) if twr is not None else None,
+            "money_weighted": _percent(xirr(flows)) if flows is not None else None,
+            "time_weighted": _percent(history.time_weighted_return(start)),
         }
+        if any(value is not None for value in returns[label].values()):
+            implied_cents = max(implied_cents, history.implied_contributions_cents(start))
+
+    if any(value is not None for value in returns["ALL"].values()):
+        if implied := history.implied_contributions_cents(starts["ALL"]):
+            net_invested_cents += implied
+            net_invested_basis = "WITH_PURCHASES"
+    elif holdings and not any(a.type.is_external_flow for a in activities):
+        net_invested_cents = cost_cents
+        net_invested_basis = "COST"
 
     return {
         "account_id": account_id,
@@ -487,6 +511,8 @@ def account_performance(db: Session, account_id: str, as_of: date | None = None)
         "contributions_cents": contributions_cents,
         "withdrawals_cents": withdrawals_cents,
         "net_invested_cents": net_invested_cents,
+        "net_invested_basis": net_invested_basis,
+        "implied_contributions_cents": implied_cents,
         # The question the net worth chart cannot answer on its own: how much of
         # the balance is money saved versus money earned.
         "market_growth_cents": market_cents - net_invested_cents,

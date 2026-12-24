@@ -195,6 +195,51 @@ describe("summarizeRefresh", () => {
       summarizeRefresh(refreshResult({ quotes: [], updated_count: 0, skipped_recent: ["A"], skipped_manual: ["B"] }))
     ).toBe("Updated 0 · Already current: 1 · Priced by hand today: B");
   });
+
+  it("shows a price in its own currency and in full below a dollar", async () => {
+    const holding = { ...mockPerformance.holdings[0], price: 0.045, price_currency: "USD", market_value: 56.25 };
+    vi.spyOn(api, "getPerformance").mockResolvedValue({ ...mockPerformance, holdings: [holding] });
+    renderWithTheme(<InvestmentsView accounts={[mockAccount]} onDataModified={vi.fn()} />);
+    const table = await screen.findByRole("table", { name: /Holdings in/ });
+    expect(table.textContent).toContain("US$0.045");
+    expect(table.textContent).toContain("$56.25");
+  });
+
+  it("says when a price can't be converted", async () => {
+    const holding = {
+      ...mockPerformance.holdings[0], price: 300, price_currency: "USD", missing_rate: "USD", is_priced: false,
+    };
+    vi.spyOn(api, "getPerformance").mockResolvedValue({
+      ...mockPerformance, holdings: [holding], unpriced_holdings: [holding.symbol],
+    });
+    renderWithTheme(<InvestmentsView accounts={[mockAccount]} onDataModified={vi.fn()} />);
+    expect((await screen.findAllByText("No USD exchange rate")).length).toBeGreaterThan(0);
+    expect(document.body.textContent).toContain("No exchange rate for USD yet, so XEQT.TO is shown at cost");
+    expect(document.body.textContent).not.toContain("No price recorded for");
+  });
+
+  it("says when purchases were counted as money put in, and only then", async () => {
+    const spy = vi.spyOn(api, "getPerformance").mockResolvedValue({ ...mockPerformance, implied_contributions: 6000 });
+    const { unmount } = renderWithTheme(<InvestmentsView accounts={[mockAccount]} onDataModified={vi.fn()} />);
+    await waitFor(() =>
+      expect(document.body.textContent).toMatch(/These returns count \$6,000\.00 of purchases as money you put in/),
+    );
+    unmount();
+    spy.mockResolvedValue(mockPerformance);
+    renderWithTheme(<InvestmentsView accounts={[mockAccount]} onDataModified={vi.fn()} />);
+    await screen.findByText(/A dash means/);
+    expect(document.body.textContent).not.toContain("These returns count");
+  });
+
+  it.each([
+    [undefined, "Contributions less withdrawals"],
+    ["WITH_PURCHASES", "Including purchases without a recorded contribution"],
+    ["COST", "What your holdings cost, since no contributions are recorded"],
+  ] as const)("says what the money added is based on (%s)", async (basis, caption) => {
+    vi.spyOn(api, "getPerformance").mockResolvedValue({ ...mockPerformance, net_invested_basis: basis });
+    renderWithTheme(<InvestmentsView accounts={[mockAccount]} onDataModified={vi.fn()} />);
+    expect(await screen.findByText(caption)).toBeDefined();
+  });
 });
 
 describe("InvestmentsView accounts and typed numbers", () => {

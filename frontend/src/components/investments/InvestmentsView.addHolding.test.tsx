@@ -152,4 +152,19 @@ describe("Add holding form", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Import holdings/i }));
     expect(onImportHoldings).toHaveBeenCalledTimes(1);
   });
+
+  it("names the currency of a US listing's price and sends it", async () => {
+    vi.spyOn(api, "lookupSymbol").mockResolvedValue({ ...vfv, query: "ZZUS", listing: "ZZUS", currency: "USD", price: 0.045 });
+    renderView();
+    await openAddHolding("ZZUS");
+    const price = (await screen.findByLabelText("Price today (USD)", undefined, { timeout: 2000 })) as HTMLInputElement;
+    await waitFor(() => expect(price.value).toBe("0.045"));
+    fireEvent.change(screen.getByPlaceholderText("100"), { target: { value: "1000" } });
+    fireEvent.change(screen.getByLabelText("Total cost (CAD)"), { target: { value: "60" } });
+    expect(screen.getByTestId("new-holding-value").textContent).toContain("US$45.00 (1,000 × US$0.045)");
+    fireEvent.submit(screen.getByPlaceholderText("100").closest("form")!);
+    await waitFor(() =>
+      expect(api.createHolding).toHaveBeenCalledWith(expect.objectContaining({ price: "0.045", price_currency: "USD" }))
+    );
+  });
 });

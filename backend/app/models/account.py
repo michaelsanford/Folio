@@ -95,6 +95,21 @@ class AccountType(str, enum.Enum):
     OTHER_ASSET = "OTHER_ASSET"
 
 
+INVESTMENT_ACCOUNT_TYPES = {
+    AccountType.INVESTMENT,
+    AccountType.TFSA,
+    AccountType.RRSP,
+    AccountType.FHSA,
+    AccountType.RESP,
+    AccountType.RDSP,
+    AccountType.RRIF,
+    AccountType.LIRA,
+    AccountType.LIF,
+    AccountType.IPP,
+    AccountType.NON_REGISTERED,
+    AccountType.CRYPTO,
+}
+
 # Revolving credit has no maturity or original principal; its balance moves up
 # and down and the lender only requires a minimum payment.
 REVOLVING_TYPES = frozenset({AccountType.LINE_OF_CREDIT})

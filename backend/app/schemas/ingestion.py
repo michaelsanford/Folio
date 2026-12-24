@@ -91,6 +91,7 @@ class HoldingsPositionPreview(BaseModel):
     asset_class: AssetClass = AssetClass.EQUITY
     currency: str = settings.DEFAULT_CURRENCY
     quantity: Decimal
+    # In ``currency``, as the file has them.
     book_cost: float
     market_value: float
     last_price: float | None = None
@@ -99,7 +100,7 @@ class HoldingsPositionPreview(BaseModel):
     # replaced). UNCHANGED: left exactly as it is.
     status: Literal["NEW", "CHANGED", "UNCHANGED"] = "NEW"
     current_quantity: Decimal | None = None
-    current_book_cost: float | None = None
+    current_book_cost: float | None = None  # in the account's currency
 
 
 class HoldingsCashLine(BaseModel):
@@ -130,10 +131,12 @@ class HoldingsComparison(BaseModel):
     cash: list[HoldingsCashLine] = Field(default_factory=list)
     cash_total: float = 0.0
     missing: list[HoldingsMissingPosition] = Field(default_factory=list)
-    # What Folio will value the account at (prices are kept to the cent), and
-    # the broker's own total for comparison.
+    # What Folio will value the account at, and the broker's own total for comparison.
     import_total: float = 0.0
     file_total: float | None = None
+    # Currencies in the file with no exchange rate: left out of the total, and
+    # the import is refused until there is one.
+    missing_rates: list[str] = Field(default_factory=list)
 
 
 class HoldingsImportPreview(HoldingsComparison):
@@ -262,6 +265,8 @@ class HoldingsCommitRequest(BaseModel):
     positions: list[HoldingsCommitPosition] = Field(..., max_length=1000)
     # Uninvested cash in the account's currency.
     cash_total: Decimal = Decimal(0)
+    # The preview's cash lines, for the file's own exchange rates.
+    cash: list[HoldingsCashLine] = Field(default_factory=list, max_length=20)
     remove_holding_ids: list[str] = Field(default_factory=list, max_length=1000)
 
 

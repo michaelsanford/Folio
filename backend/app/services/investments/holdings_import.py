@@ -8,6 +8,8 @@ says rather than adding to it:
 - any other position gets one lot dated the export day, at the file's book cost;
 - the file's last prices are recorded for that day (a fetched or hand-typed
   price for the day is kept), and later refreshes take over;
+- a position in another currency is converted into the account's: its book cost
+  once, at the file's exchange rate, and its price whenever it is valued;
 - the account's uninvested cash becomes a par-valued cash position;
 - positions the file does not mention are removed only when the person ticks them.
 """
@@ -18,7 +20,8 @@ from typing import Iterable
 
 from sqlalchemy.orm import Session
 
-from app.core.money import from_cents, to_cents
+from app.core.config import settings
+from app.core.money import from_cents, round_half_up_cents, to_cents
 from app.models.account import Account
 from app.models.investment import AssetClass, Holding, Lot, PriceQuote, QuoteSource
 from app.schemas.ingestion import (
@@ -28,6 +31,7 @@ from app.schemas.ingestion import (
     HoldingsMissingPosition,
     HoldingsPositionPreview,
 )
+from app.services.fx import load_rates, rate_between, record_rate
 from app.services.ingestion.holdings_parser import ParsedHoldingsFile
 from app.services.investments.performance import (
     load_holdings,
@@ -68,17 +72,52 @@ def cash_from_file(parsed: ParsedHoldingsFile) -> list[HoldingsCashLine]:
     ]
 
 
-def _convert_cash(cash: Iterable[HoldingsCashLine], currency: str) -> tuple[list[HoldingsCashLine], Decimal]:
-    """Each cash line in ``currency``, at the file's own exchange rates."""
-    lines = list(cash)
-    currency = currency.upper()
-    target = Decimal(1) if currency == "CAD" else next(
-        (Decimal(str(c.rate_to_cad)) for c in lines if c.currency.upper() == currency and c.rate_to_cad), Decimal(1)
-    )
+class MissingRateError(ValueError):
+    """The file has amounts in a currency nothing says the rate of."""
+
+    def __init__(self, currencies: Iterable[str]) -> None:
+        self.currencies = sorted(set(currencies))
+        super().__init__(f"There is no exchange rate for {', '.join(self.currencies)} yet.")
+
+
+class _Rates:
+    """Into the account's currency: the file's own rates, else the stored ones."""
+
+    def __init__(self, db: Session, cash: Iterable[HoldingsCashLine], currency: str) -> None:
+        self._stored = load_rates(db)
+        self._currency = currency.upper()
+        # A line without a rate reads as 1, which only CAD really has.
+        self.to_cad = {"CAD": Decimal(1)} | {
+            c.currency.upper(): Decimal(str(c.rate_to_cad)) for c in cash if c.rate_to_cad and c.rate_to_cad != 1
+        }
+
+    def get(self, source: str) -> Decimal | None:
+        source = source.upper()
+        if source == self._currency:
+            return Decimal(1)
+        if source in self.to_cad and self._currency in self.to_cad:
+            return self.to_cad[source] / self.to_cad[self._currency]
+        return rate_between(source, self._currency, self._stored)
+
+    def missing(self, positions: Iterable[HoldingsCommitPosition], cash: Iterable[HoldingsCashLine]) -> set[str]:
+        used = {p.currency for p in positions} | {c.currency.upper() for c in cash if c.amount}
+        return {currency for currency in used if self.get(currency) is None}
+
+    def keep(self, db: Session, currencies: Iterable[str], as_of: date) -> None:
+        """Store the file's rate for a currency that has none, or the position
+        could not be valued until a refresh fetches one."""
+        if settings.DEFAULT_CURRENCY.upper() != "CAD":
+            return
+        for currency in {c.upper() for c in currencies} - set(self._stored):
+            record_rate(db, currency, self.to_cad.get(currency), source="Holdings file", as_of=as_of)
+
+
+def _convert_cash(cash: Iterable[HoldingsCashLine], rates: _Rates) -> tuple[list[HoldingsCashLine], Decimal]:
+    """Each cash line in the account's currency; one with no known rate counts as nothing."""
     out: list[HoldingsCashLine] = []
     total = Decimal(0)
-    for c in lines:
-        rate = Decimal(1) if c.currency.upper() == currency else Decimal(str(c.rate_to_cad or 1)) / target
+    for c in cash:
+        rate = rates.get(c.currency) or Decimal(0)
         converted = (Decimal(str(c.amount)) * rate).quantize(_CENT)
         total += converted
         out.append(
@@ -93,11 +132,11 @@ def _convert_cash(cash: Iterable[HoldingsCashLine], currency: str) -> tuple[list
     return out, total
 
 
-def _value_cents(position: HoldingsCommitPosition) -> int:
-    """What Folio will value the position at: quantity times the price to the cent."""
+def _value_cents(position: HoldingsCommitPosition, rate: Decimal) -> int:
+    """What Folio will value the position at: quantity times price, converted."""
     if position.last_price is None:
-        return to_cents(position.book_cost)
-    return int((Decimal(to_cents(position.last_price)) * position.quantity).to_integral_value())
+        return round_half_up_cents(position.book_cost * rate * 100)
+    return round_half_up_cents(position.last_price * position.quantity * rate * 100)
 
 
 @dataclass
@@ -116,8 +155,14 @@ def _current_holdings(db: Session, account: Account | None) -> dict[str, _Curren
     }
 
 
-def _matches(current: _Current | None, quantity: Decimal, book_cost: Decimal) -> bool:
-    return current is not None and current.quantity == quantity and current.cost_cents == to_cents(book_cost)
+def _matches(current: _Current | None, quantity: Decimal, book_cost: Decimal, foreign: bool = False) -> bool:
+    if current is None or current.quantity != quantity:
+        return False
+    if foreign:
+        # Converted when it was first imported, so it differs from today's
+        # conversion. Equal to the unconverted figure means it never was.
+        return current.cost_cents != to_cents(book_cost)
+    return current.cost_cents == to_cents(book_cost)
 
 
 def compare_holdings(
@@ -130,7 +175,10 @@ def compare_holdings(
 ) -> HoldingsComparison:
     """Line the file's positions up with what ``account`` holds now (None: a new account)."""
     current = _current_holdings(db, account)
-    cash_lines, cash_total = _convert_cash(cash, currency)
+    cash = list(cash)
+    rates = _Rates(db, cash, currency)
+    cash_lines, cash_total = _convert_cash(cash, rates)
+    missing_rates = rates.missing(positions, cash)
 
     matched: set[str] = set()
     previews: list[HoldingsPositionPreview] = []
@@ -140,9 +188,10 @@ def compare_holdings(
         existing = current.get(security.id) if security is not None else None
         if existing is not None:
             matched.add(security.id)
-        status = "NEW" if existing is None else ("UNCHANGED" if _matches(existing, p.quantity, p.book_cost) else "CHANGED")
-        value_cents = _value_cents(p)
-        total_cents += value_cents
+        status = "NEW" if existing is None else ("UNCHANGED" if _matches(existing, p.quantity, p.book_cost, p.currency != currency.upper()) else "CHANGED")
+        rate = rates.get(p.currency)
+        if rate is not None:
+            total_cents += _value_cents(p, rate)
         previews.append(
             HoldingsPositionPreview(
                 symbol=p.symbol,
@@ -151,7 +200,7 @@ def compare_holdings(
                 currency=p.currency,
                 quantity=p.quantity,
                 book_cost=float(p.book_cost),
-                market_value=float(p.market_value if p.market_value is not None else from_cents(value_cents)),
+                market_value=float(p.market_value if p.market_value is not None else from_cents(_value_cents(p, Decimal(1)))),
                 last_price=float(p.last_price) if p.last_price is not None else None,
                 previous_close=float(p.previous_close) if p.previous_close is not None else None,
                 status=status,
@@ -186,6 +235,7 @@ def compare_holdings(
         missing=missing,
         import_total=float(from_cents(total_cents)),
         file_total=file_total,
+        missing_rates=sorted(missing_rates),
     )
 
 
@@ -200,7 +250,9 @@ class HoldingsImportResult:
 
 def _replace_lots(holding: Holding, as_of: date, quantity: Decimal, cost_cents: int) -> None:
     holding.lots.clear()  # delete-orphan removes the old lots
-    holding.lots.append(Lot(trade_date=as_of, quantity=quantity, cost_basis_cents=cost_cents, fee_cents=0))
+    holding.lots.append(
+        Lot(trade_date=as_of, quantity=quantity, cost_basis_cents=cost_cents, fee_cents=0, is_snapshot=True)
+    )
 
 
 def _record_import_price(db: Session, security_id: str, as_of: date, position: HoldingsCommitPosition) -> None:
@@ -217,12 +269,13 @@ def _record_import_price(db: Session, security_id: str, as_of: date, position: H
     if quote is None:
         quote = PriceQuote(security_id=security_id, as_of_date=as_of)
         db.add(quote)
-    quote.price_cents = to_cents(position.last_price)
+    quote.price = position.last_price
+    quote.currency = position.currency
     quote.source = QuoteSource.IMPORT.value
     quote.session = None
     quote.quoted_at = None
     quote.fetched_at = None
-    quote.previous_close_cents = to_cents(position.previous_close) if position.previous_close else None
+    quote.previous_close = position.previous_close or None
 
 
 def apply_holdings(
@@ -232,8 +285,19 @@ def apply_holdings(
     positions: list[HoldingsCommitPosition],
     cash_total: Decimal,
     remove_holding_ids: Iterable[str],
+    cash: Iterable[HoldingsCashLine] = (),
 ) -> HoldingsImportResult:
-    """Write the snapshot into ``account``. The caller commits."""
+    """Write the snapshot into ``account``. The caller commits.
+
+    ``cash`` carries the file's exchange rates. Raises MissingRateError, before
+    writing anything, when a position's currency has no rate anywhere.
+    """
+    currency = (account.currency or settings.DEFAULT_CURRENCY).upper()
+    cash = list(cash)
+    rates = _Rates(db, cash, currency)
+    if missing := rates.missing(positions, cash):
+        raise MissingRateError(missing)
+    rates.keep(db, {p.currency for p in positions if p.currency != currency} | ({currency} - {"CAD"}), as_of)
     result = HoldingsImportResult(cash_total=cash_total.quantize(_CENT))
     current = _current_holdings(db, account)
 
@@ -249,15 +313,16 @@ def apply_holdings(
 
     for security_id, (p, quantity, book_cost) in merged.items():
         existing = current.get(security_id)
+        cost_cents = round_half_up_cents(book_cost * rates.get(p.currency) * 100)
         if existing is None:
             holding = Holding(account_id=account.id, security_id=security_id)
             db.add(holding)
-            _replace_lots(holding, as_of, quantity, to_cents(book_cost))
+            _replace_lots(holding, as_of, quantity, cost_cents)
             result.added += 1
-        elif _matches(existing, quantity, book_cost):
+        elif _matches(existing, quantity, book_cost, p.currency != currency):
             result.unchanged += 1
         else:
-            _replace_lots(existing.holding, as_of, quantity, to_cents(book_cost))
+            _replace_lots(existing.holding, as_of, quantity, cost_cents)
             result.updated += 1
         _record_import_price(db, security_id, as_of, p)
 
