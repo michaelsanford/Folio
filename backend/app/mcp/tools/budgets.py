@@ -76,15 +76,17 @@ def _copy_month(db: Session, source: Budget, year: int, month: int, overwrite: b
 def register_budget_tools(mcp: MCPServer) -> None:
     @mcp.tool(
         name="get_budget",
-        description="Get envelope budget targets, actuals, and rollover carry-overs for a given month (defaults to current month).",
+        description="Get envelope budget targets, actuals, and rollover carry-overs for a given month (give both year and month, or neither for the current month).",
         annotations=READ_ONLY,
     )
     def get_budget(year: int | None = None, month: int | None = None) -> dict[str, Any]:
         def work():
             with mcp_db_session(totals=True) as (db, _principal):
-                if year is not None and month is not None:
-                    return api_get_budget(year=year, month=month, db=db)
-                return api_get_current_budget(db=db)
+                if year is None and month is None:
+                    return api_get_current_budget(db=db)
+                if year is None or month is None:
+                    raise ValueError("Give both year and month, or neither for the current month.")
+                return api_get_budget(year=year, month=month, db=db)
 
         return run_mcp_tool(work)
 

@@ -22,4 +22,6 @@ class StatementFile(AttributedMixin, Base):
 
     # Relationships
     account = relationship("Account", back_populates="statement_files")
-    transactions = relationship("Transaction", back_populates="statement_file")
+    # Deleting a statement clears these links itself, in batches and leaving
+    # closed years alone (api/ingestion.py), not in one unbounded flush.
+    transactions = relationship("Transaction", back_populates="statement_file", passive_deletes="all")

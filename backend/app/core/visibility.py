@@ -317,7 +317,3 @@ def visible_account_ids(db: Session) -> set[str]:
         return set(db.scalars(select(Account.id)))
     finally:
         _scope.reset(token)
-
-
-def can_see_all(db: Session, account_ids: set[str]) -> bool:
-    return account_ids <= visible_account_ids(db)

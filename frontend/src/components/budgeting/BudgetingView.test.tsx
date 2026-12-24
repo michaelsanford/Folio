@@ -246,4 +246,18 @@ describe("Budget month and category details", () => {
     expect(row("back").querySelector(".money")!.textContent).toBe("+$15.00");
     expect(row("back").textContent).toContain("Refund");
   });
+
+  it("leaves out linked transfers, as the category's total does", async () => {
+    const all = [
+      purchase("spent", -20),
+      { ...purchase("moved", -500), transfer_transaction_id: "other-side" },
+    ];
+    vi.spyOn(api, "getTransactions").mockResolvedValue({ items: all, total: 2, page: 1, page_size: 200 });
+    renderView();
+    await waitFor(() => expect(rows()).toContain("Groceries"));
+    fireEvent.click(screen.getByRole("button", { name: /transactions.*Groceries|Groceries.*transactions/i }));
+    const dialog = await screen.findByRole("dialog", { name: /transactions/ });
+    expect(await within(dialog).findByText("SHOP spent", { selector: ".text-main" })).toBeDefined();
+    expect(within(dialog).queryByText("SHOP moved", { selector: ".text-main" })).toBeNull();
+  });
 });

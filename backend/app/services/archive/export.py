@@ -82,6 +82,23 @@ def export_database(db: Session, dest: Path) -> dict[str, int]:
     return counts
 
 
+def _drop_dead_links(source, table: Table, rows: list[dict]) -> None:
+    """Clear optional references to rows the export doesn't have.
+
+    The serverless database doesn't enforce foreign keys, so a closed year can
+    still name a member or statement file that has since been deleted; a
+    database that does enforce them would refuse the whole import.
+    """
+    for column in table.c:
+        if column.name == TRANSFER_COLUMN or not column.nullable:
+            continue
+        for key in column.foreign_keys:
+            known = set(source.execute(select(key.column)).scalars())
+            for row in rows:
+                if row.get(column.name) is not None and row[column.name] not in known:
+                    row[column.name] = None
+
+
 def import_database(db: Session, src: Path) -> dict[str, int]:
     """Load an export into an empty database; returns row counts."""
     for table in _tables():
@@ -103,6 +120,7 @@ def import_database(db: Session, src: Path) -> dict[str, int]:
                     exported = {c["name"] for c in inspect(source).get_columns(table.name)}
                     columns = [c for c in table.c if c.name in exported]
                     rows = [dict(r) for r in source.execute(select(*columns)).mappings()]
+                    _drop_dead_links(source, table, rows)
                     if TRANSFER_COLUMN in table.c:
                         # Self-references go in after every row exists.
                         links = [(r["id"], r[TRANSFER_COLUMN]) for r in rows if r.get(TRANSFER_COLUMN)]

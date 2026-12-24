@@ -25,7 +25,9 @@ def generate_transaction_hash(
     fingerprint, so rows imported before ordinals existed still de-duplicate;
     the n-th repeat (n >= 1) appends ``|n``.
     """
-    normalized_payee = "".join(c for c in raw_payee.lower() if c.isalnum())
+    # Only as much of the payee as is saved, so a re-keyed row matches its preview.
+    saved = raw_payee.strip()[: Transaction.raw_payee.type.length]
+    normalized_payee = "".join(c for c in saved.lower() if c.isalnum())
     # Exact integer cents: f"{amount:.2f}" could render the same economic amount
     # two different ways depending on float representation, which would let a
     # duplicate row slip past the fingerprint.

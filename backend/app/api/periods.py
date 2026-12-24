@@ -8,6 +8,7 @@ anyone signed in can see which years are closed and download an archive.
 from __future__ import annotations
 
 import logging
+import time
 from datetime import date, datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -16,15 +17,15 @@ from pydantic import BaseModel
 from sqlalchemy import extract, func, select
 from sqlalchemy.orm import Session
 
-from app.core import clock
+from app.core import clock, period_lock
 from app.core.actor import Actor, attribution_labels, require_owner
 from app.core.database import get_db
 from app.core.log_safety import safe
 from app.core.period_lock import closed_through_year
-from app.core.visibility import can_see_all, unrestricted
+from app.core.visibility import unrestricted
 from app.models.period_closure import PeriodClosure
 from app.models.transaction import Transaction
-from app.services.archive.yearly import archive_account_ids, create_year_archive, read_year_archive
+from app.services.archive.yearly import can_open_archive, create_year_archive, read_year_archive
 
 logger = logging.getLogger("folio.periods")
 
@@ -128,6 +129,8 @@ def close_year(
     row.reopened_at = None
     row.reopened_by = None
     db.commit()
+    # A change that passed its last check just before the lock is still landing.
+    time.sleep(period_lock.SETTLE_SECONDS)
 
     try:
         # Complete whoever closes it: the archive is the household's record.
@@ -190,7 +193,7 @@ def download_year_archive(year: int, db: Session = Depends(get_db)):
         raise _error(status.HTTP_404_NOT_FOUND, "no_archive", f"There is no archive of {year}.")
     try:
         data = read_year_archive(row.archive_key)
-        hidden = not can_see_all(db, archive_account_ids(data))
+        hidden = not can_open_archive(db, data)
     except FileNotFoundError as exc:
         raise _error(status.HTTP_404_NOT_FOUND, "no_archive", f"The archive of {year} is missing.") from exc
     except Exception as exc:

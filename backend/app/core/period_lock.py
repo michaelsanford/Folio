@@ -9,13 +9,21 @@ transaction (or split of one) on a locked date, wherever it comes from, with
 Bulk paths (applying rules, auto-classification, transfer matching, imports)
 filter locked rows out first with ``locked_before`` / ``open_period``, so one
 old row never fails a whole batch.
+
+A write can be in flight while a year is being closed: its snapshot says the
+year is open, and nothing makes the two transactions conflict (sharing a row
+would make every ordinary write contend on it). So just before committing
+changes to transactions, the closures are read again on a second connection,
+and the commit is refused if a year has been closed meanwhile. The one gap left
+is a closure that lands between that read and the commit; closing a year waits
+``SETTLE_SECONDS`` after locking before it reads anything for the archive.
 """
 from __future__ import annotations
 
 from datetime import datetime
 
 from sqlalchemy import event, func, inspect, select, true
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import ORMExecuteState, Session
 
 from app.core.clock import household_zone
 from app.models.period_closure import PeriodClosure
@@ -40,11 +48,27 @@ class TransferPartnerClosedError(PeriodClosedError):
         )
 
 
+_CLOSED_THROUGH = select(func.max(PeriodClosure.year)).where(PeriodClosure.reopened_at.is_(None))
+
+# How long a commit that passed its last check is given to land.
+SETTLE_SECONDS = 2.0
+
+
+class YearClosedMeanwhileError(PeriodClosedError):
+    """A year was closed while a change to transactions was being saved."""
+
+    def __init__(self, year: int):
+        super().__init__(year, f"{year} was closed while this was being saved, so it wasn't. Please try again.")
+
+
 def closed_through_year(db: Session) -> int | None:
     """Latest year whose books are closed (and not reopened), if any."""
-    return db.scalar(select(func.max(PeriodClosure.year)).where(PeriodClosure.reopened_at.is_(None)))
+    return db.scalar(_CLOSED_THROUGH)
 
 
+# What this session first saw closed, and whether it has changed transactions.
+_SEEN_KEY = "folio_closed_first_seen"
+_WROTE_KEY = "folio_wrote_transactions"
 _CACHE_KEY = "folio_locked_before"
 _UNSET = object()
 
@@ -59,6 +83,7 @@ def locked_before(db: Session) -> datetime | None:
     if cached is not _UNSET:
         return cached
     year = closed_through_year(db)
+    db.info.setdefault(_SEEN_KEY, year)
     boundary = datetime(year + 1, 1, 1) if year is not None else None
     db.info[_CACHE_KEY] = boundary
     return boundary
@@ -68,6 +93,39 @@ def locked_before(db: Session) -> datetime | None:
 @event.listens_for(Session, "after_rollback")
 def _forget_boundary(session: Session) -> None:
     session.info.pop(_CACHE_KEY, None)
+
+
+@event.listens_for(Session, "do_orm_execute")
+def _note_bulk_writes(state: ORMExecuteState) -> None:
+    mapper = state.bind_mapper
+    if (state.is_update or state.is_delete) and mapper is not None and mapper.class_ in (Transaction, TransactionSplit):
+        locked_before(state.session)
+        state.session.info[_WROTE_KEY] = True
+
+
+@event.listens_for(Session, "before_commit")
+def _refuse_if_a_year_closed_meanwhile(session: Session) -> None:
+    session.flush()
+    if not session.info.get(_WROTE_KEY):
+        return
+    # This transaction's own snapshot can't show a closure committed after it began.
+    bind = session.get_bind()
+    with bind.engine.connect() as connection:
+        closed = connection.scalar(_CLOSED_THROUGH)
+    seen = session.info.get(_SEEN_KEY)
+    if closed is not None and (seen is None or closed > seen):
+        raise YearClosedMeanwhileError(closed)
+
+
+@event.listens_for(Session, "after_commit")
+def _forget_writes(session: Session) -> None:
+    session.info.pop(_WROTE_KEY, None)
+
+
+@event.listens_for(Session, "after_rollback")
+def _forget_writes_and_closures(session: Session) -> None:
+    session.info.pop(_WROTE_KEY, None)
+    session.info.pop(_SEEN_KEY, None)
 
 
 def open_period(db: Session, column=Transaction.transaction_date):
@@ -105,6 +163,7 @@ def _refuse_changes_in_closed_years(session: Session, flush_context, instances) 
     ]
     if not touched:
         return
+    session.info[_WROTE_KEY] = True
     with session.no_autoflush:
         boundary = locked_before(session)
     if boundary is None:

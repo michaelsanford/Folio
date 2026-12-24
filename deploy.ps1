@@ -52,7 +52,8 @@
     replacements and removals of stateful resources such as the database, the Cognito user
     pool, the archive bucket, the CloudFront distribution and the secrets), then deletes the change set without
     executing it. The stack and samconfig.toml are left unchanged. It is not side-effect free:
-    the image is pushed to ECR and build artifacts are uploaded to the SAM managed bucket. On a
+    build artifacts are uploaded to the SAM managed bucket, and the image is pushed to ECR (for an
+    existing stack it is deleted again, so previews don't use up the rollback window). On a
     first deploy the empty placeholder stack CloudFormation creates for the change set is
     deleted again.
 
@@ -288,6 +289,36 @@ function Show-ChangeSetPreview {
             }
         }
         Write-Host "Preview only: nothing was deployed and samconfig.toml is unchanged." -ForegroundColor Cyan
+    }
+}
+
+# The digests in an ECR repository, or $null when they can't be listed.
+function Get-EcrImageDigestList {
+    param ([string]$Repository, [string]$AwsRegion)
+
+    $json = aws ecr list-images --repository-name "$Repository" --region "$AwsRegion" --output json 2>$null
+    if ($LASTEXITCODE -ne 0 -or -not $json) { return $null }
+    return , @((($json | Out-String | ConvertFrom-Json).imageIds) | ForEach-Object { $_.imageDigest } | Sort-Object -Unique)
+}
+
+# Delete the images a preview pushed. The lifecycle policy keeps the 5 most recent, so
+# leaving them would push rollback images (in the end the live one) out of that set.
+function Remove-PreviewImageSet {
+    param ([string]$Repository, [string[]]$Before, [string]$AwsRegion)
+
+    $after = Get-EcrImageDigestList -Repository $Repository -AwsRegion $AwsRegion
+    if ($null -eq $after) {
+        Write-Warning "Could not list the images in '$Repository'; delete the one this preview pushed in the ECR console."
+        return
+    }
+    $pushed = @($after | Where-Object { $Before -notcontains $_ })
+    if ($pushed.Count -eq 0) { return }
+    $ids = @($pushed | ForEach-Object { "imageDigest=$_" })
+    aws ecr batch-delete-image --repository-name "$Repository" --region "$AwsRegion" --image-ids @ids --output json | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "Could not delete the image this preview pushed to '$Repository'; delete it in the ECR console."
+    } else {
+        Write-Host "Removed the image the preview pushed from '$Repository'." -ForegroundColor DarkGray
     }
 }
 
@@ -706,16 +737,33 @@ try {
         # samconfig.toml because $DeploySucceeded stays false.
         aws cloudformation describe-stacks --stack-name "$StackName" --region "$Region" --output json 2>$null | Out-Null
         $StackExisted = ($LASTEXITCODE -eq 0)
-        sam deploy `
-            --config-file "$SamConfigPath" `
-            --config-env "$Environment" `
-            --tags "app=folio" "env=$Environment" `
-            --no-execute-changeset
-        if ($LASTEXITCODE -ne 0) {
-            throw "SAM change set creation failed with exit code $LASTEXITCODE."
+        # Note what the image repository holds, to remove what the preview adds. A stack
+        # that was never deployed has no images to protect.
+        $PreviewRepo = $null
+        $ImagesBefore = $null
+        $Live = if ($StackExisted) { Get-ExistingStackOutputMap -Name $StackName -AwsRegion $Region } else { $null }
+        if ($Live -and $Live["FunctionName"]) {
+            $LiveImage = aws lambda get-function --function-name "$($Live["FunctionName"])" --region "$Region" --query "Code.ImageUri" --output text
+            if ($LASTEXITCODE -eq 0 -and $LiveImage) { $PreviewRepo = Get-EcrRepositoryFromImageUri -ImageUri "$LiveImage".Trim() }
+            if ($PreviewRepo) { $ImagesBefore = Get-EcrImageDigestList -Repository $PreviewRepo -AwsRegion $Region }
+            if ($null -eq $ImagesBefore) {
+                throw "Could not list the deployed images, so the preview's image couldn't be removed afterwards. Nothing was changed."
+            }
         }
-        Show-ChangeSetPreview -Name $StackName -AwsRegion $Region -StackExistedBefore $StackExisted
-        return
+        try {
+            sam deploy `
+                --config-file "$SamConfigPath" `
+                --config-env "$Environment" `
+                --tags "app=folio" "env=$Environment" `
+                --no-execute-changeset
+            if ($LASTEXITCODE -ne 0) {
+                throw "SAM change set creation failed with exit code $LASTEXITCODE."
+            }
+            Show-ChangeSetPreview -Name $StackName -AwsRegion $Region -StackExistedBefore $StackExisted
+            return
+        } finally {
+            if ($PreviewRepo) { Remove-PreviewImageSet -Repository $PreviewRepo -Before $ImagesBefore -AwsRegion $Region }
+        }
     }
 
     # $null on a first deploy.

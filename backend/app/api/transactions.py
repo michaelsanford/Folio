@@ -24,6 +24,9 @@ from app.services.ledger.transactions import LedgerError
 
 router = APIRouter(prefix="/transactions", tags=["Transactions"])
 
+# Selected transactions categorized per database transaction.
+CATEGORIZE_BATCH = 500
+
 # Public sort keys -> columns. ``amount`` is a Python property over
 # ``amount_cents``; ordering by the property raised instead of sorting.
 _SORT_COLUMNS = {
@@ -224,13 +227,25 @@ def batch_categorize(req: BatchCategorizeRequest, db: Session = Depends(get_db))
     if not category:
         raise HTTPException(status_code=404, detail="Category not found")
 
+    # One transaction per slice: a slice changes a row, its split and at most one
+    # learned rule, which stays under the database's limit on changed rows.
+    # Running it again after a failure part-way finishes the job.
+    ids = list(dict.fromkeys(req.transaction_ids))
+    updated = 0
+    for start in range(0, len(ids), CATEGORIZE_BATCH):
+        updated += _categorize(db, req, ids[start : start + CATEGORIZE_BATCH], auto_learn_rules_bulk)
+    return {"updated_count": updated}
+
+
+def _categorize(db: Session, req: BatchCategorizeRequest, ids: list[str], learn) -> int:
+    """Categorize one slice of the selection and commit it."""
     # Splits are loaded with the transactions (one extra query in total) rather
-    # than lazily per row, and rule learning is applied once for the batch.
+    # than lazily per row, and rule learning is applied once for the slice.
     transactions = (
         db.query(Transaction)
         .options(selectinload(Transaction.splits))
         # Selected rows in a closed year are left as they were (see updated_count).
-        .filter(Transaction.id.in_(req.transaction_ids), open_period(db))
+        .filter(Transaction.id.in_(ids), open_period(db))
         .all()
     )
 
@@ -257,9 +272,9 @@ def batch_categorize(req: BatchCategorizeRequest, db: Session = Depends(get_db))
             txn.account_id,
         )
 
-    auto_learn_rules_bulk(db, learned)
+    learn(db, learned)
     db.commit()
-    return {"updated_count": len(transactions)}
+    return len(transactions)
 
 
 @router.post("/link-transfer", response_model=TransactionResponse)

@@ -393,3 +393,8 @@ def test_a_renamed_categorys_old_name_is_free_again(mcp, db_session):
     mcp.call("update_category", category_id=first["id"], name="Crafts")
     assert mcp.call("create_category", name="Hobbies")["id"] != first["id"]
     assert first["id"] in mcp.fail("create_category", name=" crafts ")
+
+
+@pytest.mark.parametrize("given", [{"year": 2027}, {"month": 3}])
+def test_get_budget_with_half_a_month_says_so_instead_of_showing_this_month(mcp, given):
+    assert "both year and month" in mcp.fail("get_budget", **given)

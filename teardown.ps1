@@ -15,6 +15,8 @@
     single prompt or -Force to delete all stack-associated resources without prompting.
 
     Database safety rules:
+    - Before the export the app is blocked (function concurrency 0), so nothing is saved that the
+      export misses; it is unblocked again if the stack is not deleted after all.
     - Before the database is deleted, every table is exported with `python -m app.cli export`
       (uv, backend/) to Folio-backups\folio-db-backup-<cluster>-<yyyyMMdd-HHmmss>.db.zst in your
       home directory: a compressed SQLite file that `python -m app.cli import` loads into a fresh
@@ -258,6 +260,33 @@ function Backup-FolioDatabase {
         return [pscustomobject]@{ Ok = $false; Path = $null; Note = "export failed: $($out | Select-Object -Last 3)" }
     }
     return [pscustomobject]@{ Ok = $true; Path = $path; Note = "$((Get-Item $path).Length) bytes" }
+}
+
+function Block-AppWrite {
+    # Sets the function's concurrency to 0, so nothing is saved between the database export and
+    # the deletion. Returns what it takes to undo that.
+    param ([string]$FunctionName)
+
+    $current = (Invoke-Aws -Arguments @("lambda", "get-function-concurrency", "--function-name", $FunctionName, "--output", "json")).Output
+    $reserved = if ($current.Trim()) { ($current | ConvertFrom-Json).ReservedConcurrentExecutions } else { $null }
+    Invoke-Aws -Arguments @("lambda", "put-function-concurrency", "--function-name", $FunctionName, "--reserved-concurrent-executions", "0") | Out-Null
+    return [pscustomobject]@{ FunctionName = $FunctionName; Reserved = $reserved }
+}
+
+function Restore-AppWrite {
+    param ($Block)
+
+    $arguments = if ($null -ne $Block.Reserved) {
+        @("lambda", "put-function-concurrency", "--function-name", $Block.FunctionName, "--reserved-concurrent-executions", "$($Block.Reserved)")
+    } else {
+        @("lambda", "delete-function-concurrency", "--function-name", $Block.FunctionName)
+    }
+    $result = Invoke-Aws -Arguments $arguments -AllowFailure
+    if ($result.ExitCode -eq 0) {
+        Write-Host "The app is serving requests again." -ForegroundColor Yellow
+    } else {
+        Write-Warning "The app is still blocked. To restore it: aws $($arguments -join ' ') --region $Region`n$($result.Output)"
+    }
 }
 
 function Remove-DsqlCluster {
@@ -969,29 +998,50 @@ $deletedItems = @()
 $failedItems = @()
 $backupFiles = @()
 
-$skippedDatabases = @()
-foreach ($d in $databasesToDelete) {
-    if (-not $SkipVaultBackup) {
-        Write-Host "Exporting database '$($d.Id)'..." -ForegroundColor Gray
-        $export = Backup-FolioDatabase -ClusterId $d.Id -Endpoint $d.Endpoint
-        if (-not $export.Ok) {
-            Write-Host "  Export FAILED ($($export.Note)). Preserving database '$($d.Id)'." -ForegroundColor Red
-            $failedItems += "Database $($d.Id) preserved: export failed"
-            $skippedDatabases += $d.Id
-            continue
-        }
-        Write-Host "  Saved $($export.Path) ($($export.Note))." -ForegroundColor Green
-        $backupFiles += $export.Path
+# Block writes before the export, and unblock them if the stack ends up not being deleted
+# (a failure, or Ctrl+C, before or during the deletion request).
+$writeBlock = $null
+$stackDeletionRequested = $false
+try {
+    if ($databasesToDelete.Count -gt 0 -and -not $SkipVaultBackup -and $deleteMainStack -and $stackLambdaName) {
+        Write-Host "Blocking the app so nothing changes after the export..." -ForegroundColor Gray
+        $writeBlock = Block-AppWrite -FunctionName $stackLambdaName
+        # Requests already running may take up to the function's 30-second timeout.
+        Start-Sleep -Seconds 30
     }
-}
-$databasesToDelete = @($databasesToDelete | Where-Object { $skippedDatabases -notcontains $_.Id })
 
-if ($deleteMainStack) {
-    Write-Host "Deleting CloudFormation stack '$StackName' (the CloudFront distribution can take several minutes)..." -ForegroundColor Gray
-    Invoke-Aws -Arguments @("cloudformation", "delete-stack", "--stack-name", $StackName) | Out-Null
-    Write-Host "Waiting for stack deletion to complete..." -ForegroundColor Gray
-    Invoke-Aws -Arguments @("cloudformation", "wait", "stack-delete-complete", "--stack-name", $StackName) | Out-Null
-    $deletedItems += "CloudFormation stack: $StackName"
+    $skippedDatabases = @()
+    foreach ($d in $databasesToDelete) {
+        if (-not $SkipVaultBackup) {
+            Write-Host "Exporting database '$($d.Id)'..." -ForegroundColor Gray
+            $export = Backup-FolioDatabase -ClusterId $d.Id -Endpoint $d.Endpoint
+            if (-not $export.Ok) {
+                Write-Host "  Export FAILED ($($export.Note)). Preserving database '$($d.Id)'." -ForegroundColor Red
+                $failedItems += "Database $($d.Id) preserved: export failed"
+                $skippedDatabases += $d.Id
+                continue
+            }
+            Write-Host "  Saved $($export.Path) ($($export.Note))." -ForegroundColor Green
+            $backupFiles += $export.Path
+        }
+    }
+    $databasesToDelete = @($databasesToDelete | Where-Object { $skippedDatabases -notcontains $_.Id })
+
+    if ($deleteMainStack) {
+        Write-Host "Deleting CloudFormation stack '$StackName' (the CloudFront distribution can take several minutes)..." -ForegroundColor Gray
+        Invoke-Aws -Arguments @("cloudformation", "delete-stack", "--stack-name", $StackName) | Out-Null
+        $stackDeletionRequested = $true
+        Write-Host "Waiting for stack deletion to complete..." -ForegroundColor Gray
+        try {
+            Invoke-Aws -Arguments @("cloudformation", "wait", "stack-delete-complete", "--stack-name", $StackName) | Out-Null
+        } catch {
+            $stackDeletionRequested = $false
+            throw
+        }
+        $deletedItems += "CloudFormation stack: $StackName"
+    }
+} finally {
+    if ($writeBlock -and -not $stackDeletionRequested) { Restore-AppWrite -Block $writeBlock }
 }
 
 foreach ($s in $secretsToPurge) {

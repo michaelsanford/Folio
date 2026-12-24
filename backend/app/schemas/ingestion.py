@@ -8,6 +8,10 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.core.config import settings
 from app.models.account import AccountType
 from app.models.investment import AssetClass
+from app.models.transaction import Transaction
+
+PAYEE_LENGTH = Transaction.raw_payee.type.length
+NOTES_LENGTH = Transaction.notes.type.length
 
 
 class CsvColumnMapping(BaseModel):
@@ -72,6 +76,17 @@ class ParsedTransactionItem(BaseModel):
     confidence_score: float = 1.0  # 1.0 for rule match, 0.5-0.9 for ML/heuristic
     classification_tier: str | None = None
     classification_reason: str | None = None
+
+    # A statement's own text is cut to what can be saved, not refused.
+    @field_validator("raw_payee", "normalized_payee", mode="before")
+    @classmethod
+    def fit_payee(cls, v):
+        return v[:PAYEE_LENGTH] if isinstance(v, str) else v
+
+    @field_validator("notes", mode="before")
+    @classmethod
+    def fit_notes(cls, v):
+        return v[:NOTES_LENGTH] if isinstance(v, str) else v
 
 
 class ParsedRowError(BaseModel):
@@ -179,15 +194,16 @@ class IngestionAccountResolution(BaseModel):
 
 
 class IngestionCommitItem(BaseModel):
+    # Lengths are those of the columns: too long is a 422 naming the field.
     transaction_date: str
-    raw_payee: str
-    normalized_payee: str
+    raw_payee: str = Field(..., max_length=PAYEE_LENGTH)
+    normalized_payee: str = Field(..., max_length=PAYEE_LENGTH)
     amount: float
-    currency: str | None = None
+    currency: str | None = Field(None, max_length=3)
     category_id: str | None = None
     category_name: str | None = None
-    notes: str | None = None
-    import_hash: str
+    notes: str | None = Field(None, max_length=NOTES_LENGTH)
+    import_hash: str = Field(..., max_length=64)
     # From the preview (``ParsedTransactionItem.duplicate_ordinal``). When
     # absent, identical rows are numbered in the order they are sent.
     duplicate_ordinal: int | None = Field(None, ge=0, le=1_000_000)

@@ -25,6 +25,7 @@ from app.services.ingestion.deduplication import (
     apply_possible_duplicates,
     check_existing_duplicates,
 )
+from app.services.ingestion.pdf_limits import limited_decompression
 from app.services.ingestion.preview_common import (
     HashSequencer,
     PrintedAmount,
@@ -68,6 +69,10 @@ _BALANCE_ROW_RE = re.compile(
     r"[\s:.*-]*$",
     re.IGNORECASE,
 )
+# A balance heading that is also a shop's name. Dated and printed the way a
+# purchase is (with a posting date, or an amount beside the running balance),
+# it is the shop; a balance line states one figure.
+_SHOP_NAMES = frozenset({"new balance"})
 # Dated lines that describe the statement itself.
 _STATEMENT_LINE_RE = re.compile(
     r"\b(?:statement|period|page|due|relev[ée]|p[ée]riode|[ée]ch[ée]ance|limit|summary)\b", re.IGNORECASE
@@ -138,7 +143,9 @@ def _parse_line(line: str) -> _PdfRow | ParsedRowError | None:
     rest = _drop_posting_date(date_raw, dated.group(2))
     tail = _AMOUNTS_AT_END_RE.match(rest)
     description = (tail.group(1) or "").strip() if tail else rest
-    if _BALANCE_ROW_RE.match(description):
+    posted = rest != dated.group(2)
+    bought = description.casefold() in _SHOP_NAMES and tail is not None and (posted or tail.group(3) is not None)
+    if _BALANCE_ROW_RE.match(description) and not bought:
         printed = parse_printed_amount(tail.group(3) or tail.group(2)) if tail else None
         return _PdfRow(date_raw, "", None, printed.value) if printed else None
     amount = parse_printed_amount(tail.group(2)) if tail else None
@@ -248,7 +255,10 @@ def _table_rows(table: list[list[str | None]]) -> tuple[list[_PdfRow], list[Pars
         if not date_val or not desc_val:
             continue
         balance = parse_printed_amount(cell(balance_idx)) if cell(balance_idx) else None
-        if _BALANCE_ROW_RE.match(desc_val):
+        bought = desc_val.casefold() in _SHOP_NAMES and (
+            cell(debit_idx) or cell(credit_idx) or (cell(amt_idx) and balance)
+        )
+        if _BALANCE_ROW_RE.match(desc_val) and not bought:
             if balance:
                 rows.append(_PdfRow(date_val, "", None, balance.value, "table"))
             continue
@@ -336,7 +346,7 @@ def parse_pdf_content(
     generic_rows: list[_PdfRow] = []
     row_errors: list[ParsedRowError] = []
 
-    with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
+    with limited_decompression(), pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
         all_pages = pdf.pages
         if len(all_pages) > MAX_PDF_PAGES:
             row_errors.append(row_error(

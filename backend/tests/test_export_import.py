@@ -2,6 +2,7 @@
 import sqlite3
 from datetime import datetime
 
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core.archive_store import decompress_file
@@ -45,6 +46,25 @@ def test_export_then_import_round_trips_every_row(db_session, scratch_db, tmp_pa
         assert imported == exported
         assert target.get(Transaction, out_id).transfer_transaction_id == in_id
         assert target.query(Category).count() == db_session.query(Category).count()
+
+
+def test_import_drops_references_to_rows_that_were_deleted(db_session, scratch_db, tmp_path):
+    """Without enforced foreign keys a closed year can name a deleted member or statement."""
+    db_session.execute(text("ALTER TABLE transactions DROP CONSTRAINT transactions_statement_file_id_fkey"))
+    db_session.execute(text("ALTER TABLE transactions DROP CONSTRAINT transactions_assigned_member_id_fkey"))
+    out_id, _ = _seed_ledger(db_session)
+    row = db_session.get(Transaction, out_id)
+    row.statement_file_id, row.assigned_member_id = "gone-file", "gone-member"
+    db_session.commit()
+    path = tmp_path / "folio.db.zst"
+    export_database(db_session, path)
+
+    _, scratch = scratch_db
+    Base.metadata.create_all(bind=scratch)
+    with Session(scratch) as target:
+        import_database(target, path)
+        imported = target.get(Transaction, out_id)
+        assert (imported.statement_file_id, imported.assigned_member_id) == (None, None)
 
 
 def test_import_refuses_a_database_that_has_rows(db_session, tmp_path):
