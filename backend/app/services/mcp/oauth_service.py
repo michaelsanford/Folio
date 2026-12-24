@@ -70,7 +70,8 @@ _REDIRECT_AUTHORITY_RE = re.compile(r"(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::
 # Printable ASCII except the backslash, which browsers read as a slash.
 _REDIRECT_CHARS_RE = re.compile(r"[!-\[\]-~]+")
 _dcr_limiter = SlidingWindowLimiter(max_attempts=20, window_seconds=3600)
-_next_cleanup = 0.0
+# When the next cleanup is due, on the monotonic clock.
+_cleanup = {"due": 0.0}
 
 
 class OAuthError(Exception):
@@ -335,10 +336,9 @@ def delete_dead_tokens(db: Session, limit: int = CLEANUP_BATCH) -> int:
 
 def _clean_up_now_and_then(db: Session) -> None:
     """Best effort, at most hourly per process, after a request that saved its own work."""
-    global _next_cleanup
-    if time.monotonic() < _next_cleanup:
+    if time.monotonic() < _cleanup["due"]:
         return
-    _next_cleanup = time.monotonic() + CLEANUP_INTERVAL_SECONDS
+    _cleanup["due"] = time.monotonic() + CLEANUP_INTERVAL_SECONDS
     try:
         delete_dead_tokens(db)
     except DBAPIError:
@@ -413,9 +413,8 @@ def register_dynamic_client(db: Session, payload: dict[str, Any], client_ip: str
 
 def reset_dcr_limiter() -> None:
     """Clear the in-process DCR rate limiter and cleanup timer (used by tests)."""
-    global _next_cleanup
     _dcr_limiter.clear()
-    _next_cleanup = 0.0
+    _cleanup["due"] = 0.0
 
 
 def parse_scopes(raw_scope: str | None) -> list[str]:
