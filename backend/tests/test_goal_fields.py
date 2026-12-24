@@ -57,7 +57,8 @@ def test_rows_stored_as_an_array_literal_still_list(client, db_session):
     assert goals["Empty"]["excluded_category_ids"] is None
 
     # Deleting a category reaches the first id of such a row, brace and all.
-    assert client.delete(f"/api/categories/{dining.id}").status_code == 204
+    response = client.delete(f"/api/categories/{dining.id}")
+    assert response.status_code == 204
     assert db_session.query(Goal).filter(Goal.name == "Old").one().excluded_category_ids == travel.id
 
 

@@ -37,7 +37,8 @@ def test_everything_that_pointed_at_the_member_is_cleared(as_person, household, 
         "app.api.household.update_in_batches", lambda *a: batches.append(real(*a, batch=2))
     )
     alex = as_person("alex-sub", "alex@example.com")
-    assert alex.delete(f"/api/household/members/{blair}").status_code == 204
+    response = alex.delete(f"/api/household/members/{blair}")
+    assert response.status_code == 204
     db_session.expire_all()
     assert batches == [3]
     assert db_session.query(Transaction).filter(Transaction.assigned_member_id.isnot(None)).count() == 0
@@ -63,7 +64,8 @@ def test_closed_years_keep_the_id_and_read_as_unassigned(as_person, household, d
     db_session.commit()
 
     alex = as_person("alex-sub", "alex@example.com")
-    assert alex.delete(f"/api/household/members/{kid}").status_code == 204
+    response = alex.delete(f"/api/household/members/{kid}")
+    assert response.status_code == 204
     db_session.expire_all()
     assert db_session.get(Transaction, old.id).assigned_member_id == kid
     listed = alex.get("/api/transactions?assigned_member_id=unassigned").json()

@@ -62,4 +62,5 @@ def test_a_stored_impossible_month_does_not_break_the_others(client, db_session,
     db_session.commit()
     assert client.get("/api/budgets/2026/4").status_code == 200
     assert client.put(f"/api/budgets/{bad.id}", json={"notes": "x"}).status_code == 422
-    assert client.delete(f"/api/budgets/{bad.id}/items/{travel.id}").status_code == 422
+    response = client.delete(f"/api/budgets/{bad.id}/items/{travel.id}")
+    assert response.status_code == 422
