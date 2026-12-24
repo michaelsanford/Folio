@@ -26,7 +26,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
-from typing import TYPE_CHECKING
+from typing import Protocol
 
 from app.core import clock
 from app.core.money import round_half_up_cents
@@ -39,9 +39,6 @@ from app.models.investment import (
     QuoteSource,
 )
 
-if TYPE_CHECKING:
-    from app.services.investments.performance import PositionValuer
-
 # How far the records may disagree, as a share of the money involved: rounding.
 _ROUNDING = Decimal("0.001")
 # Contributed money no purchase used and no cash position shows is taken as
@@ -52,6 +49,30 @@ _COST_VS_PRICE = Decimal("0.05")
 # A contribution left unspent this soon after an unfunded purchase may be the
 # money that paid for it, recorded late.
 _LATE_CONTRIBUTION = timedelta(days=10)
+
+
+class DatedPrice(Protocol):
+    @property
+    def price(self) -> Decimal:
+        """Per unit, in its own currency."""
+
+    @property
+    def source(self) -> str:
+        """A ``QuoteSource`` value."""
+
+    @property
+    def foreign(self) -> bool:
+        """Not in the account's currency."""
+
+
+class Valuer(Protocol):
+    """What the history needs to price a position (``performance.PositionValuer``)."""
+
+    def quote_dated(self, security_id: str, day: date) -> DatedPrice | None:
+        """The price recorded for that very day, if there is one."""
+
+    def units_value_cents(self, security_id: str, quantity: Decimal, as_of: date) -> int | None:
+        """What the units were worth; None without a price or a rate."""
 
 
 @dataclass
@@ -92,7 +113,7 @@ class AccountHistory:
         activities: list[InvestmentActivity],
         end: date,
         end_value_cents: int,
-        valuer: PositionValuer,
+        valuer: Valuer,
     ) -> None:
         self._end = end
         self._end_value = end_value_cents

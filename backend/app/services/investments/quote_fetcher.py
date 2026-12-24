@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session
 from app.core import clock
 from app.core.log_safety import safe
 from app.core.period_lock import PeriodClosedError, closed_through_year
-from app.models.account import Account, AccountType
+from app.models.account import INVESTMENT_ACCOUNT_TYPES, Account
 from app.models.investment import AssetClass, Holding, PriceQuote, QuoteSource, Security
 from app.services.investments.market_hours import (
     default_timezone,
@@ -45,6 +45,7 @@ from app.services.investments.performance import (
 )
 from app.services.investments.securities import hidden_security_ids
 from app.services.investments.symbols import is_canadian_listing, quote_candidates, tmx_symbol
+from app.services.ledger.transactions import recalculate_account_balances
 from app.services.snapshots.balance_history import record_snapshot
 
 logger = logging.getLogger("folio.quote_fetcher")
@@ -78,21 +79,6 @@ PER_REQUEST_TIMEOUT_SECONDS = 8.0
 MAX_QUOTE_WORKERS = 8
 # Repeated refreshes inside this window reuse the last fetch.
 REFRESH_FLOOR = timedelta(minutes=10)
-
-INVESTMENT_ACCOUNT_TYPES = {
-    AccountType.INVESTMENT,
-    AccountType.TFSA,
-    AccountType.RRSP,
-    AccountType.FHSA,
-    AccountType.RESP,
-    AccountType.RDSP,
-    AccountType.RRIF,
-    AccountType.LIRA,
-    AccountType.LIF,
-    AccountType.IPP,
-    AccountType.NON_REGISTERED,
-    AccountType.CRYPTO,
-}
 
 _client_lock = threading.Lock()
 _http_client: httpx.Client | None = None
@@ -180,8 +166,6 @@ def revalue_changed_accounts(db: Session, account_ids: list[str]) -> None:
 
     An account left with no holdings is tracked by its transactions again.
     """
-    from app.services.ledger.transactions import recalculate_account_balances
-
     db.flush()
     held = set(db.scalars(select(Holding.account_id).where(Holding.account_id.in_(account_ids)).distinct()))
     recalculate_account_balances(db, [i for i in account_ids if i not in held], commit=False)

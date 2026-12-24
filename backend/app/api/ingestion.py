@@ -23,7 +23,7 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.db_retry import is_write_conflict, retry_on_conflict
 from app.core.period_lock import locked_before
-from app.models.account import Account, AccountType, LoanCompounding
+from app.models.account import INVESTMENT_ACCOUNT_TYPES, Account, AccountType, LoanCompounding
 from app.models.category import Category
 from app.models.household import HouseholdMember
 from app.models.rule import CategorizationRule
@@ -62,7 +62,7 @@ from app.services.investments.holdings_import import (
     compare_holdings,
     positions_from_file,
 )
-from app.services.investments.quote_fetcher import INVESTMENT_ACCOUNT_TYPES, revalue_accounts
+from app.services.investments.quote_fetcher import revalue_accounts
 from app.services.ingestion.deduplication import (
     check_existing_duplicates,
     generate_transaction_hash,

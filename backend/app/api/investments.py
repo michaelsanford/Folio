@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.core import clock
 from app.core.database import get_db
 from app.core.money import from_cents, to_cents
-from app.models.account import Account
+from app.models.account import INVESTMENT_ACCOUNT_TYPES, Account
 from app.models.investment import (
     Holding,
     InvestmentActivity,
@@ -43,7 +43,6 @@ from app.services.investments.performance import (
     value_holdings,
 )
 from app.services.investments.quote_fetcher import (
-    INVESTMENT_ACCOUNT_TYPES,
     fetch_boc_usdcad_rate,
     lookup_listing,
     revalue_accounts,
