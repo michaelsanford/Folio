@@ -20,6 +20,12 @@ def claims_for(sub: str, email: str | None = None) -> dict:
     return claims
 
 
+def invited(db_session, sub: str, email: str | None = None, role: str = "MEMBER") -> None:
+    """Someone an owner let in, with the role they were given."""
+    db_session.add(AppUser(user_key=f"cognito:{sub}", email=email, role=role, status="ACTIVE"))
+    db_session.commit()
+
+
 @pytest.fixture
 def as_person(db_session, monkeypatch):
     """A client whose session belongs to whichever Cognito person is chosen."""
@@ -45,12 +51,12 @@ def as_person(db_session, monkeypatch):
     app.dependency_overrides.clear()
 
 
-def test_first_sign_in_owns_the_household_and_later_ones_are_members(as_person, db_session):
+def test_first_sign_in_owns_the_household_and_later_ones_can_only_view(as_person, db_session):
     me = as_person("owner-sub", "owner@example.com").get("/api/people/me").json()
     assert me["role"] == "OWNER" and me["can_manage_people"] is True
 
     me = as_person("partner-sub", "partner@example.com").get("/api/people/me").json()
-    assert me["role"] == "MEMBER" and me["can_edit"] is True and me["can_manage_people"] is False
+    assert me["role"] == "VIEWER" and me["can_edit"] is False and me["can_manage_people"] is False
     assert {u.user_key for u in db_session.query(AppUser)} == {"cognito:owner-sub", "cognito:partner-sub"}
 
 
@@ -89,6 +95,7 @@ def test_changes_record_who_made_them(as_person, db_session):
     created = as_person("owner-sub").post("/api/accounts", json={"name": "Joint", "type": "CHECKING"}).json()
     assert created["created_by"] == "cognito:owner-sub"
 
+    invited(db_session, "partner-sub")
     as_person("partner-sub").put(f"/api/accounts/{created['id']}", json={"name": "Joint chequing"})
     row = db_session.get(Account, created["id"])
     db_session.refresh(row)
@@ -107,8 +114,9 @@ def test_the_last_owner_cannot_step_down_or_be_removed(as_person):
     assert res.status_code == 409 and res.json()["detail"]["code"] == "last_owner"
 
 
-def test_members_cannot_manage_people(as_person):
+def test_members_cannot_manage_people(as_person, db_session):
     as_person("owner-sub").get("/api/people/me")
+    invited(db_session, "member-sub")
     member = as_person("member-sub")
     res = member.post("/api/people", json={"email": "x@example.com"})
     assert res.status_code == 403 and res.json()["detail"]["code"] == "owner_only"
@@ -175,6 +183,7 @@ def test_link_yourself_to_a_member_once(as_person, db_session):
     me = owner.patch("/api/people/me", json={"member_id": member.id, "display_name": "Mike"}).json()
     assert me["member_id"] == member.id and me["display_name"] == "Mike"
 
+    invited(db_session, "other-sub")
     res = as_person("other-sub").patch("/api/people/me", json={"member_id": member.id})
     assert res.status_code == 409 and res.json()["detail"]["code"] == "member_taken"
 

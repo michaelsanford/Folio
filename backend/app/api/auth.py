@@ -18,6 +18,7 @@ from app.core.cognito import (
     cognito_initiate_passkey_login,
     cognito_refresh_session,
     cognito_respond_challenge,
+    cognito_revoke_refresh_token,
 )
 from app.core.config import master_hash_file, persist_master_hash, settings
 from app.core.rate_limit import client_key, login_limiter
@@ -34,6 +35,7 @@ from app.core.security import (
     local_session_needs_renewal,
     verify_edge_origin,
 )
+from app.core.sign_in_throttle import begin_attempt, clear_attempts, delete_expired_attempts
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 logger = logging.getLogger("folio.auth")
@@ -219,6 +221,9 @@ def _finish_cognito_result(
 ) -> CognitoAuthResponse:
     """Set HttpOnly cookies on completed Cognito login or serialize the next challenge."""
     if result["status"] == "authenticated":
+        # Only now: resetting after the password alone would let someone who
+        # knows it guess authenticator codes without ever reaching the limit.
+        login_limiter.reset(client_key(request))
         if db is not None:
             _register_sign_in(db, result["access_token"])
         _set_session_cookies(
@@ -358,7 +363,6 @@ def cognito_login(
             login_limiter.record_failure(key)
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
-    login_limiter.reset(key)
     return _finish_cognito_result(result, request, response, db)
 
 
@@ -431,7 +435,6 @@ def cognito_passkey_complete(
             login_limiter.record_failure(key)
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
-    login_limiter.reset(key)
     return _finish_cognito_result(result, request, response, db)
 
 
@@ -473,7 +476,6 @@ def cognito_challenge(
             login_limiter.record_failure(key)
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
-    login_limiter.reset(key)
     return _finish_cognito_result(result, request, response, db)
 
 
@@ -515,7 +517,12 @@ def cognito_refresh(request: Request, response: Response):
 
 
 @router.post("/login", response_model=TokenResponse)
-def login(request_data: LoginRequest, request: Request, response: Response):
+def login(
+    request_data: LoginRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
     """Verifies master password and sets an HttpOnly session cookie."""
     verify_edge_origin(request)
 
@@ -531,9 +538,13 @@ def login(request_data: LoginRequest, request: Request, response: Response):
             detail="Vault authentication is not configured on this instance.",
         )
 
-    # Bound online guessing against the single master passphrase.
+    # Bound online guessing against the single master passphrase: this
+    # process's own count first, then the one all instances share.
     key = client_key(request)
     allowed, retry_after = login_limiter.check(key)
+    if allowed:
+        retry_after = begin_attempt(db, key)
+        allowed = not retry_after
     if not allowed:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -543,6 +554,7 @@ def login(request_data: LoginRequest, request: Request, response: Response):
 
     if not check_master_password(request_data.password):
         login_limiter.record_failure(key)
+        delete_expired_attempts(db)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect master passphrase",
@@ -550,6 +562,7 @@ def login(request_data: LoginRequest, request: Request, response: Response):
 
     # Only failures are counted, so a correct passphrase clears the record.
     login_limiter.reset(key)
+    clear_attempts(db, key)
     token = create_access_token({"sub": "owner"})
 
     max_age = settings.SESSION_EXPIRE_DAYS * 86400
@@ -564,10 +577,19 @@ def login(request_data: LoginRequest, request: Request, response: Response):
 
 @router.post("/logout")
 def logout(request: Request, response: Response):
-    """Revokes Cognito tokens if applicable and clears session cookies."""
+    """Revokes Cognito tokens if applicable and clears session cookies.
+
+    The refresh token is revoked by itself because it outlives the access token
+    that a global sign-out needs. If that can't be done, the cookies stay (they
+    are what a retry needs) and the caller is told the sign-out failed.
+    """
     verify_edge_origin(request)
     if settings.is_cognito_enabled:
         cognito_global_sign_out(get_token_from_request(request))
+        try:
+            cognito_revoke_refresh_token(request.cookies.get(REFRESH_COOKIE_NAME))
+        except CognitoAuthError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     _clear_session_cookies(response, request)
     return {"message": "Successfully logged out"}
 

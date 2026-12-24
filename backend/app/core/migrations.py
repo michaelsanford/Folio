@@ -11,7 +11,7 @@ from app.core.config import settings
 # it costs a noticeable part of a cold start. The head revision is recorded here
 # so the common case needs a single query; tests/test_a_migrations.py fails when
 # a new migration is added without bumping it.
-HEAD_REVISION = "0011"
+HEAD_REVISION = "0012"
 
 logger = logging.getLogger("folio.migrations")
 

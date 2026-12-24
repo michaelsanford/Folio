@@ -12,13 +12,13 @@ from app.models.household import HouseholdMember
 from app.models.investment import Holding, Lot, PriceQuote, Security
 from app.models.rule import CategorizationRule
 from app.models.transaction import Transaction, TransactionSplit
-from tests.test_people_and_roles import as_person  # noqa: F401 - fixture
+from tests.test_people_and_roles import as_person, invited  # noqa: F401 - fixture
 
 
 @pytest.fixture
 def world(as_person, db_session):
     as_person("alex-sub", "alex@example.com").get("/api/people/me")
-    as_person("blair-sub", "blair@example.com").get("/api/people/me")
+    invited(db_session, "blair-sub", "blair@example.com")
     alex_m, blair_m = HouseholdMember(name="Alex"), HouseholdMember(name="Blair")
     db_session.add_all([alex_m, blair_m])
     db_session.flush()

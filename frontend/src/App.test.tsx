@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import React from "react";
 import { App, startupPolicy } from "./App";
 import { api, ApiError } from "./services/api";
@@ -311,6 +311,7 @@ describe("App when one person follows another on the same tab", () => {
   /** A small server: who the cookie belongs to, and answers that can be held back. */
   let signedInAs: BootstrapResponse | null;
   let bootstrapGate: Promise<void> | null;
+  let logoutFailure: (() => Response) | null;
   let saved: { by: string; body: Record<string, unknown> }[];
 
   beforeEach(() => {
@@ -321,6 +322,7 @@ describe("App when one person follows another on the same tab", () => {
     setTableColumns({});
     signedInAs = alex;
     bootstrapGate = null;
+    logoutFailure = null;
     saved = [];
     vi.stubGlobal(
       "fetch",
@@ -333,6 +335,7 @@ describe("App when one person follows another on the same tab", () => {
           return json(200, { access_token: "blair-token" });
         }
         if (url === "/api/auth/logout") {
+          if (logoutFailure) return logoutFailure();
           signedInAs = null;
           return new Response(null, { status: 204 });
         }
@@ -423,6 +426,47 @@ describe("App when one person follows another on the same tab", () => {
     await act(async () => open());
     await waitForText("Blair Savings");
     expect(screen.queryByText("Alex Chequing")).toBeNull();
+  });
+
+  it.each([
+    ["the server says why", () => json(502, { detail: "Couldn't reach the sign-in service." }), /Couldn't reach the sign-in service/],
+    [
+      "the network is down",
+      () => {
+        throw new TypeError("Failed to fetch");
+      },
+      /./,
+    ],
+  ])("stays signed in and offers another try when signing out fails: %s", async (_why, failure, message) => {
+    localStorage.setItem("folio_token", "alex-token");
+    await alexAtWork();
+    logoutFailure = failure as () => Response;
+    fireEvent.click(screen.getAllByRole("button", { name: "Sign out" })[0]);
+
+    const dialog = await screen.findByRole("dialog", { name: "You're still signed in" });
+    expect(within(dialog).getByRole("alert").textContent).toMatch(message);
+    expect(screen.queryByLabelText("Master passphrase")).toBeNull();
+    expect(getSession().me?.user_key).toBe("alex");
+    expect(getHiddenAccounts()).toEqual(["acc-alex"]);
+
+    logoutFailure = null;
+    fireEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
+    await screen.findByLabelText("Master passphrase");
+    expect(getSession().me).toBeNull();
+
+    // The next person doesn't meet the last one's failed attempt.
+    await blairSignsIn();
+    await waitForText("Blair Savings");
+    expect(screen.queryByRole("dialog", { name: "You're still signed in" })).toBeNull();
+  });
+
+  it.each(["ingestion", "rules"])("opens the dashboard for a view-only person whose link asks for %s", async (view) => {
+    signedInAs = { ...alex, me: { ...alex.me!, role: "VIEWER", can_edit: false } };
+    window.history.replaceState(null, "", `/?view=${view}`);
+    render(<App />);
+    await waitForText("Alex Chequing");
+    expect(await screen.findByRole("heading", { level: 1, name: "Dashboard" })).toBeDefined();
+    expect(screen.queryByRole("heading", { level: 1, name: /Import statements|Rules/ })).toBeNull();
   });
 
   it("does not fill the next person's empty profile with the first person's choices", async () => {
