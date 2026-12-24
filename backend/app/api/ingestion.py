@@ -19,10 +19,12 @@ from app.api.rules import seed_default_rules
 from app.services.categorization.rule_learning import auto_learn_rules_bulk
 from app.services.ledger.transactions import recalculate_account_balances
 from app.core.actor import Actor, authorize
+from app.core.batching import update_in_batches
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.db_retry import is_write_conflict, retry_on_conflict
-from app.core.period_lock import locked_before
+from app.core.period_lock import locked_before, open_period
+from app.core.visibility import unrestricted
 from app.models.account import INVESTMENT_ACCOUNT_TYPES, Account, AccountType, LoanCompounding
 from app.models.category import Category
 from app.models.household import HouseholdMember
@@ -927,12 +929,24 @@ def delete_statement_file(file_id: str, db: Session = Depends(get_db)):
 
     Statements accumulated with no way to remove them, so a self-hosted finance
     vault kept every bank statement forever with no user control. Imported
-    transactions are kept -- the FK is ON DELETE SET NULL -- so deleting the
-    source document never silently deletes ledger history.
+    transactions are kept, so deleting the source document never silently
+    deletes ledger history. Their link to it is cleared in bounded batches;
+    rows in a closed year are left as they were (without enforced foreign keys
+    the id then points at nothing).
     """
     stmt_file = db.query(StatementFile).filter(StatementFile.id == file_id).first()
     if not stmt_file:
         raise HTTPException(status_code=404, detail="Statement file not found")
+
+    # The other links may be in accounts the person deleting can't see.
+    with unrestricted():
+        update_in_batches(
+            db,
+            Transaction,
+            {"statement_file_id": None},
+            Transaction.statement_file_id == file_id,
+            open_period(db),
+        )
 
     # Rebuild the target from the upload root and the stored basename, so a
     # tampered file_path row cannot reach outside the directory by construction
