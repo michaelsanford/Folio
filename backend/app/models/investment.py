@@ -11,8 +11,10 @@ Everything monetary stays in exact integer cents.
 import enum
 import uuid
 from datetime import datetime, timezone
+from decimal import Decimal
 
 from sqlalchemy import (
+    Boolean,
     Column,
     Date,
     DateTime,
@@ -27,11 +29,15 @@ from sqlalchemy import (
 from sqlalchemy.orm import relationship
 
 from app.core.database import Base
+from app.core.money import from_cents, to_cents, to_cents_optional
 from app.models.attribution import AttributedMixin
 from app.models.money_fields import with_money
 
 # 8 decimal places covers fractional-share brokers and crypto without float error.
 QUANTITY = Numeric(28, 8)
+# A price per unit is not an amount of money paid: penny stocks, fund unit values
+# and small crypto need more than cents.
+UNIT_PRICE = Numeric(20, 8)
 
 
 class AssetClass(str, enum.Enum):
@@ -122,6 +128,9 @@ class Lot(AttributedMixin, Base):
     fee_cents = Column(Integer, nullable=False, default=0)
     # Set when the lot has been fully or partly disposed of.
     closed_quantity = Column(QUANTITY, nullable=False, default=0)
+    # True when the lot only says what was held on trade_date (a holdings
+    # export), not that it was bought that day. NULL on rows from before 0011.
+    is_snapshot = Column(Boolean, nullable=True)
 
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
 
@@ -144,12 +153,31 @@ class QuoteSession(str, enum.Enum):
     POST = "POST"
 
 
-@with_money(price=False, previous_close=True)
+def exact_or_cents(exact: Decimal | None, cents: int | None) -> Decimal | None:
+    """The exact price, or the whole-cent one when that is all the row has.
+
+    The release before 0011 writes only the cents, so an exact price that does
+    not round to them is left over from before such a write.
+    """
+    if cents is None:
+        return None
+    if exact is not None and to_cents(exact) == cents:
+        return Decimal(exact)
+    return from_cents(cents)
+
+
+def _unit_price(value) -> Decimal | None:
+    return None if value is None else Decimal(str(value)).quantize(Decimal("0.00000001"))
+
+
 class PriceQuote(Base):
     """One price per security per trading day.
 
     Typed in by hand (``MANUAL``) or fetched as a delayed quote. A manual price
     is never overwritten by a fetched one for the same day.
+
+    Set ``price`` and ``previous_close``: they keep the exact columns and the
+    whole-cent ones, which the previous release reads, together.
     """
 
     __tablename__ = "price_quotes"
@@ -158,6 +186,10 @@ class PriceQuote(Base):
     security_id = Column(String(36), ForeignKey("securities.id", ondelete="CASCADE"), nullable=False, index=True)
     as_of_date = Column(Date, nullable=False, index=True)
     price_cents = Column(Integer, nullable=False)
+    exact_price = Column("price", UNIT_PRICE, nullable=True)
+    # The currency of both prices. NULL (rows from before 0011, or a price sent
+    # without one): see performance.quote_currency.
+    currency = Column(String(3), nullable=True)
 
     source = Column(String(16), nullable=False, default=QuoteSource.MANUAL.value, server_default="MANUAL")
     # Market time of the price (exchange clock), and when Folio fetched it.
@@ -167,6 +199,7 @@ class PriceQuote(Base):
     # Reference for the day's change: the prior close, or for a pre/post-market
     # price the regular session's close.
     previous_close_cents = Column(Integer, nullable=True)
+    exact_previous_close = Column("previous_close", UNIT_PRICE, nullable=True)
 
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
 
@@ -176,6 +209,24 @@ class PriceQuote(Base):
         UniqueConstraint("security_id", "as_of_date", name="uq_quote_security_date"),
         Index("ix_quotes_security_date", "security_id", "as_of_date"),
     )
+
+    @property
+    def price(self) -> Decimal:
+        return exact_or_cents(self.exact_price, self.price_cents)
+
+    @price.setter
+    def price(self, value) -> None:
+        self.exact_price = _unit_price(value)
+        self.price_cents = to_cents(self.exact_price)
+
+    @property
+    def previous_close(self) -> Decimal | None:
+        return exact_or_cents(self.exact_previous_close, self.previous_close_cents)
+
+    @previous_close.setter
+    def previous_close(self, value) -> None:
+        self.exact_previous_close = _unit_price(value)
+        self.previous_close_cents = to_cents_optional(self.exact_previous_close)
 
 
 @with_money(amount=False, fee=False)

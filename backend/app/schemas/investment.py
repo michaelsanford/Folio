@@ -1,10 +1,12 @@
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
 from app.models.investment import AssetClass, InvestmentActivityType
+
+CurrencyCode = Annotated[str, Field(pattern=r"^[A-Za-z]{3}$"), AfterValidator(str.upper)]
 
 
 class SecurityBase(BaseModel):
@@ -35,6 +37,8 @@ class LotCreate(BaseModel):
     # Total paid for the tranche, not the per-unit price.
     cost_basis: Decimal = Field(..., ge=0)
     fee: Decimal = Field(Decimal("0"), ge=0)
+    # The lot is what was held on trade_date, not a purchase made that day.
+    is_snapshot: bool = False
 
 
 class LotResponse(BaseModel):
@@ -57,6 +61,8 @@ class HoldingCreate(BaseModel):
     # MANUAL when the person typed it; otherwise the source of the looked-up
     # quote, which later refreshes may update.
     price: Decimal | None = Field(None, ge=0)
+    # The price's currency; left out, a typed price is in the account's.
+    price_currency: CurrencyCode | None = None
     price_source: Literal["MANUAL", "YAHOO", "TMX"] | None = None
     price_session: Literal["PRE", "REGULAR", "POST"] | None = None
 
@@ -77,9 +83,13 @@ class HoldingValuation(BaseModel):
     market_value: float
     unrealized_gain: float
     unrealized_gain_pct: float
+    # Per unit, in price_currency; every other amount is in the account's currency.
     price: float | None = None
+    price_currency: str | None = None
+    # The price's currency when there is no exchange rate to value it with.
+    missing_rate: str | None = None
     price_as_of: date | None = None
-    # False when no quote has been entered, so the UI can label the row rather
+    # False when no quote has been entered, or it can't be converted, so the UI can label the row rather
     # than let a cost-basis fallback pass for a market valuation.
     is_priced: bool
     # MANUAL, YAHOO or TMX; automated prices are delayed.
@@ -87,7 +97,7 @@ class HoldingValuation(BaseModel):
     # PRE, REGULAR or POST for automated prices.
     price_session: str | None = None
     price_quoted_at: datetime | None = None
-    # The day's reference price and the change from it.
+    # The day's reference price and the change from it, in price_currency.
     previous_close: float | None = None
     day_change: float | None = None
     day_change_pct: float | None = None
@@ -99,6 +109,8 @@ class PriceQuoteCreate(BaseModel):
     symbol: str = Field(..., min_length=1, max_length=32)
     as_of_date: date
     price: Decimal = Field(..., ge=0)
+    # Left out, the price counts in the currency of the account holding it.
+    currency: CurrencyCode | None = None
 
     @field_validator("symbol")
     @classmethod
@@ -116,6 +128,8 @@ class PriceQuoteResponse(BaseModel):
     symbol: str
     as_of_date: date
     price: float
+    # None: the currency of the account holding it.
+    currency: str | None = None
     source: str = "MANUAL"
     session: str | None = None
     quoted_at: datetime | None = None

@@ -46,6 +46,11 @@ INSERT INTO transactions (id, account_id, transaction_date, raw_payee, amount_ce
                           created_at, updated_at) VALUES
   ('t1', 'own', '2026-01-05', 'EXAMPLE SHOP', -100, 'CAD', 'CLEARED', '2026-01-05', '2026-01-05'),
   ('t2', 'loan', '2026-02-05', 'PAYMENT', 2500, 'CAD', 'CLEARED', '2026-02-05', '2026-02-05');
+INSERT INTO securities (id, symbol, currency, asset_class, created_at) VALUES
+  ('s1', 'ZZCO.TO', 'CAD', 'EQUITY', '2026-01-01');
+INSERT INTO price_quotes (id, security_id, as_of_date, price_cents, source, previous_close_cents, created_at) VALUES
+  ('q1', 's1', '2026-01-05', 1234, 'YAHOO', 1200, '2026-01-05'),
+  ('q2', 's1', '2026-01-06', 5, 'MANUAL', NULL, '2026-01-06');
 """
 # loan_terms exists from 0005 on; 0007 reads it.
 SEED_0005 = """

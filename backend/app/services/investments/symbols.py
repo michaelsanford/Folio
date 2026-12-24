@@ -40,6 +40,22 @@ def quote_candidates(symbol: str, currency: str | None = "CAD") -> list[str]:
     return [yahoo, f"{yahoo}.TO"]
 
 
+def listing_currency(listing: str) -> str | None:
+    """The currency a Yahoo listing trades in, when its symbol settles it.
+
+    Only for prices stored before the quote's own currency was: a Canadian
+    suffix is CAD, a crypto pair names its currency, and a plain symbol is a US
+    listing. Anything else (London quotes in pence, an index) is not guessed.
+    """
+    sym = listing.strip().upper()
+    if is_canadian_listing(sym):
+        return "CAD"
+    if not sym or not all(c.isalnum() or c == "-" for c in sym):
+        return None
+    tail = sym.rsplit("-", 1)[1] if "-" in sym else ""
+    return tail if len(tail) == 3 and tail.isalpha() else "USD"
+
+
 def tmx_symbol(symbol: str) -> str:
     """TMX Money's form of a Yahoo TSX/TSX-V symbol: no suffix, class shares dotted."""
     sym = symbol.strip().upper()

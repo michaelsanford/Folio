@@ -23,20 +23,26 @@ from datetime import date, datetime, timedelta, timezone
 from urllib.parse import quote as url_quote
 
 import httpx
-from sqlalchemy import and_, func
+from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
+from app.core import clock
 from app.core.log_safety import safe
-from app.core.money import from_cents, to_cents
+from app.core.period_lock import PeriodClosedError, closed_through_year
 from app.models.account import Account, AccountType
-from app.models.investment import AssetClass, PriceQuote, QuoteSource, Security
+from app.models.investment import AssetClass, Holding, PriceQuote, QuoteSource, Security
 from app.services.investments.market_hours import (
     default_timezone,
     has_extended_hours,
     should_fetch,
     trading_date,
 )
-from app.services.investments.performance import load_holdings, value_holdings
+from app.services.investments.performance import (
+    holdings_on,
+    load_holdings,
+    quote_currency,
+    value_holdings,
+)
 from app.services.investments.securities import hidden_security_ids
 from app.services.investments.symbols import is_canadian_listing, quote_candidates, tmx_symbol
 from app.services.snapshots.balance_history import record_snapshot
@@ -107,9 +113,32 @@ def get_http_client() -> httpx.Client:
     return _http_client
 
 
-def revalue_accounts(db: Session, as_of: date | None = None) -> tuple[int, list[str]]:
-    """Revalues all investment accounts from their holdings' market value and records snapshots."""
-    accounts = db.query(Account).filter(Account.type.in_(INVESTMENT_ACCOUNT_TYPES)).all()
+def _past_day(db: Session, as_of: date | None) -> date | None:
+    """``as_of`` when it is a day before today, else None (now). Refuses a closed year."""
+    if as_of is None or as_of >= clock.today():
+        return None
+    closed = closed_through_year(db)
+    if closed is not None and as_of.year <= closed:
+        raise PeriodClosedError(closed)
+    return as_of
+
+
+def revalue_accounts(
+    db: Session, as_of: date | None = None, account_ids: list[str] | None = None
+) -> tuple[int, list[str]]:
+    """Revalues investment accounts (all, or ``account_ids``) from their holdings'
+    market value and records snapshots.
+
+    A past ``as_of`` only writes that day's snapshot, from what was held then,
+    and leaves the current balance alone. An account is skipped when nothing in
+    it was bought by that day, or a holdings import has replaced what was.
+    """
+    as_of = _past_day(db, as_of)
+    past = as_of is not None
+    query = db.query(Account).filter(Account.type.in_(INVESTMENT_ACCOUNT_TYPES))
+    if account_ids is not None:
+        query = query.filter(Account.id.in_(account_ids))
+    accounts = query.all()
     unpriced: list[str] = []
     revalued = 0
     if not accounts:
@@ -120,6 +149,9 @@ def revalue_accounts(db: Session, as_of: date | None = None) -> tuple[int, list[
     # number of queries, instead of a holdings query per account plus a price
     # query per holding.
     holdings = load_holdings(db, [a.id for a in accounts])
+    if past:
+        replaced = {h.account_id for h in holdings if any(lot.is_snapshot and lot.trade_date > as_of for lot in h.lots)}
+        holdings = [h for h in holdings_on(holdings, as_of) if h.lots and h.account_id not in replaced]
     valuations = value_holdings(db, holdings, as_of)
     by_account: dict[str, list[dict]] = {}
     for holding, valuation in zip(holdings, valuations):
@@ -134,12 +166,33 @@ def revalue_accounts(db: Session, as_of: date | None = None) -> tuple[int, list[
             total += valuation["market_value_cents"]
             if not valuation["is_priced"]:
                 unpriced.append(valuation["symbol"])
-        account.current_balance_cents = total
+        if not past:
+            account.current_balance_cents = total
         record_snapshot(db, account.id, total, as_of)
         revalued += 1
 
     db.commit()
     return revalued, sorted(set(unpriced))
+
+
+def revalue_changed_accounts(db: Session, account_ids: list[str]) -> None:
+    """Bring balances in line after holdings changed, and commit it all together.
+
+    An account left with no holdings is tracked by its transactions again.
+    """
+    from app.services.ledger.transactions import recalculate_account_balances
+
+    db.flush()
+    held = set(db.scalars(select(Holding.account_id).where(Holding.account_id.in_(account_ids)).distinct()))
+    recalculate_account_balances(db, [i for i in account_ids if i not in held], commit=False)
+    revalue_accounts(db, account_ids=list(held))
+
+
+def revalue_holders(db: Session, security_ids: set[str]) -> None:
+    """Revalue the accounts holding any of these securities, and commit."""
+    db.flush()
+    holders = db.scalars(select(Holding.account_id).where(Holding.security_id.in_(security_ids)).distinct())
+    revalue_accounts(db, account_ids=list(holders))
 
 
 def fetch_boc_usdcad_rate(timeout: float = PER_REQUEST_TIMEOUT_SECONDS, client: httpx.Client | None = None) -> float | None:
@@ -208,6 +261,21 @@ def _epoch(value) -> datetime | None:
         return None
 
 
+# Yahoo quotes some exchanges in a hundredth of the currency.
+_MINOR_UNITS = {"GBp": "GBP", "GBX": "GBP", "ZAc": "ZAR", "ILA": "ILS"}
+
+
+def _in_major_units(quote: Quote) -> Quote:
+    """London's 250.00 GBp is 2.50 GBP."""
+    major = _MINOR_UNITS.get(quote.currency or "")
+    if major is not None:
+        quote.currency = major
+        quote.price /= 100
+        if quote.previous_close is not None:
+            quote.previous_close /= 100
+    return quote
+
+
 def parse_yahoo_chart(symbol: str, data: dict) -> tuple[Quote | None, str | None]:
     """A Yahoo chart response -> Quote, marking pre/post-market prices as such."""
     chart = (data or {}).get("chart") or {}
@@ -251,10 +319,11 @@ def parse_yahoo_chart(symbol: str, data: dict) -> tuple[Quote | None, str | None
                     quote.session = session
                     # Change is measured against the regular session's last price.
                     quote.previous_close = regular
-                    quote.price = float(close)
+                    # Candles are 32-bit floats: drop the digits that are only noise.
+                    quote.price = float(f"{float(close):.7g}")
                     quote.quoted_at = _epoch(ts)
                     break
-    return quote, None
+    return _in_major_units(quote), None
 
 
 _TICKER_RE = re.compile(r"[A-Za-z0-9^][A-Za-z0-9.\-=^]{0,19}")
@@ -477,8 +546,11 @@ def update_quotes_for_securities(
     A security is skipped when its market is closed and its close is already
     recorded, when it was fetched within ``REFRESH_FLOOR``, or when today's
     price was typed in by hand. Every skip and failure is reported by symbol.
+    Quotes are always stored for the day they were quoted; ``as_of`` only
+    chooses the day that is revalued (see ``revalue_accounts``).
     """
     now = _aware(now) or datetime.now(timezone.utc)
+    as_of = _past_day(db, as_of)
     query = db.query(Security)
     if symbols is not None:
         clean = [s.strip().upper() for s in symbols if s.strip()]
@@ -549,7 +621,7 @@ def update_quotes_for_securities(
         if not sec.name and quote.name:
             sec.name = quote.name
 
-        quote_date = as_of or trading_date(quote.quoted_at, sec.exchange_timezone, now.date())
+        quote_date = trading_date(quote.quoted_at, sec.exchange_timezone, now.date())
         answered.append((sec, result, quote, quote_date))
 
     # The rows already stored for those (security, date) pairs, in one query.
@@ -573,18 +645,19 @@ def update_quotes_for_securities(
         if row is None:
             row = PriceQuote(security_id=sec.id, as_of_date=quote_date)
             db.add(row)
-        row.price_cents = to_cents(quote.price)
+        row.price = quote.price
+        row.currency = quote.currency.upper() if quote.currency else None
         row.source = quote.source
         row.session = quote.session
         row.quoted_at = quote.quoted_at
         row.fetched_at = now
-        row.previous_close_cents = to_cents(quote.previous_close) if quote.previous_close else None
+        row.previous_close = quote.previous_close or None
 
         updated.append({
             "symbol": sec.symbol,
             "listing": result.resolved_symbol,
-            "price": float(from_cents(row.price_cents)),
-            "currency": quote.currency or sec.currency or "CAD",
+            "price": float(row.price),
+            "currency": quote_currency(row, sec) or sec.currency or "CAD",
             "as_of_date": quote_date.isoformat(),
             "source": quote.source,
             "session": quote.session,

@@ -66,3 +66,19 @@ def household_amount_cents(amount_cents: int, currency: str | None, rates: Mappi
 def unconverted(currencies: Iterable[str | None], rates: Mapping[str, Decimal | float]) -> list[str]:
     """Foreign currencies in use that have no stored rate, sorted."""
     return sorted({c.upper() for c in currencies if not _is_home(c) and c.upper() not in rates})
+
+
+def rate_between(source: str, target: str, rates: Mapping[str, Decimal | float]) -> Decimal | None:
+    """How many units of ``target`` one unit of ``source`` buys, at the stored
+    rates; None when one of them has no stored rate."""
+    if source.upper() == target.upper():
+        return Decimal(1)
+
+    def to_home(currency: str) -> Decimal | None:
+        if _is_home(currency):
+            return Decimal(1)
+        rate = rates.get(currency.upper())
+        return Decimal(str(rate)) if rate else None
+
+    from_rate, to_rate = to_home(source), to_home(target)
+    return from_rate / to_rate if from_rate and to_rate else None

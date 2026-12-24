@@ -36,8 +36,10 @@ from app.services.fx import record_rate
 from app.services.investments.performance import (
     account_performance,
     holding_valuation,
+    holdings_on,
     load_holdings,
     monthly_return_history,
+    quote_currency,
     value_holdings,
 )
 from app.services.investments.quote_fetcher import (
@@ -45,6 +47,8 @@ from app.services.investments.quote_fetcher import (
     fetch_boc_usdcad_rate,
     lookup_listing,
     revalue_accounts,
+    revalue_changed_accounts,
+    revalue_holders,
     update_quotes_for_securities,
 )
 from app.services.investments.securities import (
@@ -68,17 +72,16 @@ def _require_investment_account(db: Session, account_id: str) -> Account:
 
 
 def _valuation_to_schema(v: dict) -> HoldingValuation:
-    price_cents = v["price_cents"]
-    prev_cents = v.get("previous_close_cents")
+    price, previous = v["price"], v["previous_close"]
     day_change = day_change_pct = None
-    if price_cents is not None and prev_cents:
-        day_change = float(from_cents(price_cents - prev_cents))
-        day_change_pct = round((price_cents - prev_cents) / prev_cents * 100.0, 2)
+    if price is not None and previous:
+        day_change = float(price - previous)
+        day_change_pct = round(float((price - previous) / previous) * 100.0, 2)
     return HoldingValuation(
         price_source=v.get("price_source"),
         price_session=v.get("price_session"),
         price_quoted_at=v.get("price_quoted_at"),
-        previous_close=float(from_cents(prev_cents)) if prev_cents else None,
+        previous_close=float(previous) if previous else None,
         day_change=day_change,
         day_change_pct=day_change_pct,
         quote_symbol=v.get("quote_symbol"),
@@ -92,7 +95,9 @@ def _valuation_to_schema(v: dict) -> HoldingValuation:
         market_value=float(from_cents(v["market_value_cents"])),
         unrealized_gain=float(from_cents(v["unrealized_gain_cents"])),
         unrealized_gain_pct=v["unrealized_gain_pct"],
-        price=float(from_cents(v["price_cents"])) if v["price_cents"] is not None else None,
+        price=float(price) if price is not None else None,
+        price_currency=v["price_currency"],
+        missing_rate=v["missing_rate"],
         price_as_of=v["price_as_of"],
         is_priced=v["is_priced"],
     )
@@ -125,7 +130,7 @@ def list_holdings(
     as_of: date | None = Query(None, description="Value the positions as at this date"),
     db: Session = Depends(get_db),
 ):
-    holdings = load_holdings(db, [account_id] if account_id else None)
+    holdings = holdings_on(load_holdings(db, [account_id] if account_id else None), as_of)
     # One batched price lookup for every position instead of one per holding.
     return [_valuation_to_schema(v) for v in value_holdings(db, holdings, as_of)]
 
@@ -154,23 +159,30 @@ def create_holding(payload: HoldingCreate, db: Session = Depends(get_db)):
                 quantity=lot_in.quantity,
                 cost_basis_cents=to_cents(lot_in.cost_basis),
                 fee_cents=to_cents(lot_in.fee),
+                is_snapshot=lot_in.is_snapshot,
             )
         )
 
     if payload.price is not None:
-        _record_price_with_holding(db, security, payload)
+        _record_price_with_holding(db, security, payload, account.currency)
 
-    db.commit()
+    if payload.price is not None:
+        revalue_holders(db, {security.id})  # this account, and any other sharing the price
+    else:
+        revalue_changed_accounts(db, [account.id])
     db.refresh(holding)
     return _valuation_to_schema(holding_valuation(db, holding))
 
 
-def _record_price_with_holding(db: Session, security: Security, payload: HoldingCreate) -> None:
+def _record_price_with_holding(
+    db: Session, security: Security, payload: HoldingCreate, account_currency: str
+) -> None:
     """Save the price chosen in the Add holding form as today's quote.
 
     A typed price is MANUAL and wins for the day, as on the prices form. A
     looked-up price keeps its source so a later refresh can update it, and
-    never replaces a price typed by hand earlier today.
+    never replaces a price typed by hand earlier today. A typed price without
+    a currency is in the account's.
     """
     today = clock.today()
     quote = (
@@ -185,15 +197,16 @@ def _record_price_with_holding(db: Session, security: Security, payload: Holding
         quote = PriceQuote(security_id=security.id, as_of_date=today)
         db.add(quote)
     if manual:
-        _set_manual_price(quote, payload.price)
+        _set_manual_price(quote, payload.price, payload.price_currency or account_currency)
         return
     now = datetime.now(timezone.utc)
-    quote.price_cents = to_cents(payload.price)
+    quote.price = payload.price
+    quote.currency = payload.price_currency
     quote.source = payload.price_source
     quote.session = payload.price_session
     quote.quoted_at = now
     quote.fetched_at = now
-    quote.previous_close_cents = None
+    quote.previous_close = None
 
 
 @router.delete("/holdings/{holding_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -201,21 +214,40 @@ def delete_holding(holding_id: str, db: Session = Depends(get_db)):
     holding = db.query(Holding).filter(Holding.id == holding_id).first()
     if not holding:
         raise HTTPException(status_code=404, detail="Holding not found")
+    account_id = holding.account_id
     db.delete(holding)
-    db.commit()
+    revalue_changed_accounts(db, [account_id])
     return None
 
 
 # ------------------------------------------------------------------------ prices
 
-def _set_manual_price(quote: PriceQuote, price) -> None:
-    """A typed price replaces a fetched one for that day and is never overwritten by a fetch."""
-    quote.price_cents = to_cents(price)
+def _set_manual_price(quote: PriceQuote, price, currency: str | None) -> None:
+    """A typed price replaces a fetched one for that day and is never overwritten by a fetch.
+
+    With no ``currency`` it counts in the currency of whichever account holds the security.
+    """
+    quote.price = price
+    quote.currency = currency
     quote.source = "MANUAL"
     quote.session = None
     quote.quoted_at = None
     quote.fetched_at = None
-    quote.previous_close_cents = None
+    quote.previous_close = None
+
+
+def _price_response(quote: PriceQuote, security: Security) -> PriceQuoteResponse:
+    return PriceQuoteResponse(
+        id=quote.id,
+        security_id=security.id,
+        symbol=security.symbol,
+        as_of_date=quote.as_of_date,
+        price=float(quote.price),
+        currency=quote_currency(quote, security),
+        source=quote.source,
+        session=quote.session,
+        quoted_at=quote.quoted_at,
+    )
 
 
 @router.post("/prices", response_model=PriceQuoteResponse, status_code=status.HTTP_201_CREATED)
@@ -231,17 +263,11 @@ def upsert_price(payload: PriceQuoteCreate, db: Session = Depends(get_db)):
     if quote is None:
         quote = PriceQuote(security_id=security.id, as_of_date=payload.as_of_date)
         db.add(quote)
-    _set_manual_price(quote, payload.price)
+    _set_manual_price(quote, payload.price, payload.currency)
 
-    db.commit()
+    revalue_holders(db, {security.id})
     db.refresh(quote)
-    return PriceQuoteResponse(
-        id=quote.id,
-        security_id=security.id,
-        symbol=security.symbol,
-        as_of_date=quote.as_of_date,
-        price=float(from_cents(quote.price_cents)),
-    )
+    return _price_response(quote, security)
 
 
 @router.post("/prices/bulk", response_model=list[PriceQuoteResponse])
@@ -267,18 +293,10 @@ def upsert_prices_bulk(payload: PriceQuoteBulkCreate, db: Session = Depends(get_
             quote = PriceQuote(security_id=security.id, as_of_date=item.as_of_date)
             db.add(quote)
             existing[(security.id, item.as_of_date)] = quote
-        _set_manual_price(quote, item.price)
+        _set_manual_price(quote, item.price, item.currency)
         db.flush()
-        results.append(
-            PriceQuoteResponse(
-                id=quote.id,
-                security_id=security.id,
-                symbol=security.symbol,
-                as_of_date=quote.as_of_date,
-                price=float(from_cents(quote.price_cents)),
-            )
-        )
-    db.commit()
+        results.append(_price_response(quote, security))
+    revalue_holders(db, {s.id for s in securities})
     return results
 
 
@@ -291,19 +309,7 @@ def list_prices(symbol: str | None = None, db: Session = Depends(get_db)):
     if hidden:
         query = query.filter(PriceQuote.security_id.notin_(hidden))
     quotes = query.order_by(PriceQuote.as_of_date.desc()).limit(500).all()
-    return [
-        PriceQuoteResponse(
-            id=q.id,
-            security_id=q.security_id,
-            symbol=q.security.symbol,
-            as_of_date=q.as_of_date,
-            price=float(from_cents(q.price_cents)),
-            source=q.source,
-            session=q.session,
-            quoted_at=q.quoted_at,
-        )
-        for q in quotes
-    ]
+    return [_price_response(q, q.security) for q in quotes]
 
 
 # ---------------------------------------------------------------------- activity
@@ -426,15 +432,17 @@ class RevalueResponse(BaseModel):
 
 @router.post("/revalue", response_model=RevalueResponse)
 def revalue_investment_accounts(
-    as_of: date | None = Query(None, description="Use prices at or before this date"),
+    as_of: date | None = Query(
+        None, description="A past date writes only that day's snapshot, at the prices and holdings of the time"
+    ),
     db: Session = Depends(get_db),
 ):
     """Set each INVESTMENT account balance from its holdings' market value.
 
     Writing the balance rather than deriving it on read means net worth, the
     sidebar total, and the balance snapshot series all pick up real position
-    values with no special-casing, and the figure stays stable until the user
-    enters new prices.
+    values with no special-casing, and the figure stays stable until a holding
+    or a price changes.
     """
     revalued, unpriced = revalue_accounts(db, as_of=as_of)
     return RevalueResponse(accounts_revalued=revalued, unpriced_holdings=unpriced)
@@ -473,7 +481,10 @@ class FxRateResponse(BaseModel):
 def fetch_automated_quotes(
     request: Request,
     payload: list[str] | dict | None = Body(None),
-    as_of: date | None = Query(None, description="Price quote date"),
+    as_of: date | None = Query(
+        None,
+        description="Revalue this past day instead of today; the quotes are stored under the day they were quoted",
+    ),
     db: Session = Depends(get_db),
 ):
     """Fetches automated market quotes for TSX/US tickers and Bank of Canada FX."""

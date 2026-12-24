@@ -34,7 +34,7 @@ WRITE_EXTERNAL = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idem
 def register_investment_tools(mcp: MCPServer) -> None:
     @mcp.tool(
         name="get_investment_portfolio",
-        description="List investment holdings, quantities, prices, market values, cost basis, and unrealized gains.",
+        description="List investment holdings, quantities, prices, market values, cost basis, and unrealized gains. price, previous_close and day_change are per unit in price_currency; every other amount is in the account's currency. When is_priced is false, market_value is the cost: there is no price, or no exchange rate for missing_rate.",
         annotations=READ_ONLY,
     )
     def get_investment_portfolio(account_id: str | None = None) -> list[dict[str, Any]]:
@@ -46,7 +46,7 @@ def register_investment_tools(mcp: MCPServer) -> None:
 
     @mcp.tool(
         name="get_investment_performance",
-        description="Get time-weighted return (TWR), money-weighted return (XIRR), contributions, and growth for an investment account.",
+        description="Get time-weighted return (TWR), money-weighted return (XIRR), contributions, and growth for an investment account. A return is null when the records don't show what the account held or was worth on a date it depends on.",
         annotations=READ_ONLY,
     )
     def get_investment_performance(account_id: str, as_of: str | None = None) -> dict[str, Any]:
@@ -152,9 +152,10 @@ def register_investment_tools(mcp: MCPServer) -> None:
             "call fails unless on_existing says what to do: 'add_lot' adds these units on top of the position "
             "(a new purchase; calling twice adds them twice); 'replace' sets the position to exactly this "
             "quantity and cost_basis, discarding its existing lots and their purchase history. Ask the user "
-            "which they mean. price, only if the user gave one, is saved as today's manual quote for that "
-            "security (shared by every account holding it). Records no investment activity and does not "
-            "update the account balance until quotes are refreshed (refresh_market_quotes). Requires mcp:write."
+            "which they mean. price, only if the user gave one, is the price of one unit in price_currency (default: "
+            "the account's currency); it is saved as today's manual quote for that "
+            "security (shared by every account holding it). cost_basis and fee are in the account's currency. "
+            "Updates the account balance; records no investment activity. Requires mcp:write."
         ),
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False),
     )
@@ -168,6 +169,7 @@ def register_investment_tools(mcp: MCPServer) -> None:
         name: str | None = None,
         asset_class: str | None = None,
         price: float | None = None,
+        price_currency: str | None = None,
         on_existing: Literal["error", "add_lot", "replace"] = "error",
     ) -> dict[str, Any]:
         def work():
@@ -183,10 +185,13 @@ def register_investment_tools(mcp: MCPServer) -> None:
                             quantity=Decimal(str(quantity)),
                             cost_basis=Decimal(str(cost_basis)),
                             fee=Decimal(str(fee)),
+                            # Without a date it says what is held today, not when it was bought.
+                            is_snapshot=trade_date is None,
                         )
                     ],
                     price=Decimal(str(price)) if price is not None else None,
                     price_source="MANUAL" if price is not None else None,
+                    price_currency=price_currency,
                 )
                 account = _require_investment_account(db, account_id)
                 security = find_security(db, payload.symbol, account.currency)
@@ -219,9 +224,9 @@ def register_investment_tools(mcp: MCPServer) -> None:
         name="delete_holding",
         description=(
             "Delete a holding and all its lots. Without confirm=true it only returns a preview of the holding "
-            "and changes nothing; show that to the user before confirming. Records no sale and does not update "
-            "the account balance until quotes are refreshed; after an account's last holding is deleted, "
-            "refreshing leaves its balance alone, so set it with upsert_account. Deleting requires mcp:write."
+            "and changes nothing; show that to the user before confirming. Records no sale. Updates the "
+            "account balance; once its last holding is deleted, the balance follows the account's "
+            "transactions again, so check it and set it with upsert_account if needed. Deleting requires mcp:write."
         ),
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False),
     )
