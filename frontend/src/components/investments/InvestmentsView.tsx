@@ -1223,6 +1223,13 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
             that was worth, when the period began or money moved. A holdings import, for example, doesn&rsquo;t say when
             each position was bought.
           </p>
+          {(performance.implied_contributions ?? 0) > 0 && (
+            <p className="mt-2 text-sm text-sub">
+              These returns count <Money value={performance.implied_contributions ?? 0} currency={currency} /> of
+              purchases as money you put in on the day you bought, because no contribution, sale or dividend on record
+              paid for them.
+            </p>
+          )}
           {returnsChartOptions && (
             <>
               <h3 className="mt-10 text-base font-semibold text-main">Returns by period</h3>

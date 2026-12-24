@@ -217,6 +217,19 @@ describe("summarizeRefresh", () => {
     expect(document.body.textContent).toContain("No exchange rate for USD yet, so XEQT.TO is shown at cost");
     expect(document.body.textContent).not.toContain("No price recorded for");
   });
+
+  it("says when purchases were counted as money put in, and only then", async () => {
+    const spy = vi.spyOn(api, "getPerformance").mockResolvedValue({ ...mockPerformance, implied_contributions: 6000 });
+    const { unmount } = renderWithTheme(<InvestmentsView accounts={[mockAccount]} onDataModified={vi.fn()} />);
+    await waitFor(() =>
+      expect(document.body.textContent).toMatch(/These returns count \$6,000\.00 of purchases as money you put in/),
+    );
+    unmount();
+    spy.mockResolvedValue(mockPerformance);
+    renderWithTheme(<InvestmentsView accounts={[mockAccount]} onDataModified={vi.fn()} />);
+    await screen.findByText(/A dash means/);
+    expect(document.body.textContent).not.toContain("These returns count");
+  });
 });
 
 describe("InvestmentsView accounts and typed numbers", () => {

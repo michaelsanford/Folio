@@ -255,7 +255,7 @@ Folio provides statutory tracking for Canadian tax-advantaged accounts:
   - **Time-Weighted Return (TWR)**: Measures investment selection performance independent of cash flow timing.
   - **Money-Weighted Return (MWR / XIRR)**: Measures your actual portfolio return including the timing and magnitude of your deposits and withdrawals.
   - Reported across 1M, 3M, YTD, 1Y, and all-time windows.
-  - Each date is valued with what the account held then: the lots bought by that day, less sales, plus the cash a contribution was before it was invested. A return shows as a dash when the records don't settle that: a purchase no contribution, sale or dividend paid for, a sale without its activity, no price on or before the date, or a position a holdings import dated to the export day. Periods starting after the gap are unaffected.
+  - Each date is valued with what the account held then: the lots bought by that day, less sales, plus the cash a contribution was before it was invested. A purchase that no recorded contribution, sale or dividend covers counts as money put in that day, so adding positions by hand is enough to get returns; the page says how much was counted that way. A return shows as a dash when the records don't settle it: contributed money that was never spent, a contribution dated just after the purchase it may have paid for, a sale without its activity, no price on or before the date, or a position a holdings import dated to the export day. Periods starting after the gap are unaffected.
 - **Capital vs. Growth Breakdown**:
   - Distinguishes cumulative net contributions from market appreciation.
 - **Holdings-First Layout and Charts**:

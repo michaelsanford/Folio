@@ -972,6 +972,8 @@ export interface PerformanceResponse {
   market_growth: number;
   holdings: HoldingValuation[];
   returns: Record<string, PeriodReturn>;
+  /** Purchases no recorded money covers, counted in the returns as money put in that day. */
+  implied_contributions?: number;
   unpriced_holdings: string[];
 }
 
