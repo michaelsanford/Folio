@@ -950,6 +950,15 @@ def delete_statement_file(file_id: str, db: Session = Depends(get_db)):
             open_period(db),
         )
 
+    # Two people can each have uploaded the same file; its copy is shared.
+    with unrestricted():
+        copy_in_use = (
+            db.query(StatementFile.id)
+            .filter(StatementFile.file_path == stmt_file.file_path, StatementFile.id != stmt_file.id)
+            .first()
+            is not None
+        )
+
     # Rebuild the target from the upload root and the stored basename, so a
     # tampered file_path row cannot reach outside the directory by construction
     # rather than only by validation. "../../etc/passwd" has basename
@@ -959,7 +968,7 @@ def delete_statement_file(file_id: str, db: Session = Depends(get_db)):
         stored = (upload_root / Path(stmt_file.file_path).name).resolve()
         # Second line of defence: symlinks resolve away, so a link planted in the
         # upload directory still cannot point the unlink somewhere else.
-        if stored.is_file() and stored.is_relative_to(upload_root):
+        if not copy_in_use and stored.is_file() and stored.is_relative_to(upload_root):
             stored.unlink()
     except (OSError, ValueError):
         # A missing or unreadable file should not block removing the record.
