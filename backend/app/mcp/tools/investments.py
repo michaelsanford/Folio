@@ -71,7 +71,7 @@ def register_investment_tools(mcp: MCPServer) -> None:
 
     @mcp.tool(
         name="record_investment_activity",
-        description="Record an investment activity (CONTRIBUTION, WITHDRAWAL, BUY, SELL, DIVIDEND, FEE, etc.). Requires mcp:write.",
+        description="Record an investment activity (CONTRIBUTION, WITHDRAWAL, BUY, SELL, DIVIDEND, or FEE). amount is signed: money into the account is positive (CONTRIBUTION, DIVIDEND, SELL), money out is negative (WITHDRAWAL, BUY, FEE). Requires mcp:write.",
         annotations=WRITE_SAFE,
     )
     def record_investment_activity(
@@ -121,15 +121,19 @@ def register_investment_tools(mcp: MCPServer) -> None:
             start = date.fromisoformat(start_date) if start_date else None
             end = date.fromisoformat(end_date) if end_date else None
             kind = InvestmentActivityType(activity_type.upper()) if activity_type else None
-            wanted = symbol.strip().upper() if symbol else None
             with mcp_db_session() as (db, _principal):
+                wanted = None
+                if symbol:
+                    # "XEQT" is stored as the listing it means, XEQT.TO.
+                    security = find_security(db, symbol)
+                    wanted = {symbol.strip().upper(), *([security.symbol] if security else [])}
                 rows = [
                     a
                     for a in api_list_activities(account_id=account_id, db=db)
                     if (start is None or a.trade_date >= start)
                     and (end is None or a.trade_date <= end)
                     and (kind is None or a.type == kind)
-                    and (wanted is None or a.symbol == wanted)
+                    and (wanted is None or a.symbol in wanted)
                 ]
             cap = max(1, min(limit, 500))
             return {
@@ -216,7 +220,8 @@ def register_investment_tools(mcp: MCPServer) -> None:
         description=(
             "Delete a holding and all its lots. Without confirm=true it only returns a preview of the holding "
             "and changes nothing; show that to the user before confirming. Records no sale and does not update "
-            "the account balance until quotes are refreshed. Deleting requires mcp:write."
+            "the account balance until quotes are refreshed; after an account's last holding is deleted, "
+            "refreshing leaves its balance alone, so set it with upsert_account. Deleting requires mcp:write."
         ),
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False),
     )
@@ -236,6 +241,7 @@ def register_investment_tools(mcp: MCPServer) -> None:
                     "cost_basis": float(from_cents(value["cost_basis_cents"])),
                     "market_value": float(from_cents(value["market_value_cents"])),
                     "lot_count": len(holding.lots),
+                    "is_last_holding": db.query(Holding).filter(Holding.account_id == holding.account_id).count() == 1,
                 }
                 if not confirm:
                     return {"deleted": False, "preview": summary}

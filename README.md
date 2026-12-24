@@ -786,7 +786,7 @@ Open **Your profile → AI & MCP** in Folio for copy-ready setup commands tailor
    claude mcp add --transport http folio https://<AppUrl>/mcp
    ```
 
-   Run `/mcp` inside Claude Code to sign in with Folio and approve access. Claude Code asks for read access only, so tick **Create and edit data** on the consent screen if it should also make changes. For a static Personal Access Token instead:
+   Run `/mcp` inside Claude Code to sign in with Folio and approve access. Claude Code asks for read access only, so tick **Create, edit and delete data** on the consent screen if it should also make changes. For a static Personal Access Token instead:
 
    ```bash
    claude mcp add --transport http folio https://<AppUrl>/mcp --header "Authorization: Bearer folio_pat_YOUR_TOKEN"

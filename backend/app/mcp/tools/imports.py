@@ -12,7 +12,6 @@ from sqlalchemy.orm import Session
 
 from app.api.ingestion import commit_ingestion_batch
 from app.core.actor import Actor
-from app.core.money import to_cents
 from app.core.period_lock import locked_before
 from app.mcp.context import mcp_db_session, run_mcp_tool
 from app.models.account import Account
@@ -21,6 +20,7 @@ from app.schemas.ingestion import IngestionCommitItem, IngestionCommitRequest, P
 from app.services.categorization.normalizer import normalize_payee
 from app.services.ingestion.deduplication import apply_possible_duplicates, check_existing_duplicates
 from app.services.ingestion.preview_common import HashSequencer
+from app.services.ledger.transactions import recalculate_account_balances
 
 # Re-sending a batch imports nothing new, so a retry is safe.
 IMPORT = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False)
@@ -69,7 +69,7 @@ def _row_problem(row: ImportRow, category_ids: set[str]) -> str | None:
         return "payee is required."
     if len(row.payee.strip()) > _MAX_PAYEE:
         return f"payee is longer than {_MAX_PAYEE} characters."
-    if not math.isfinite(row.amount) or abs(to_cents(row.amount)) > _MAX_CENTS:
+    if not math.isfinite(row.amount) or abs(row.amount) * 100 > _MAX_CENTS:
         return "amount is out of range."
     if row.notes and len(row.notes) > _MAX_NOTES:
         return f"notes are longer than {_MAX_NOTES} characters."
@@ -177,6 +177,10 @@ def _run_import(
         balance = result.new_account_balance
         for i in to_import:
             statuses[i] = "imported"
+    elif "duplicate" in statuses and not dry_run:
+        # An earlier call may have saved these rows and then failed before
+        # updating the balance, so a retry settles it (as a file import does).
+        balance = recalculate_account_balances(db, [account.id])[account.id]
 
     out: dict[str, Any] = {
         "dry_run": dry_run,

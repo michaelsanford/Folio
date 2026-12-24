@@ -25,7 +25,7 @@ from app.api.accounts import (
     update_loan_term as api_update_term,
 )
 from app.mcp.context import mcp_db_session, run_mcp_tool, serialize_value
-from app.models.account import AccountType, LoanCompounding, PaymentFrequency
+from app.models.account import Account, AccountType, LoanCompounding, PaymentFrequency
 from app.models.loan_term import PrepaymentType
 from app.schemas.account import AccountCreate, AccountResponse, AccountUpdate, AccountVisibility
 from app.schemas.loans import (
@@ -286,7 +286,9 @@ def register_account_tools(mcp: MCPServer) -> None:
             "then create. create needs balance_as_of_date, balance_as_of, interest_rate (percent), term_months, "
             "and either payment or amortization_months. update changes only the fields you pass and needs "
             "term_id, as does delete. update_account_balance=true also resets the account balance to the "
-            "term's balance checkpoint. list and renewal_draft are read-only; the rest require mcp:write."
+            "term's balance checkpoint (current term only). delete only previews the term until called with "
+            "confirm=true: show the user first. list, renewal_draft and previews are read-only; the rest "
+            "require mcp:write."
         ),
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False),
     )
@@ -306,9 +308,11 @@ def register_account_tools(mcp: MCPServer) -> None:
         term_months: int | None = None,
         amortization_months: int | None = None,
         update_account_balance: bool | None = None,
+        confirm: bool = False,
     ) -> dict[str, Any]:
         def work():
-            with mcp_db_session(write=action not in ("list", "renewal_draft")) as (db, principal):
+            reads_only = action in ("list", "renewal_draft") or (action == "delete" and not confirm)
+            with mcp_db_session(write=not reads_only) as (db, principal):
                 if action == "list":
                     terms = api_list_terms(account_id=account_id, db=db)
                     return {"terms": serialize_value(terms, schema=LoanTermResponse)}
@@ -316,6 +320,11 @@ def register_account_tools(mcp: MCPServer) -> None:
                     return {"renewal_draft": serialize_value(api_get_renewal_draft(account_id=account_id, db=db))}
                 if action in ("update", "delete") and not term_id:
                     raise ValueError(f"term_id is required to {action}.")
+                if action == "delete" and not confirm:
+                    term = next((t for t in api_list_terms(account_id=account_id, db=db) if t.id == term_id), None)
+                    if term is None:
+                        raise ValueError("Loan term not found")
+                    return {"deleted": False, "preview": serialize_value(term, schema=LoanTermResponse)}
                 if action == "delete":
                     api_delete_term(account_id=account_id, term_id=term_id, actor=principal.actor, db=db)
                     return {"deleted": True, "term_id": term_id}
@@ -339,6 +348,13 @@ def register_account_tools(mcp: MCPServer) -> None:
                     if v is not None
                 }
                 if action == "update":
+                    if update_account_balance:
+                        api_list_terms(account_id=account_id, db=db)  # 404/422 unless a visible term loan
+                        current = db.query(Account).filter(Account.id == account_id).one().current_term
+                        if current is None or current.id != term_id:
+                            raise ValueError(
+                                "update_account_balance only works on the loan's current term. Nothing was changed."
+                            )
                     term = api_update_term(
                         account_id=account_id,
                         term_id=term_id,

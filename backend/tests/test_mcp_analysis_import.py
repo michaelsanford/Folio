@@ -566,3 +566,26 @@ def test_batch_size_limit(home):
         account_id=home.joint, transactions=rows(MAX_IMPORT_ROWS), dry_run=False,
     )
     assert full["imported_count"] == MAX_IMPORT_ROWS
+
+
+def test_retry_after_a_late_failure_settles_the_balance(home):
+    """The rows were saved, but the call failed before the balance was updated."""
+    rows = [{"date": "2026-03-04", "payee": "CAFE", "amount": -50}]
+    ok(home.client, home.alex_token, "import_transactions",
+       account_id=home.joint, transactions=rows, dry_run=False)
+    home.db.expire_all()
+    home.db.get(Account, home.joint).current_balance = 0
+    home.db.commit()
+
+    retry = ok(home.client, home.alex_token, "import_transactions",
+               account_id=home.joint, transactions=rows, dry_run=False)
+    assert (retry["imported_count"], retry["skipped_duplicate_count"]) == (0, 1)
+    assert retry["account_balance"] == -50
+    home.db.expire_all()
+    assert home.db.get(Account, home.joint).current_balance == -50
+
+
+def test_an_absurd_amount_only_fails_its_own_row(home):
+    rows = [{"date": "2026-03-04", "payee": "OK", "amount": -5}, {"date": "2026-03-04", "payee": "HUGE", "amount": 1e30}]
+    out = ok(home.client, home.alex_token, "import_transactions", account_id=home.joint, transactions=rows)
+    assert [r["status"] for r in out["rows"]] == ["new", "invalid"]

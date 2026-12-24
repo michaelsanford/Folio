@@ -141,8 +141,25 @@ def test_loan_term_lifecycle_and_partial_update(env):
     listed = call("manage_loan_term", who="ro", account_id=loan, action="list")["terms"]
     assert [t["id"] for t in listed] == [created["id"]]
 
-    assert call("manage_loan_term", account_id=loan, action="delete", term_id=created["id"])["deleted"]
+    preview = call("manage_loan_term", who="ro", account_id=loan, action="delete", term_id=created["id"])
+    assert preview["deleted"] is False and preview["preview"]["id"] == created["id"]
+    assert len(_term_rows(db, accts["loan"])) == 1
+    deleted = call("manage_loan_term", account_id=loan, action="delete", term_id=created["id"], confirm=True)
+    assert deleted["deleted"] is True
     assert _term_rows(db, accts["loan"]) == []
+
+
+def test_resetting_the_balance_from_an_old_term_is_refused(env):
+    call, db, accts = env
+    loan = accts["loan"].id
+    old = call("manage_loan_term", account_id=loan, action="create",
+               **{**TERM, "start_date": "2021-01-01", "balance_as_of_date": "2021-01-01"})
+    call("manage_loan_term", account_id=loan, action="create", **TERM)
+
+    args = {"account_id": loan, "action": "update", "term_id": old["id"], "interest_rate": 1}
+    assert "current term" in call("manage_loan_term", update_account_balance=True, **args)["error"]
+    assert {t.interest_rate for t in _term_rows(db, accts["loan"])} == {4.5}
+    assert call("manage_loan_term", **args)["interest_rate"] == 1
 
 
 def test_loan_term_errors_and_read_only(env):
@@ -153,7 +170,7 @@ def test_loan_term_errors_and_read_only(env):
     for args in (
         {"action": "create", **TERM, "start_date": "2027-01-01", "balance_as_of_date": "2027-01-01"},
         {"action": "update", "term_id": term_id, "interest_rate": 1},
-        {"action": "delete", "term_id": term_id},
+        {"action": "delete", "term_id": term_id, "confirm": True},
     ):
         assert "read-only" in call("manage_loan_term", who="ro", account_id=loan, **args)["error"]
 
@@ -186,11 +203,13 @@ def test_loan_terms_of_hidden_accounts_are_unreachable(env, vis):
         {"action": "create", **TERM, "start_date": "2027-01-01", "balance_as_of_date": "2027-01-01"},
         {"action": "update", "term_id": term.id, "interest_rate": 1},
         {"action": "delete", "term_id": term.id},
+        {"action": "delete", "term_id": term.id, "confirm": True},
     ):
         assert "Account not found" in call("manage_loan_term", account_id=hidden.id, **args)["error"]
     # Nor through an account the caller can see.
-    res = call("manage_loan_term", account_id=accts["loan"].id, action="delete", term_id=term.id)
-    assert "Loan term not found" in res["error"]
+    for confirm in (False, True):
+        res = call("manage_loan_term", account_id=accts["loan"].id, action="delete", term_id=term.id, confirm=confirm)
+        assert "Loan term not found" in res["error"]
     [row] = _term_rows(db, hidden)
     assert row.interest_rate == 9.99
 
@@ -314,3 +333,13 @@ def test_list_investment_activities_filters_and_truncates(env):
     kinds = call("list_investment_activities", activity_type="contribution")
     assert kinds["total_count"] == 2
     assert call("list_investment_activities", symbol="NOPE")["total_count"] == 0
+
+
+def test_activity_filter_finds_the_listing_a_bare_ticker_means(env):
+    call, db, accts = env
+    db.add(Security(symbol="XEQT.TO", currency="CAD"))
+    db.commit()
+    call("record_investment_activity", account_id=accts["tfsa"].id, activity_type="BUY",
+         trade_date="2026-03-02", amount=-300, symbol="XEQT", quantity=10)
+    for symbol in ("XEQT", "xeqt.to"):
+        assert call("list_investment_activities", symbol=symbol)["total_count"] == 1

@@ -20,6 +20,7 @@ from app.models.household import HouseholdMember
 from app.models.period_closure import PeriodClosure
 from app.models.rule import CategorizationRule, RulePatternType
 from app.models.transaction import Transaction, TransactionSplit
+from app.services.categories.merge import HIDDEN_ACCOUNTS_NOTE
 from app.services.mcp.oauth_service import create_pat
 
 
@@ -231,20 +232,21 @@ def test_read_only_token_previews_but_cannot_write(mcp, db_session):
     assert _snapshot(db_session) == before
 
 
-def test_delete_category_preview_counts_hidden_accounts_without_exposing_them(mcp, db_session):
+def test_delete_category_preview_never_reveals_hidden_transactions(mcp, db_session):
     source, _target = _used_pair(db_session)
     _spend(db_session, _private_account(db_session), source, datetime(2026, 11, 3), "SECRET PAYEE")
     before = _snapshot(db_session)
 
-    preview = mcp.call("delete_category", category_id=source.id)
+    preview = mcp.call("delete_category", token=mcp.ro, category_id=source.id)
     assert preview == {
         "deleted": False,
         "category": {"id": source.id, "name": "Old Treats"},
-        "transactions": 1,
+        "transactions": 0,
         "categorization_rules": 1,
         "budget_lines": 2,
         "goals": 2,
         "blocked_by_closed_year": None,
+        "notes": [HIDDEN_ACCOUNTS_NOTE],
     }
     assert _snapshot(db_session) == before
 
@@ -266,14 +268,15 @@ def test_merge_moves_everything_including_hidden_transactions(mcp, db_session):
     preview = mcp.call("merge_categories", **args)
     assert preview == {
         "merged": False,
-        "source": {"id": source_id, "name": "Old Treats"},
-        "target": {"id": target_id, "name": "Treats"},
-        "transactions": 1,
+        "source": {"id": source_id, "name": "Old Treats", "is_budgeted": True, "is_rollover": False},
+        "target": {"id": target_id, "name": "Treats", "is_budgeted": True, "is_rollover": False},
+        "transactions": 0,
         "categorization_rules": 1,
         "budget_lines": 2,
         "goals": 2,
         "blocked_by_closed_year": None,
         "budget_lines_combined": 1,
+        "notes": [HIDDEN_ACCOUNTS_NOTE],
     }
     assert _snapshot(db_session) == before
 
@@ -310,8 +313,10 @@ def test_closed_years_block_delete_and_merge(mcp, db_session):
     before = _snapshot(db_session)
     args = {"source_category_id": source.id, "target_category_id": target.id}
 
-    assert mcp.call("delete_category", category_id=source.id)["blocked_by_closed_year"] == 2024
-    assert mcp.call("merge_categories", **args)["blocked_by_closed_year"] == 2024
+    # The preview does not hint at a transaction the caller cannot see...
+    assert mcp.call("delete_category", category_id=source.id)["blocked_by_closed_year"] is None
+    assert mcp.call("merge_categories", **args)["blocked_by_closed_year"] is None
+    # ...but the year is still protected.
     assert "can't be deleted" in mcp.fail("delete_category", category_id=source.id, confirm=True)
     assert "can't be merged" in mcp.fail("merge_categories", confirm=True, **args)
     assert _snapshot(db_session) == before
@@ -319,7 +324,7 @@ def test_closed_years_block_delete_and_merge(mcp, db_session):
 
 def test_built_in_category_preview_warns_it_can_return(mcp, db_session):
     groceries = db_session.query(Category).filter(Category.slug == "groceries").one()
-    assert "built-in" in mcp.call("delete_category", category_id=groceries.id)["note"]
+    assert "built-in" in mcp.call("delete_category", category_id=groceries.id)["notes"][-1]
 
 
 def test_remove_budget_item(mcp, db_session):
@@ -368,3 +373,23 @@ def test_copy_budget(mcp, db_session):
     count = db_session.query(Budget).count()
     assert "Nothing to copy" in mcp.fail("copy_budget", from_year=2030, from_month=1, to_year=2030, to_month=2)
     assert db_session.query(Budget).count() == count
+
+
+def test_previews_count_visible_transactions_and_show_a_visible_closed_year(mcp, db_session):
+    source, target = _used_pair(db_session)
+    _spend(db_session, _account(db_session), source, datetime(2024, 5, 1))
+    _close(db_session, 2024)
+
+    for preview in (
+        mcp.call("delete_category", category_id=source.id),
+        mcp.call("merge_categories", source_category_id=source.id, target_category_id=target.id),
+    ):
+        assert preview["transactions"] == 1
+        assert preview["blocked_by_closed_year"] == 2024
+
+
+def test_a_renamed_categorys_old_name_is_free_again(mcp, db_session):
+    first = mcp.call("create_category", name="Hobbies")
+    mcp.call("update_category", category_id=first["id"], name="Crafts")
+    assert mcp.call("create_category", name="Hobbies")["id"] != first["id"]
+    assert first["id"] in mcp.fail("create_category", name=" crafts ")

@@ -19,7 +19,12 @@ from app.core.category_style import DEFAULT_COLOR, DEFAULT_ICON, CategoryColor, 
 from app.mcp.context import mcp_db_session, run_mcp_tool
 from app.models.category import Category
 from app.schemas.category import CategoryCreate, CategoryResponse, CategoryUpdate
-from app.services.categories.merge import category_usage, merge_categories as merge, preview_merge
+from app.services.categories.merge import (
+    HIDDEN_ACCOUNTS_NOTE,
+    category_usage,
+    merge_categories as merge,
+    preview_merge,
+)
 
 WRITE_SAFE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
 WRITE_IDEMPOTENT = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False)
@@ -38,11 +43,18 @@ def _clean_name(name: str) -> str:
     return cleaned
 
 
-def _clashing(db: Session, name: str, *, slug: str | None = None, ignore_id: str | None = None) -> Category | None:
-    """Another category with this name (ignoring case and outer spaces) or slug."""
-    wanted = name.casefold()
+def _notes(category: Category) -> list[str]:
+    return [HIDDEN_ACCOUNTS_NOTE, *([_BUILT_IN_NOTE] if category.slug in _BUILT_IN_SLUGS else [])]
+
+
+def _clashing(db: Session, name: str, *, ignore_id: str | None = None) -> Category | None:
+    """Another category with this name, ignoring case, spacing and punctuation.
+
+    Compares current names: a stored slug keeps the name a category started with.
+    """
+    wanted = slugify(name)
     for category in db.query(Category).all():
-        if category.id != ignore_id and (category.name.strip().casefold() == wanted or category.slug == slug):
+        if category.id != ignore_id and slugify(category.name) == wanted:
             return category
     return None
 
@@ -78,7 +90,7 @@ def register_category_tools(mcp: MCPServer) -> None:
         def work():
             with mcp_db_session(write=True) as (db, _principal):
                 cleaned = _clean_name(name)
-                clash = _clashing(db, cleaned, slug=slugify(cleaned))
+                clash = _clashing(db, cleaned)
                 if clash is not None:
                     raise _already_exists(clash)
                 return api_create_category(
@@ -151,9 +163,11 @@ def register_category_tools(mcp: MCPServer) -> None:
             with mcp_db_session(write=confirm) as (db, _principal):
                 category = _existing(db, category_id)
                 usage = asdict(category_usage(db, category_id))
-                result = {"category": {"id": category.id, "name": category.name}, **usage}
-                if category.slug in _BUILT_IN_SLUGS:
-                    result["note"] = _BUILT_IN_NOTE
+                result = {
+                    "category": {"id": category.id, "name": category.name},
+                    **usage,
+                    "notes": _notes(category),
+                }
                 if confirm:
                     api_delete_category(category_id=category_id, db=db)
                 return {"deleted": confirm, **result}
@@ -164,7 +178,8 @@ def register_category_tools(mcp: MCPServer) -> None:
         name="merge_categories",
         description=(
             "Move a category's transactions, rules, budget lines (same-month amounts are added) and "
-            "goal exclusions into another of the same type, then delete it. Call with confirm=False to "
+            "goal exclusions into another of the same type, then delete it. The target keeps its own "
+            "is_budgeted and is_rollover; if they differ from the source's, point that out. Call with confirm=False to "
             "preview, show the user the counts, and only call with confirm=True (requires mcp:write) "
             "once they agree. This cannot be undone."
         ),
@@ -178,8 +193,7 @@ def register_category_tools(mcp: MCPServer) -> None:
         def work():
             with mcp_db_session(write=confirm) as (db, _principal):
                 result = preview_merge(db, source_category_id, target_category_id)
-                if _existing(db, source_category_id).slug in _BUILT_IN_SLUGS:
-                    result["note"] = _BUILT_IN_NOTE
+                result["notes"] = _notes(_existing(db, source_category_id))
                 if confirm:
                     merge(db, source_category_id, target_category_id)
                 return {"merged": confirm, **result}

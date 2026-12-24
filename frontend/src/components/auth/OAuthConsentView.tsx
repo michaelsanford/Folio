@@ -175,11 +175,11 @@ export const OAuthConsentView: React.FC<OAuthConsentViewProps> = ({ search, onCa
                   className={`min-w-0 ${context.can_grant_write ? "cursor-pointer" : ""}`}
                 >
                   <span className="block text-sm font-semibold text-main">
-                    Create and edit data (mcp:write)
+                    Create, edit and delete data (mcp:write)
                   </span>
                   <span className="block text-sm text-sub">
                     {context.can_grant_write
-                      ? "Add or edit transactions, categories, rules, budgets, goals, and quotes. Closed years and people management stay locked."
+                      ? "Add, edit or delete transactions, categories, rules, budgets, goals, loan terms, and holdings, and add or edit accounts. Closed years and people management stay locked."
                       : "Unavailable because your account is View only."}
                   </span>
                 </label>

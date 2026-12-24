@@ -4,9 +4,11 @@ Everything a category is referenced by: transaction splits, categorization
 rules, budget lines (each a foreign key) and goals' comma-separated excluded
 categories.
 
-Every function looks at the whole household (``unrestricted``): a change to a
-category reaches rows in accounts the person cannot see, so the counts must
-include them. Only counts leave this module, never the rows themselves.
+A merge reaches the whole household (``unrestricted``), rows in accounts the
+person cannot see included. The counts shown to them do not: comparing a
+household-wide count with their own search would reveal how many transactions
+someone else's private account holds. HIDDEN_ACCOUNTS_NOTE says so instead, and
+always, because showing it only when it applies would be the same leak.
 
 Budgets are not part of closed years (core/period_lock.py locks transactions
 and splits only), so budget lines of any month are moved.
@@ -29,6 +31,12 @@ from app.models.rule import CategorizationRule
 from app.models.transaction import Transaction, TransactionSplit
 
 
+HIDDEN_ACCOUNTS_NOTE = (
+    "Counts cover only what you can see. Any transactions with this category in other "
+    "people's private accounts change too."
+)
+
+
 @dataclass(frozen=True)
 class CategoryUsage:
     transactions: int
@@ -49,17 +57,19 @@ def _goals_excluding(db: Session, category_id: str) -> list[Goal]:
 
 
 def closed_year_using(db: Session, category_id: str) -> int | None:
-    """The closed year, if a transaction in a closed year uses the category."""
-    with unrestricted():
-        boundary = locked_before(db)
-        if boundary is None:
-            return None
-        locked = db.scalar(
-            select(TransactionSplit.id)
-            .join(Transaction, TransactionSplit.transaction_id == Transaction.id)
-            .where(TransactionSplit.category_id == category_id, Transaction.transaction_date < boundary)
-            .limit(1)
-        )
+    """The closed year, if a transaction in a closed year uses the category.
+
+    Sees what the caller's scope sees: enforce it inside ``unrestricted()``.
+    """
+    boundary = locked_before(db)
+    if boundary is None:
+        return None
+    locked = db.scalar(
+        select(TransactionSplit.id)
+        .join(Transaction, TransactionSplit.transaction_id == Transaction.id)
+        .where(TransactionSplit.category_id == category_id, Transaction.transaction_date < boundary)
+        .limit(1)
+    )
     return boundary.year - 1 if locked is not None else None
 
 
@@ -78,22 +88,31 @@ def closed_year_refusal(year: int, action: str) -> HTTPException:
 
 
 def category_usage(db: Session, category_id: str) -> CategoryUsage:
-    with unrestricted():
-        return CategoryUsage(
-            transactions=db.scalar(
-                select(func.count(func.distinct(TransactionSplit.transaction_id))).where(
-                    TransactionSplit.category_id == category_id
-                )
-            ),
-            categorization_rules=db.scalar(
-                select(func.count(CategorizationRule.id)).where(CategorizationRule.category_id == category_id)
-            ),
-            budget_lines=db.scalar(
-                select(func.count(BudgetItem.id)).where(BudgetItem.category_id == category_id)
-            ),
-            goals=len(_goals_excluding(db, category_id)),
-            blocked_by_closed_year=closed_year_using(db, category_id),
-        )
+    """What the person can see using the category (see the module docstring)."""
+    return CategoryUsage(
+        transactions=db.scalar(
+            select(func.count(func.distinct(Transaction.id)))
+            .join(TransactionSplit, TransactionSplit.transaction_id == Transaction.id)
+            .where(TransactionSplit.category_id == category_id)
+        ),
+        categorization_rules=db.scalar(
+            select(func.count(CategorizationRule.id)).where(CategorizationRule.category_id == category_id)
+        ),
+        budget_lines=db.scalar(
+            select(func.count(BudgetItem.id)).where(BudgetItem.category_id == category_id)
+        ),
+        goals=len(_goals_excluding(db, category_id)),
+        blocked_by_closed_year=closed_year_using(db, category_id),
+    )
+
+
+def _summary(category: Category) -> dict:
+    return {
+        "id": category.id,
+        "name": category.name,
+        "is_budgeted": category.is_budgeted,
+        "is_rollover": category.is_rollover,
+    }
 
 
 def _mergeable(db: Session, source_id: str, target_id: str) -> tuple[Category, Category]:
@@ -127,8 +146,8 @@ def preview_merge(db: Session, source_id: str, target_id: str) -> dict:
         .where(BudgetItem.category_id == source.id, target_item.category_id == target.id)
     )
     return {
-        "source": {"id": source.id, "name": source.name},
-        "target": {"id": target.id, "name": target.name},
+        "source": _summary(source),
+        "target": _summary(target),
         **asdict(category_usage(db, source.id)),
         "budget_lines_combined": combined,
     }
