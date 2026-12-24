@@ -56,6 +56,7 @@ from app.services.ingestion.account_detector import (
 from app.services.ingestion.csv_parser import _decode_csv_bytes, parse_csv_content
 from app.services.ingestion.holdings_parser import looks_like_holdings_export, parse_holdings_export
 from app.services.investments.holdings_import import (
+    MissingRateError,
     apply_holdings,
     cash_from_file,
     compare_holdings,
@@ -864,7 +865,7 @@ def commit_holdings_import(
                 created = True
 
         result = apply_holdings(
-            db, account, req.as_of_date, req.positions, req.cash_total, req.remove_holding_ids
+            db, account, req.as_of_date, req.positions, req.cash_total, req.remove_holding_ids, req.cash
         )
 
         stmt_file_id = (req.statement_file_id or "").strip()
@@ -876,6 +877,12 @@ def commit_holdings_import(
     except HTTPException:
         db.rollback()
         raise
+    except MissingRateError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"{exc} The file has amounts in that currency, so it can't be imported yet.",
+        ) from exc
     except DBAPIError as exc:
         db.rollback()
         if is_write_conflict(exc):

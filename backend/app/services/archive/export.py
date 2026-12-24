@@ -21,7 +21,18 @@ from alembic.runtime.migration import MigrationContext
 # serverless database's dialect ("auroradsql"); app.core.migrations no longer
 # loads it at import time, so register it here.
 importlib.import_module("app.core.dsql_alembic")
-from sqlalchemy import Column, Integer, MetaData, String, Table, create_engine, func, select, update
+from sqlalchemy import (
+    Column,
+    Integer,
+    MetaData,
+    String,
+    Table,
+    create_engine,
+    func,
+    inspect,
+    select,
+    update,
+)
 from sqlalchemy.orm import Session
 
 from app.core.archive_store import compress_file, decompress_file
@@ -88,7 +99,10 @@ def import_database(db: Session, src: Path) -> dict[str, int]:
             with engine.connect() as source:
                 links: list[tuple[str, str]] = []
                 for table in _tables():
-                    rows = [dict(r) for r in source.execute(select(table)).mappings()]
+                    # An export from an earlier release lacks the columns added since.
+                    exported = {c["name"] for c in inspect(source).get_columns(table.name)}
+                    columns = [c for c in table.c if c.name in exported]
+                    rows = [dict(r) for r in source.execute(select(*columns)).mappings()]
                     if TRANSFER_COLUMN in table.c:
                         # Self-references go in after every row exists.
                         links = [(r["id"], r[TRANSFER_COLUMN]) for r in rows if r.get(TRANSFER_COLUMN)]
