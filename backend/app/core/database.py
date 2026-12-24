@@ -14,6 +14,10 @@ ISOLATION_LEVEL = "REPEATABLE READ"
 # before that so a pooled connection is never cut mid-request.
 POOL_RECYCLE_SECONDS = 50 * 60
 
+# Database errors are logged with their statement; leave out the bound values,
+# which are payees, amounts and notes.
+HIDE_PARAMETERS = True
+
 
 def build_engine(url: str | None = None, **kwargs) -> Engine:
     """Engine for the configured database.
@@ -21,7 +25,12 @@ def build_engine(url: str | None = None, **kwargs) -> Engine:
     With DSQL_ENDPOINT set the engine signs in with short-lived IAM tokens
     through the DSQL connector; otherwise DATABASE_URL (local Postgres) is used.
     """
-    options = {"pool_pre_ping": True, "pool_recycle": POOL_RECYCLE_SECONDS, **kwargs}
+    options = {
+        "pool_pre_ping": True,
+        "pool_recycle": POOL_RECYCLE_SECONDS,
+        "hide_parameters": HIDE_PARAMETERS,
+        **kwargs,
+    }
     if url is None and settings.is_dsql:
         # One Lambda container serves one request at a time.
         options.setdefault("pool_size", 2)
@@ -44,6 +53,7 @@ def dsql_engine(user: str, application_name: str, **options) -> Engine:
     import certifi
     from aurora_dsql_sqlalchemy import create_dsql_engine
 
+    options.setdefault("hide_parameters", HIDE_PARAMETERS)
     return create_dsql_engine(
         host=settings.DSQL_ENDPOINT,
         user=user,

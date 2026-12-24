@@ -1,4 +1,6 @@
 """Write conflicts, request replay and bounded transactions."""
+import logging
+
 import psycopg
 import pytest
 from fastapi import FastAPI, Request
@@ -11,12 +13,14 @@ from sqlalchemy.orm import Session
 
 from app.api import ingestion as ingestion_api
 from app.core.batching import batched_commits, delete_in_batches
+from app.core.database import build_engine, dsql_engine
 from app.core.db_retry import (
     DbRetryMiddleware,
     is_write_conflict,
     retry_on_conflict,
     write_conflict_response,
 )
+from app.core.logging import JsonFormatter
 from app.models.account import Account, AccountType
 from app.models.transaction import Transaction, TransactionSplit
 from tests.conftest import engine
@@ -111,6 +115,37 @@ def test_retry_on_conflict_runs_the_step_again(db_session):
 
     assert retry_on_conflict(db_session, work) == "done"
     assert len(attempts) == 3
+
+
+def test_retry_on_conflict_refuses_a_bare_commit(db_session):
+    """Rolled-back changes are gone: committing again would save nothing and look fine."""
+    with pytest.raises(TypeError):
+        retry_on_conflict(db_session, db_session.commit)
+
+
+def test_database_errors_do_not_carry_or_log_the_saved_values(db_session, sample_checking_account):
+    with pytest.raises(DBAPIError) as caught:
+        db_session.add(
+            Transaction(transaction_date=None, account_id=sample_checking_account.id, raw_payee="Quillfeather Books", amount=-43.21)
+        )
+        db_session.flush()
+    assert "INSERT INTO transactions" in str(caught.value)
+    record = logging.LogRecord(
+        "folio", logging.ERROR, "", 0, "failed", None, (type(caught.value), caught.value, caught.value.__traceback__)
+    )
+    logged = JsonFormatter().format(record)
+    assert "null value in column" in logged
+    assert "Quillfeather" not in logged and "4321" not in logged
+
+
+def test_both_kinds_of_engine_hide_the_values(monkeypatch):
+    import aurora_dsql_sqlalchemy
+
+    assert build_engine("postgresql+psycopg://u:p@localhost/x").hide_parameters is True
+    seen = {}
+    monkeypatch.setattr(aurora_dsql_sqlalchemy, "create_dsql_engine", lambda **options: seen.update(options))
+    dsql_engine("someone", "folio-test")
+    assert seen["hide_parameters"] is True
 
 
 def _count_commits(db):

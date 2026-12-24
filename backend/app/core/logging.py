@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import importlib
+import re
 import sys
 import time
 import traceback
@@ -41,6 +42,9 @@ _RESERVED = set(vars(std_logging.LogRecord("", 0, "", 0, "", None, None))) | {"m
 _RESERVED.add("color_message")
 
 
+# Postgres repeats the row's values here ("Failing row contains (...)").
+_DB_ERROR_DETAIL = re.compile(r"^DETAIL:.*$", re.MULTILINE)
+
 _LAMBDA_LEVEL_NAMES = {"WARNING": "WARN", "CRITICAL": "FATAL"}
 
 
@@ -61,7 +65,8 @@ class JsonFormatter(std_logging.Formatter):
                 continue
             payload[key] = value
         if record.exc_info:
-            payload["exception"] = "".join(traceback.format_exception(*record.exc_info)).rstrip()
+            text = "".join(traceback.format_exception(*record.exc_info)).rstrip()
+            payload["exception"] = _DB_ERROR_DETAIL.sub("DETAIL:  [hidden]", text)
         elif record.stack_info:
             payload["stack"] = record.stack_info
         return json.dumps(payload, default=str)
