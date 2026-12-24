@@ -2,6 +2,7 @@ import React from "react";
 import { LogOut, Palette, PanelLeftClose, PanelLeftOpen, RefreshCw, Users, type LucideIcon } from "lucide-react";
 import { FolioMark } from "../common/FolioMark";
 import { Figures } from "../common/Figures";
+import { joinNaturally } from "../../utils/format";
 import { MemberAvatar, type MemberLike } from "../common/MemberName";
 
 export interface SidebarNavItem<Id extends string> {
@@ -20,6 +21,8 @@ export interface SidebarProps<Id extends string> {
   assets: number;
   /** Owed is positive; shown as a positive amount labelled Debt. */
   debt: number;
+  /** Currencies the totals leave out because no exchange rate is known yet. */
+  unconverted?: string[];
   /** You: avatar and name at the foot. */
   me: MemberLike;
   /** No household yet: the Household item reads "Add household". */
@@ -62,6 +65,7 @@ export function Sidebar<Id extends string>({
   netWorth,
   assets,
   debt,
+  unconverted = [],
   me,
   hasHousehold,
   onHousehold,
@@ -165,6 +169,11 @@ export function Sidebar<Id extends string>({
               { label: "Debt", value: debt, tone: "plain" },
             ]}
           />
+          {unconverted.length > 0 && (
+            <p className="mt-2 text-sm text-sub break-words">
+              Not included: {joinNaturally(unconverted)} (no exchange rate yet)
+            </p>
+          )}
         </div>
       )}
 

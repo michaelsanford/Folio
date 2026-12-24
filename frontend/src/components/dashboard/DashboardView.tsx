@@ -11,7 +11,7 @@ import { isAssetAccount } from "../../constants/canadianAccountTypes";
 import { useChartTheme } from "../../hooks/useChartTheme";
 import { useIsPhone } from "../../hooks/useMediaQuery";
 import { resolveCategoryColor } from "../../constants/categoryStyle";
-import { formatMoney, formatMoneyCompact, formatPercent, getDateLocale, escapeHtml } from "../../utils/format";
+import { formatMoney, formatMoneyCompact, formatPercent, getDateLocale, escapeHtml, joinNaturally } from "../../utils/format";
 import type { Account, DashboardAnalyticsResponse } from "../../types";
 import {
   loneText,
@@ -37,12 +37,6 @@ interface DashboardViewProps {
   error?: string | null;
   onRetry?: () => void;
 }
-
-/** "USD", "USD and EUR", "USD, EUR and GBP". */
-const listCodes = (codes: string[]): string =>
-  codes.length <= 1 ? codes.join("") : `${codes.slice(0, -1).join(", ")} and ${codes[codes.length - 1]}`;
-
-/** Currencies the server could not convert to CAD for lack of an exchange rate. */
 
 let measureCanvas: HTMLCanvasElement | undefined;
 /** Width in pixels of a chart label, so the chart can leave room for it. */
@@ -328,7 +322,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           />
           {unconverted.length > 0 && (
             <p className="mt-2 text-sm text-sub break-words">
-              Not included: balances in {listCodes(unconverted)} (no exchange rate yet).
+              Not included: balances in {joinNaturally(unconverted)} (no exchange rate yet).
             </p>
           )}
         </div>
@@ -522,7 +516,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         {acc.interest_rate ? <span>{acc.interest_rate}% APR</span> : null}
                         {acc.interest_rate && acc.credit_limit ? <span aria-hidden="true">·</span> : null}
                         {acc.credit_limit ? (
-                          <CreditUsage compact balance={acc.current_balance} limit={acc.credit_limit} />
+                          <CreditUsage compact balance={acc.current_balance} limit={acc.credit_limit} currency={acc.currency} />
                         ) : null}
                       </div>
                     ) : null}
@@ -531,6 +525,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <Money
                   value={isLiability ? Math.abs(acc.current_balance) : acc.current_balance}
                   tone={isLiability ? "plain" : "auto"}
+                  currency={acc.currency}
                   className="text-base text-right shrink-0"
                 />
               </li>

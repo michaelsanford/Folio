@@ -10,6 +10,7 @@ import type {
   BootstrapResponse,
   Category,
   DashboardAnalyticsResponse,
+  FxRates,
   HouseholdMember,
   PreferencesResponse,
   ServerLimits,
@@ -164,6 +165,7 @@ function AppContent() {
     }
   });
   const [limits, setLimits] = useState<ServerLimits>(DEFAULT_LIMITS);
+  const [fxRates, setFxRates] = useState<FxRates | undefined>(undefined);
   // Set after edits that change analytics; the dashboard refetches when next shown.
   const [isAnalyticsStale, setIsAnalyticsStale] = useState(false);
   // Accounts the dashboard leaves out; read through a ref so loaders stay stable.
@@ -272,6 +274,7 @@ function AppContent() {
     setAnalytics(data.analytics);
     setHouseholdMembers(data.household_members);
     setLimits({ ...DEFAULT_LIMITS, ...data.limits });
+    setFxRates(data.fx_rates);
     setSession(data.me, data.people, data.closed_through_year ?? null, !!data.mcp_enabled);
     setProfilePrefs((prev) => (prev === undefined ? (data.preferences ?? null) : prev));
     setIsAnalyticsStale(false);
@@ -471,6 +474,7 @@ function AppContent() {
           activeTab={activeTab}
           onTabChange={(tab) => setActiveTab(tab)}
           accounts={allAccounts}
+          fxRates={fxRates}
           householdMembers={householdMembers}
           onManageHousehold={() => setIsHouseholdModalOpen(true)}
           onSignOut={authStatus.auth_required ? handleSignOut : undefined}
@@ -609,6 +613,7 @@ function AppContent() {
               {!isLoading && activeTab === "accounts" && (
                 <AccountsManagerView
                   accounts={allAccounts}
+                  fxRates={fxRates}
                   householdMembers={householdMembers}
                   onAccountsModified={loadAllData}
                   onManageHousehold={() => setIsHouseholdModalOpen(true)}

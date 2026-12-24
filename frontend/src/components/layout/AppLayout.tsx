@@ -17,8 +17,8 @@ import {
   LogOut,
   RefreshCw,
 } from "lucide-react";
-import type { Account, HouseholdMember } from "../../types";
-import { isAssetAccount } from "../../constants/canadianAccountTypes";
+import type { Account, FxRates, HouseholdMember } from "../../types";
+import { householdTotals } from "../../utils/householdTotals";
 import { useTheme } from "../../context/ThemeContext";
 import { ThemePickerModal } from "../common/ThemePickerModal";
 import { FolioMark } from "../common/FolioMark";
@@ -44,6 +44,8 @@ interface AppLayoutProps {
   activeTab: NavTab;
   onTabChange: (tab: NavTab) => void;
   accounts: Account[];
+  /** Rates to the household currency, for the sidebar's totals. */
+  fxRates?: FxRates;
   householdMembers?: HouseholdMember[];
   onManageHousehold?: () => void;
   onSignOut?: () => void;
@@ -99,6 +101,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
   activeTab,
   onTabChange,
   accounts,
+  fxRates,
   householdMembers,
   onManageHousehold,
   onSignOut,
@@ -158,15 +161,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
   const formatPrefs = useFormatPrefs();
   const formatKey = JSON.stringify(formatPrefs);
 
-  const totalAssets = accounts
-    .filter((a) => isAssetAccount(a.type))
-    .reduce((sum, a) => sum + a.current_balance, 0);
-
-  const totalLiabilities = accounts
-    .filter((a) => !isAssetAccount(a.type))
-    .reduce((sum, a) => sum + a.current_balance, 0); // owed is positive; a credit is negative
-
-  const netWorth = totalAssets - totalLiabilities;
+  const totals = householdTotals(accounts, fxRates);
 
   const navItems = [
     { id: "dashboard" as NavTab, label: "Dashboard", icon: LayoutDashboard },
@@ -201,9 +196,10 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
         onNavigate={onTabChange}
         collapsed={sidebarCollapsed}
         onCollapsedChange={setSidebarCollapsed}
-        netWorth={netWorth}
-        assets={totalAssets}
-        debt={totalLiabilities}
+        netWorth={totals.netWorth}
+        assets={totals.assets}
+        debt={totals.debt}
+        unconverted={totals.unconverted}
         me={me}
         hasHousehold={(householdMembers?.length ?? 0) > 0}
         onHousehold={householdMembers ? onManageHousehold : undefined}

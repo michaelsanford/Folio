@@ -1009,7 +1009,7 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
             <option value="">Auto-detect from file</option>
             {accounts.map((acc) => (
               <option key={acc.id} value={acc.id}>
-                {acc.name} · {formatMoney(acc.current_balance)}
+                {acc.name} · {formatMoney(acc.current_balance, { currency: acc.currency })}
               </option>
             ))}
           </select>

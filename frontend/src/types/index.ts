@@ -39,8 +39,8 @@ export interface Account extends Attributed {
   id: string;
   name: string;
   type: AccountType;
-  institution?: string;
-  account_number_mask?: string;
+  institution?: string | null;
+  account_number_mask?: string | null;
   icon?: string | null;
   color?: string | null;
   currency: string;
@@ -49,7 +49,7 @@ export interface Account extends Attributed {
   balance_anchor_date?: string | null;
   credit_limit?: number;
   interest_rate?: number;
-  loan_origination_date?: string;
+  loan_origination_date?: string | null;
   loan_term_months?: number | null;
   loan_original_principal?: number | null;
   monthly_payment?: number | null;
@@ -313,6 +313,8 @@ export interface Budget {
   total_actual_expense: number;
   notes?: string | null;
   items: BudgetItem[];
+  /** Currencies left out of the actuals because no exchange rate is known yet. */
+  unconverted_currencies?: string[];
 }
 
 export interface DetectedAccountPreview {
@@ -644,7 +646,11 @@ export interface BootstrapResponse {
   mcp_enabled?: boolean;
   /** The caller's saved appearance settings (== GET /api/me/preferences). */
   preferences?: PreferencesResponse;
+  /** Household currency per unit of each currency; one without a known rate is absent. */
+  fx_rates?: FxRates;
 }
+
+export type FxRates = Record<string, number>;
 
 /** A row of `GET /api/periods`. */
 export interface YearClosure {
@@ -1055,6 +1061,8 @@ export interface EmergencyFundCalcResponse {
   excluded_category_ids: string[];
   category_breakdown: EmergencyCategoryBreakdown[];
   categories?: EmergencyCategoryBreakdown[];
+  /** Currencies left out because no exchange rate is known yet. */
+  unconverted_currencies?: string[];
 }
 
 export interface CraLimitInfo {
@@ -1062,6 +1070,9 @@ export interface CraLimitInfo {
   annual_limit: number;
   year_to_date_contributions: number;
   remaining_annual_room: number;
+  /** More than this year's amount went in; room carried forward may still cover it. */
+  exceeds_annual_amount?: boolean;
+  /** Over even with the most room anyone could have carried forward. */
   is_over_limit: boolean;
   lifetime_limit?: number | null;
   total_lifetime_contributions?: number | null;
@@ -1076,12 +1087,17 @@ export interface CraSummaryResponse {
   tfsa_annual_limit: number;
   fhsa_annual_limit: number;
   fhsa_lifetime_limit: number;
+  /** One person's limit times the people with such an account. */
+  tfsa_total_limit?: number;
+  fhsa_total_limit?: number;
   tfsa_contributed: number;
   tfsa_remaining_room: number;
   fhsa_contributed: number;
   fhsa_remaining_room: number;
   notes: string;
   limits?: CraLimitInfo[];
+  /** Currencies left out because no exchange rate is known yet. */
+  unconverted_currencies?: string[];
 }
 
 
@@ -1115,6 +1131,10 @@ export interface CashFlowForecastResponse {
   events: ForecastEvent[];
   /** Currencies left out because no exchange rate is known yet. */
   unconverted_currencies?: string[];
+  /** Complete months the everyday spending estimate averages; 0 means none yet. */
+  averaged_months?: number;
+  /** Loans whose payments could not be worked out and are missing here. */
+  loans_not_included?: string[];
 }
 
 /** Number format as stored server side (snake_case mirror of NumberFormatPrefs). */

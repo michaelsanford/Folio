@@ -3,7 +3,7 @@ import { render, screen, fireEvent, within } from "@testing-library/react";
 import React from "react";
 import { AppLayout } from "./AppLayout";
 import { ThemeProvider } from "../../context/ThemeContext";
-import type { Account, HouseholdMember } from "../../types";
+import type { Account, FxRates, HouseholdMember } from "../../types";
 import { mockViewport } from "../../test/viewport";
 
 const mockAccounts: Account[] = [
@@ -45,13 +45,16 @@ describe("AppLayout Collapsible Sidebar", () => {
     onManageHousehold?: () => void;
     onSignOut?: () => void;
     householdMembers?: HouseholdMember[];
+    accounts?: Account[];
+    fxRates?: FxRates;
   }) =>
     render(
       <ThemeProvider>
         <AppLayout
           activeTab="dashboard"
           onTabChange={props?.onTabChange ?? vi.fn()}
-          accounts={mockAccounts}
+          accounts={props?.accounts ?? mockAccounts}
+          fxRates={props?.fxRates}
           householdMembers={props?.householdMembers ?? mockMembers}
           onManageHousehold={props?.onManageHousehold ?? vi.fn()}
           onSignOut={props?.onSignOut}
@@ -78,6 +81,17 @@ describe("AppLayout Collapsible Sidebar", () => {
     const ledgerSvg = ledgerBtn.querySelector("svg");
     expect(ledgerSvg?.getAttribute("class")).toContain("w-5");
     expect(ledgerSvg?.getAttribute("class")).toContain("h-5");
+  });
+
+  it("converts foreign accounts in the totals and names a currency it can't", () => {
+    const foreign = (id: string, currency: string): Account => ({ ...mockAccounts[0], id, currency, current_balance: 1000 });
+    renderLayout({
+      accounts: [...mockAccounts, foreign("acc-usd", "USD"), foreign("acc-eur", "EUR")],
+      fxRates: { CAD: 1, USD: 1.4 },
+    });
+    const figures = screen.getByTestId("sidebar-figures");
+    expect(figures.querySelectorAll(".money")[0].textContent).toBe("$3,900");
+    expect(figures.textContent).toContain("Not included: EUR (no exchange rate yet)");
   });
 
   it("shows net worth, assets and debt as one decimal-aligned stack, debt as a positive amount", () => {

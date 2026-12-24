@@ -16,7 +16,9 @@ Response shape::
       "me":                MeResponse,                      # == GET /api/people/me
       "people":            [PersonSummary, ...],            # names for created_by / updated_by
       "closed_through_year": int | None,                    # transactions up to Dec 31 are locked
-      "preferences":       PreferencesResponse              # == GET /api/me/preferences
+      "preferences":       PreferencesResponse,             # == GET /api/me/preferences
+      "mcp_enabled":       bool,
+      "fx_rates":          {"CAD": 1.0, "USD": float, ...}, # household currency per unit; no entry = no rate yet
     }
 
 Preferences ride along so start-up is one request: a second request at the
@@ -43,6 +45,7 @@ from app.schemas.household import HouseholdMemberResponse
 from app.schemas.people import MeResponse, PersonSummary
 from app.schemas.preferences import PreferencesResponse
 from app.services.analytics.engine import get_dashboard_analytics
+from app.services.fx import load_rates
 
 router = APIRouter(tags=["Bootstrap"])
 
@@ -62,6 +65,7 @@ class BootstrapResponse(BaseModel):
     closed_through_year: int | None = None
     preferences: PreferencesResponse
     mcp_enabled: bool = True
+    fx_rates: dict[str, float] = {}
 
 
 @router.get("/bootstrap", response_model=BootstrapResponse)
@@ -92,4 +96,5 @@ def get_bootstrap(
         "closed_through_year": closed_through_year(db),
         "preferences": preferences_for(db, actor.user_key),
         "mcp_enabled": settings.FOLIO_MCP_ENABLED,
+        "fx_rates": {settings.DEFAULT_CURRENCY.upper(): 1.0, **load_rates(db)},
     }

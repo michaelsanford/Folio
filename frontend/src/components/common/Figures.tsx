@@ -6,6 +6,7 @@ export interface FigureItem {
   value: number;
   signed?: boolean;
   tone?: MoneyTone;
+  currency?: string;
   suffix?: MoneySuffix;
   /** The figure the stack is about: label in text-primary, semibold. */
   strong?: boolean;
@@ -36,7 +37,7 @@ export const Figures: React.FC<FiguresProps> = ({ items, cents = true, className
           {item.label}
         </dt>
         <dd className="m-0 text-right">
-          <Money value={item.value} signed={item.signed} tone={item.tone} suffix={item.suffix} cents={cents} />
+          <Money value={item.value} signed={item.signed} tone={item.tone} currency={item.currency} suffix={item.suffix} cents={cents} />
         </dd>
       </div>
     ))}
