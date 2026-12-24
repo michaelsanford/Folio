@@ -6,14 +6,17 @@
     Validates prerequisites and parameters, builds the ARM64 container image with Docker BuildKit
     (attestations disabled for Lambda manifest compatibility), deploys the CloudFormation stack
     (CloudFront + Lambda Function URL + Aurora DSQL database + S3 archive bucket + optional
-    Cognito), migrates and seeds the database, applies an ECR lifecycle policy to the image
+    Cognito), migrates and seeds the database (before the new version goes live), applies an ECR lifecycle policy to the image
     repository, and optionally invites an owner or household user in the invite-only Cognito
     User Pool.
 
-    The database schema is changed only here, never by the running app: after `sam deploy` the
-    script runs `python -m app.cli migrate` from this machine (uv, backend/), signed in to the
-    database as its admin role with your AWS credentials. It also creates the app's own
-    database role and maps it to the function's IAM role.
+    The database schema is changed only here, never by the running app: the script runs
+    `python -m app.cli migrate` from this machine (uv, backend/), signed in to the database as
+    its admin role with your AWS credentials. It also creates the app's own database role and
+    maps it to the function's IAM role. An existing stack is migrated before `sam deploy`, while
+    the current version keeps serving; if that fails, nothing is deployed and running the same
+    command again continues where it stopped. On a first deploy the database does not exist yet,
+    so it is migrated right after `sam deploy`.
 
     Settings persist per environment. The merged CloudFormation parameter overrides, stack name
     and region are written to samconfig.toml under [<Environment>.deploy.parameters] and the
@@ -390,6 +393,28 @@ function Get-StackOutputMap {
     return $map
 }
 
+function Get-ExistingStackOutputMap {
+    <#
+        .SYNOPSIS
+        Outputs of the deployed stack, or $null when there is no stack yet.
+    #>
+    param ([string]$Name, [string]$AwsRegion)
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $probeRaw = & aws cloudformation describe-stacks --stack-name "$Name" --region "$AwsRegion" --output json 2>&1
+        $probeCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+    if ($probeCode -eq 0) { return Get-StackOutputMap -Name $Name -AwsRegion $AwsRegion }
+    $probeText = ($probeRaw | ForEach-Object { $_.ToString() }) -join "`n"
+    if ($probeText -match "does not exist") { return $null }
+    # Any other failure must not pass for a first deploy: that would skip the
+    # migration that has to run before the new version goes live.
+    throw "Could not read stack '$Name'. Nothing was changed.`n$probeText"
+}
+
 function Get-EcrRepositoryFromImageUri {
     # 123456789012.dkr.ecr.ca-central-1.amazonaws.com/repo/name@sha256:abc  -> repo/name
     # 123456789012.dkr.ecr.ca-central-1.amazonaws.com/repo/name:tag         -> repo/name
@@ -693,34 +718,51 @@ try {
         return
     }
 
+    # $null on a first deploy.
+    $CurrentOutputs = Get-ExistingStackOutputMap -Name $StackName -AwsRegion $Region
+    $ExistingPoolId = if ($CurrentOutputs) { $CurrentOutputs["CognitoUserPoolId"] } else { $null }
+    if ($ExistingPoolId -eq "None") { $ExistingPoolId = $null }
+
     # CloudFormation cannot express passkeys as MFA (MULTI_FACTOR_WITH_USER_VERIFICATION),
     # so any update or rollback of the user pool tries to reset it and Cognito refuses
     # while passkeys are a first sign-in factor, leaving the stack in UPDATE_ROLLBACK_FAILED.
-    # -PausePasskey pauses passkey sign-in for the update; step 5 turns it back on (and the
-    # finally block does if the deploy fails). Without it, stop before changing anything if
-    # this deploy would change the user pool.
-    aws cloudformation describe-stacks --stack-name "$StackName" --region "$Region" --output json 2>$null | Out-Null
-    if ($LASTEXITCODE -eq 0) {
-        $ExistingPoolId = (Get-StackOutputMap -Name $StackName -AwsRegion $Region)["CognitoUserPoolId"]
-        if ($ExistingPoolId -and $ExistingPoolId -ne "None") {
-            if ($PausePasskey) {
-                if ($PSCmdlet.ShouldProcess("Cognito user pool '$ExistingPoolId'", "Pause passkey sign-in for the stack update")) {
-                    $SuspendedRpId = (& uv run --directory (Join-Path $PSScriptRoot "backend") --quiet python -m app.cli suspend-passkey-sign-in `
-                        --user-pool-id "$ExistingPoolId" --region "$Region" | Select-Object -Last 1)
-                    if ($LASTEXITCODE -ne 0) {
-                        throw "Could not pause passkey sign-in on '$ExistingPoolId' before the stack update."
-                    }
-                    $SuspendedPoolId = $ExistingPoolId
-                }
-            } else {
-                & uv run --directory (Join-Path $PSScriptRoot "backend") --quiet python -m app.cli user-pool-changed `
-                    --template (Join-Path $PSScriptRoot "template.yaml") --stack-name "$StackName" --region "$Region" | Out-Null
-                if ($LASTEXITCODE -eq 10) {
-                    throw "This deploy changes the Cognito user pool, which fails while passkeys are on. Nothing was changed. Rerun with -PausePasskey."
-                } elseif ($LASTEXITCODE -ne 0) {
-                    throw "Could not check whether this deploy changes the Cognito user pool. Nothing was changed. Rerun with -PausePasskey to deploy anyway."
-                }
+    # Without -PausePasskey, stop before changing anything if this deploy would change the
+    # user pool.
+    if ($ExistingPoolId -and -not $PausePasskey) {
+        & uv run --directory (Join-Path $PSScriptRoot "backend") --quiet python -m app.cli user-pool-changed `
+            --template (Join-Path $PSScriptRoot "template.yaml") --stack-name "$StackName" --region "$Region" | Out-Null
+        if ($LASTEXITCODE -eq 10) {
+            throw "This deploy changes the Cognito user pool, which fails while passkeys are on. Nothing was changed. Rerun with -PausePasskey."
+        } elseif ($LASTEXITCODE -ne 0) {
+            throw "Could not check whether this deploy changes the Cognito user pool. Nothing was changed. Rerun with -PausePasskey to deploy anyway."
+        }
+    }
+
+    # Migrate while the current version still serves: new instances refuse to start on an
+    # older schema, and `sam deploy` sends traffic to them at once. The current version runs
+    # on the newer schema (revisions only add; see README, Database Migrations).
+    $MigratedEndpoint = $null
+    $MigratedRoleArn = $null
+    if ($CurrentOutputs -and $CurrentOutputs["DatabaseEndpoint"]) {
+        try {
+            Invoke-DatabaseMigration -Endpoint $CurrentOutputs["DatabaseEndpoint"] -AppRoleArn $CurrentOutputs["FunctionRoleArn"] -AwsRegion $Region
+        } catch {
+            throw "$($_.Exception.Message) Nothing was deployed: the current version is still live. Fix the cause shown above and run the same command again; the migration continues where it stopped."
+        }
+        $MigratedEndpoint = $CurrentOutputs["DatabaseEndpoint"]
+        $MigratedRoleArn = $CurrentOutputs["FunctionRoleArn"]
+    }
+
+    # -PausePasskey pauses passkey sign-in for the update only, so after the migration;
+    # step 5 turns it back on (and the finally block does if the deploy fails).
+    if ($ExistingPoolId -and $PausePasskey) {
+        if ($PSCmdlet.ShouldProcess("Cognito user pool '$ExistingPoolId'", "Pause passkey sign-in for the stack update")) {
+            $SuspendedRpId = (& uv run --directory (Join-Path $PSScriptRoot "backend") --quiet python -m app.cli suspend-passkey-sign-in `
+                --user-pool-id "$ExistingPoolId" --region "$Region" | Select-Object -Last 1)
+            if ($LASTEXITCODE -ne 0) {
+                throw "Could not pause passkey sign-in on '$ExistingPoolId' before the stack update."
             }
+            $SuspendedPoolId = $ExistingPoolId
         }
     }
 
@@ -734,7 +776,11 @@ try {
     $DeploySucceeded = $true
 
     $OutputsMap = Get-StackOutputMap -Name $StackName -AwsRegion $Region
-    Invoke-DatabaseMigration -Endpoint $OutputsMap["DatabaseEndpoint"] -AppRoleArn $OutputsMap["FunctionRoleArn"] -AwsRegion $Region
+    # First deploy, or the update replaced the database or the function's role: the new
+    # version cannot use the database until it is migrated and its role is mapped.
+    if (-not $MigratedEndpoint -or $OutputsMap["DatabaseEndpoint"] -ne $MigratedEndpoint -or $OutputsMap["FunctionRoleArn"] -ne $MigratedRoleArn) {
+        Invoke-DatabaseMigration -Endpoint $OutputsMap["DatabaseEndpoint"] -AppRoleArn $OutputsMap["FunctionRoleArn"] -AwsRegion $Region
+    }
     $AppUrl = $OutputsMap["AppUrl"]
     $FunctionName = $OutputsMap["FunctionName"]
     $VaultBucket = $OutputsMap["S3VaultBucket"]
