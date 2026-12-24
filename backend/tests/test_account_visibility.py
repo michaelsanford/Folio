@@ -72,6 +72,15 @@ def test_household_totals_count_totals_only_accounts_but_not_private_ones(as_per
     assert blair["current_net_worth"] == pytest.approx(1100.0)
 
 
+def test_start_up_payload_has_the_dashboards_totals_and_nothing_more(as_person, household):
+    blair = as_person("blair-sub", "blair@example.com")
+    body = blair.get("/api/bootstrap").json()
+    assert body["analytics"] == blair.get("/api/analytics/dashboard").json()
+    assert body["analytics"]["current_net_worth"] == pytest.approx(1100.0)
+    assert body["accounts"] == blair.get("/api/accounts").json()
+    assert {a["name"] for a in body["accounts"]} == {"Joint", "Alex’s account"}
+
+
 def test_only_owners_change_who_sees_an_account(as_person, household):
     blair = as_person("blair-sub", "blair@example.com")
     res = blair.put(f"/api/accounts/{household['Joint']}", json={"visibility": "PRIVATE"})

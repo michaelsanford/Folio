@@ -35,6 +35,7 @@ from app.core.actor import Actor, authorize
 from app.core.config import settings
 from app.core.period_lock import closed_through_year
 from app.core.database import get_db
+from app.core.visibility import totals_scope
 from app.schemas.account import AccountResponse
 from app.schemas.analytics import DashboardAnalyticsResponse
 from app.schemas.category import CategoryResponse
@@ -73,13 +74,17 @@ def get_bootstrap(
 ):
     # Arguments are passed explicitly: called directly, a parameter whose
     # default is a FastAPI Query(...) marker would receive the marker itself.
+    # Same as GET /analytics/dashboard with no year/month (current month): sums
+    # only, so accounts others share as "totals only" count too. The rest of
+    # this response names accounts and stays in the detail scope.
+    with totals_scope():
+        analytics = get_dashboard_analytics(db, None, None, exclude_account_ids=exclude_account_id)
     # A plain dict: FastAPI validates it against BootstrapResponse with
     # from_attributes, exactly as each individual route serializes ORM rows.
     return {
         "accounts": list_accounts(is_active=None, account_type=None, owner_member_id=None, db=db),
         "categories": list_categories(db=db),
-        # Same as GET /analytics/dashboard with no year/month (current month).
-        "analytics": get_dashboard_analytics(db, None, None, exclude_account_ids=exclude_account_id),
+        "analytics": analytics,
         "household_members": list_household_members(db=db),
         "limits": {"max_upload_mb": settings.MAX_UPLOAD_MB},
         "me": me_response(actor),
