@@ -45,7 +45,8 @@ def run_alone(connection: Connection, execute: Callable[[], Any]) -> Any:
     transaction open around a whole revision.
     """
     dbapi_connection = connection.connection.dbapi_connection
-    for attempt in range(1, MAX_ATTEMPTS + 1):
+    attempt = 1
+    while True:
         try:
             result = execute()
             dbapi_connection.commit()
@@ -54,10 +55,11 @@ def run_alone(connection: Connection, execute: Callable[[], Any]) -> Any:
             if not is_write_conflict(exc):
                 raise
             dbapi_connection.rollback()
-            if attempt == MAX_ATTEMPTS:
+            if attempt >= MAX_ATTEMPTS:
                 raise
-            logger.info("Schema step conflicted with another change; retrying (attempt %d)", attempt + 1)
             delay = min(RETRY_BASE_SECONDS * 2 ** (attempt - 1), RETRY_MAX_SECONDS)
+            attempt += 1
+            logger.info("Schema step conflicted with another change; retrying (attempt %d)", attempt)
             time.sleep(delay * (0.5 + random.random()))  # noqa: S311 - jitter
 
 
