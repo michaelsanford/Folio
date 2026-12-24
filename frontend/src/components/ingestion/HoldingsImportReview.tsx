@@ -13,7 +13,7 @@ import { api, errorMessage } from "../../services/api";
 import { formatDate, formatMoney, formatNumber } from "../../utils/format";
 import { Money } from "../common/Money";
 import { isInvestmentAccount } from "../../constants/canadianAccountTypes";
-import { type AccountResolutionDraft, DestinationSelect, DiscardPrompt, NewAccountFields } from "./AccountDraftFields";
+import { type AccountResolutionDraft, DestinationSelect, DiscardPrompt, NewAccountFields, newClientId } from "./AccountDraftFields";
 import {
   checkboxClass,
   pageStack,
@@ -88,6 +88,7 @@ export const HoldingsImportReview: React.FC<HoldingsImportReviewProps> = ({
   const [draft, setDraft] = useState<AccountResolutionDraft>(() => ({
     mode: det.matched_account_id ? "existing" : "create",
     existing_account_id: det.matched_account_id || "",
+    client_account_id: newClientId(),
     name: det.suggested_name,
     type: det.suggested_type,
     institution: det.institution || "",
@@ -173,6 +174,7 @@ export const HoldingsImportReview: React.FC<HoldingsImportReviewProps> = ({
           }
         : {
             source_account_key: det.source_account_key,
+            client_account_id: draft.client_account_id,
             name: draft.name.trim(),
             type: draft.type,
             institution: draft.institution.trim() || null,

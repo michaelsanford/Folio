@@ -180,4 +180,36 @@ describe("Holdings review cancel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Discard" }));
     expect(screen.queryByText("Positions")).toBeNull();
   });
+
+  it("starts the second file of a batch from its own destination and cash", async () => {
+    const other = { ...detected, matched_account_id: null, matched_account_name: null, suggested_name: "Example RRSP" };
+    // Same name and no file id, as two exports of the same day can have.
+    const first = { ...preview, file_id: null };
+    const second: IngestionPreviewResponse = {
+      ...first,
+      detected_accounts: [other],
+      holdings: { ...preview.holdings!, account: other, cash_total: 7, missing: [] },
+    };
+    vi.mocked(api.uploadStatementPreview).mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+    vi.mocked(api.commitHoldingsImport).mockResolvedValue({
+      account_id: "acc-tfsa", account_name: "RBC TFSA", account_type: "TFSA", created: false,
+      added_count: 0, updated_count: 1, unchanged_count: 1, removed_count: 0, cash_total: 114,
+      new_account_balance: 894,
+    });
+    const { container } = render(
+      <IngestionWorkspace accounts={[tfsa]} categories={[]} onCommitSuccess={vi.fn()} />
+    );
+    fireEvent.change(container.querySelector('input[type="file"]') as HTMLInputElement, {
+      target: { files: [new File(["x"], "h.csv"), new File(["y"], "h.csv")] },
+    });
+    await screen.findByText("Positions");
+    fireEvent.click(screen.getByRole("button", { name: /Import holdings/ }));
+
+    await screen.findByText("New account");
+    fireEvent.click(screen.getByRole("button", { name: /Import holdings/ }));
+    await waitFor(() => expect(api.commitHoldingsImport).toHaveBeenCalledTimes(2));
+    const [one, two] = vi.mocked(api.commitHoldingsImport).mock.calls.map(([req]) => req);
+    expect([one.account.existing_account_id, one.cash_total]).toEqual(["acc-tfsa", 114]);
+    expect([two.account.existing_account_id, two.account.name, two.cash_total]).toEqual([undefined, "Example RRSP", 7]);
+  });
 });
