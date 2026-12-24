@@ -20,5 +20,7 @@ class HouseholdMember(Base):
 
     # Relationships
     accounts = relationship("Account", secondary="account_owners", back_populates="owners")
-    transactions = relationship("Transaction", back_populates="assigned_member")
+    # Deleting a member never touches their transactions through the ORM (there
+    # can be thousands, some in closed years): api/household.py clears them.
+    transactions = relationship("Transaction", back_populates="assigned_member", passive_deletes="all")
     goals = relationship("Goal", back_populates="owner_member")

@@ -81,7 +81,7 @@ def _filters(
             raise ValueError("Transfer categories are neither income nor spending, so they are never counted here.")
         conditions.append(TransactionSplit.category_id == category_id)
     if member_id == UNASSIGNED:
-        conditions.append(Transaction.assigned_member_id.is_(None))
+        conditions.append(Transaction.is_unassigned())
     elif member_id is not None:
         if db.get(HouseholdMember, member_id) is None:
             raise ValueError("Household member not found.")
@@ -145,7 +145,8 @@ def analyze_spending(
             rows = grouped(Account.id.label("key"), Account.name.label("label"))
         elif group_by == "member":
             rows = grouped(
-                Transaction.assigned_member_id.label("key"),
+                # The member's own id: empty when the assigned member no longer exists.
+                HouseholdMember.id.label("key"),
                 HouseholdMember.name.label("label"),
                 with_members=True,
             )

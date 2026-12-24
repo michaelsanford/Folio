@@ -2,9 +2,15 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import exists, func, select
 from sqlalchemy.orm import Session
 from app.core.actor import Actor, authorize, require_owner
+from app.core.batching import update_in_batches
 from app.core.database import get_db
+from app.core.period_lock import open_period
+from app.core.visibility import unrestricted
 from app.models.account import account_owners
+from app.models.app_user import AppUser
+from app.models.goal import Goal
 from app.models.household import HouseholdMember
+from app.models.transaction import Transaction
 from app.schemas.household import (
     HouseholdMemberCreate,
     HouseholdMemberUpdate,
@@ -87,6 +93,14 @@ def delete_household_member(
     _owner: Actor = Depends(require_owner),
     db: Session = Depends(get_db),
 ):
+    """Delete a member. Their accounts, goals and transactions stay.
+
+    Transactions assigned to them become unassigned, in accounts the caller
+    can't see too, in bounded batches (each committed: running it again after
+    a failure finishes the job). Those in a closed year are left as they were;
+    readers treat an id with no member behind it as unassigned. A sign-in
+    linked to them is unlinked, not removed.
+    """
     member = db.query(HouseholdMember).filter(HouseholdMember.id == member_id).first()
     if not member:
         raise HTTPException(status_code=404, detail="Household member not found")
@@ -110,6 +124,17 @@ def delete_household_member(
                 "message": "This person still owns accounts. Give those accounts another owner first.",
             },
         )
+
+    with unrestricted():
+        update_in_batches(
+            db,
+            Transaction,
+            {"assigned_member_id": None},
+            Transaction.assigned_member_id == member_id,
+            open_period(db),
+        )
+    db.query(AppUser).filter(AppUser.member_id == member_id).update({AppUser.member_id: None})
+    db.query(Goal).filter(Goal.owner_member_id == member_id).update({Goal.owner_member_id: None})
 
     # Their accounts stay; only the ownership links go (explicitly, rather
     # than relying on the database's ON DELETE actions).
