@@ -414,7 +414,7 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
           {/* Action Row */}
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="min-w-0 flex-1 basis-60 text-base text-sub">
-              Rules run in priority order, starting from 1, when statements are imported
+              When statements are imported, your own rules run first, then the built-in ones, each in priority order starting from 1
             </div>
             <button type="button" onClick={() => setIsModalOpen(true)} className={`${primaryButton} shrink-0`}>
               <Plus className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" /> New rule
@@ -1053,6 +1053,7 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
               <label htmlFor={`${uid}-type`} className={fieldLabel}>Match type</label>
               <select
                 id={`${uid}-type`}
+                aria-describedby={newRule.pattern_type === "CONTAINS" ? `${uid}-type-hint` : undefined}
                 value={newRule.pattern_type}
                 onChange={(e) =>
                   setNewRule({ ...newRule, pattern_type: e.target.value as RulePatternType })
@@ -1064,6 +1065,11 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
                 <option value="STARTS_WITH">{PATTERN_TYPE_LABELS.STARTS_WITH}</option>
                 <option value="REGEX">{PATTERN_TYPE_LABELS.REGEX}</option>
               </select>
+              {newRule.pattern_type === "CONTAINS" && (
+                <p id={`${uid}-type-hint`} className="mt-1 text-sm text-sub">
+                  Matches from the start of a word: ESSO finds ESSO1234, not ESPRESSO
+                </p>
+              )}
             </div>
 
             <div>

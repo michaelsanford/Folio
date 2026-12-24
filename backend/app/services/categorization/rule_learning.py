@@ -12,7 +12,9 @@ from app.core.visibility import unrestricted
 from app.models.account import Account, AccountVisibility
 from app.models.category import Category
 from app.models.rule import CategorizationRule, RulePatternType
-from app.services.categorization.generic_payees import extract_learnable_pattern
+from app.services.categorization.default_rules import is_built_in
+from app.services.categorization.generic_payees import extract_learnable_pattern, is_generic_bank_payee
+from app.services.categorization.rules_engine import CompiledRules, load_active_rules
 
 
 def _non_household_account_ids(db: Session, account_ids: set[str]) -> set[str]:
@@ -150,6 +152,19 @@ def _insert_learned_rules(
     return placed
 
 
+def _built_in_covers(rules: CompiledRules, raw_payee: str, category_id: str, account_id: str | None) -> bool:
+    """True when a built-in rule already gives this payee this category.
+
+    Accepting that suggestion teaches nothing, and a rule learned from it would
+    outrank the built-in ones: METRO learned from a grocery bill must not
+    decide GAZ METRO. A generic bank label is classified by its notes instead.
+    """
+    if is_generic_bank_payee(raw_payee):
+        return False
+    rule = rules.first_match(raw_payee, None, account_id)
+    return rule is not None and rule.category_id == category_id and is_built_in(rule)
+
+
 def auto_learn_rule(
     db: Session,
     raw_payee: str,
@@ -193,6 +208,8 @@ def auto_learn_rule(
         return None
 
     pattern, norm = extracted
+    if _built_in_covers(CompiledRules(load_active_rules(db)), raw_payee, category_id, account_id):
+        return None
 
     existing_rule = _learned_rule_for(db, pattern)
     if existing_rule is not None:
@@ -230,6 +247,7 @@ def auto_learn_rules_bulk(
     blocked = _non_household_account_ids(
         db, {v[3] for v in learned.values() if len(v) == 4 and v[3] is not None}
     )
+    rules = CompiledRules(load_active_rules(db))
     entries: list[tuple[str, str, str]] = []
     for key, val in learned.items():
         raw_payee = key[0] if isinstance(key, tuple) else key
@@ -249,6 +267,8 @@ def auto_learn_rules_bulk(
         if not extracted:
             continue
         pattern, norm = extracted
+        if _built_in_covers(rules, raw_payee, category_id, account_id):
+            continue
         entries.append((category_id, pattern, norm))
 
     if not entries:

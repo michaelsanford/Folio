@@ -1,5 +1,6 @@
 """Compiled rule matching picks exactly the rule the former one-by-one loop picked."""
 import random
+import re
 
 from app.core.money import to_cents
 from app.models.category import Category
@@ -20,8 +21,19 @@ EXACT, CONTAINS, STARTS, REGEX = (
 )
 
 
+def _contains_as_word(text, literal):
+    """The CONTAINS rule spelled as a regex: a word start before the literal,
+    and for a short one a word end after it (a plural S or a glued COM aside)."""
+    if not literal:
+        return True
+    letter = r"[^\W\d_]"
+    before = rf"(?<!{letter})" if literal[0].isalpha() else ""
+    after = rf"(?:S|COM)?(?!{letter})" if len(literal) <= 5 and literal[-1].isalpha() else ""
+    return re.search(before + re.escape(literal) + after, text) is not None
+
+
 def _reference_first_match(rules, raw_payee, amount=None, account_id=None):
-    """The former per-rule loop of evaluate_rules, kept as the oracle."""
+    """The per-rule loop evaluate_rules once was, kept as the oracle."""
     target_text = raw_payee.upper().strip()
     abs_cents = abs(to_cents(amount)) if amount is not None else None
     for rule in rules:
@@ -36,7 +48,7 @@ def _reference_first_match(rules, raw_payee, amount=None, account_id=None):
         if rule.pattern_type == EXACT:
             is_match = target_text == rule_pattern
         elif rule.pattern_type == CONTAINS:
-            is_match = rule_pattern in target_text
+            is_match = _contains_as_word(target_text, rule_pattern)
         elif rule.pattern_type == STARTS:
             is_match = target_text.startswith(rule_pattern)
         elif rule.pattern_type == REGEX:
@@ -91,6 +103,7 @@ PAYEES = [
     "prêt hypothécaire",
     "Remboursement prêt hypothécaire",
     "PRET HYPOTHECAIRE",
+    "Straße 5",
     "Königsstraße 5",
     "Café Olimpico",
     "CAFE DEPOT",
@@ -141,7 +154,7 @@ def test_compiled_rules_match_reference_on_hand_picked_rules():
     compiled = CompiledRules(rules)
     assert compiled.first_match("PRÊT HYPOTHÉCAIRE", 1500, None).pattern == "prêt hypothécaire"
     assert compiled.first_match("PRÊT HYPOTHÉCAIRE", None, None).id == "rule-903"
-    assert compiled.first_match("Königsstraße 5", None, None).pattern == "STRASSE"
+    assert compiled.first_match("Straße 5", None, None).pattern == "STRASSE"
     assert compiled.first_match("AMZN Mktp CA", 10000, None).id == "rule-901"
     assert compiled.first_match("shell", 1000, "acct-b").id == "rule-902"
 

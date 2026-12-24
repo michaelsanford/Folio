@@ -75,6 +75,9 @@ flowchart TD
 
 - **Tier 1 — Deterministic Rules Engine**:
   - Evaluates user-defined and default rules using `EXACT`, `STARTS_WITH`, `CONTAINS`, and safe bounded `REGEX` pattern matching across both merchant payees and bank memo/notes (`Description 2`).
+  - Your own rules, written or learned, run before the built-in ones, so correcting a payee sticks. Within each group the priority decides (1 first).
+  - `CONTAINS` matches from the start of a word: `ESSO` matches `ESSO1234` but not `CAFE ESPRESSO`. A pattern of five characters or fewer must also end the word (`MOBIL` does not match `MOBILE`), apart from a plural `S` or a glued `COM`. To match inside a word, use `REGEX`.
+  - A learned pattern always comes from the statement's own wording. Accepting what a built-in rule suggested learns nothing new.
   - Prioritized by numeric rank (lower number = higher priority).
   - Matches execute in $< 1\text{ ms}$ with **100% confidence**.
   - Seeded with North American and Canadian merchant & banking patterns (transfers, Interac e-Transfers, mortgages, auto loans, credit card payments, municipal bills, bank rebates/interest, Costco, Loblaws, Metro, Hydro-Québec, Bell, Rogers, SAQ, LCBO, Petro-Canada, Tim Hortons, etc.).

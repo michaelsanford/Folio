@@ -139,7 +139,8 @@ def test_batch_categorize_query_count_is_flat(client, db_session):
     assert resp.json()["updated_count"] == 40
     selects = [s for s in statements if s.lstrip().upper().startswith("SELECT")]
     # +1: the closed-year boundary (one query, shared with the flush check).
-    assert len(selects) <= 9, selects
+    # +1: the active rules (learning skips what a built-in rule already covers).
+    assert len(selects) <= 10, selects
     assert db_session.query(CategorizationRule).filter(CategorizationRule.pattern.like("SHOP%")).count() == 40
 
 
