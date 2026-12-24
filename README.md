@@ -138,7 +138,7 @@ Folio is architected for Canadian legal, tax, and banking realities:
 - **Starting Balances That Survive Imports**:
   - Enter an account's balance with the day it is for (Accounts > edit > balance and "As of date"), such as the closing balance on a statement or today's balance on your bank's site. The balance is that amount plus every transaction dated after that day, so importing only part of an account's history no longer leaves it at the sum of those rows. Transactions on or before that day, imported earlier or later, are taken as already in it.
     - Example: you enter $2,000.00 as of March 31. A $50 purchase dated April 2 takes it to $1,950.00, whether you import it now or next month. A purchase dated March 20 changes nothing: it is taken as already in the $2,000.00.
-- Without a date the balance is the sum of all the account's transactions. A term loan's balance follows its current term's checkpoint (the amount owing on its "as of" date, adjusted for later payments and interest). An investment account that has holdings is valued from them (quantity times the latest price), not from its transactions: imports and edits leave its balance alone, and only a price refresh or a change to the holdings moves it. The anchor is not a transaction, so it never counts as income or spending.
+- Without a date the balance is the sum of all the account's transactions. A term loan's balance follows its current term's checkpoint (the amount owing on its "as of" date, adjusted for later payments and interest). An investment account that has holdings is valued from them (quantity times the latest price), not from its transactions: statement imports and edits leave its balance alone, and only a price refresh, a typed price or a change to the holdings moves it, right away. Deleting its last holding makes it follow its transactions again. The anchor is not a transaction, so it never counts as income or spending.
   - Migration `0007` anchors term loans to their latest checkpoint, and accounts that have a balance but no transactions to that balance as of the day it runs.
 
 - **Liability Balances Are the Amount Owed**:
@@ -236,17 +236,18 @@ Folio provides statutory tracking for Canadian tax-advantaged accounts:
 
 - **Holdings, Lots & Cost Basis**:
   - Individual purchase lot tracking with cost basis and disposal accounting.
-  - Fractional-share precision (`Numeric(28, 8)`) for modern brokers and crypto.
-  - **Add holding** looks up the symbol as you type (`XEQT` → `XEQT.TO`). It fills in the security's name and today's price, and shows the market value (quantity × price). You can type over either one. The price is saved with the holding, so the holding is valued straight away. A looked-up price keeps its source, so a later quote refresh updates it. A price you typed counts as entered by hand: refreshes leave it alone for that day.
+  - Fractional-share precision (`Numeric(28, 8)`) for modern brokers and crypto. Prices per unit keep eight decimals too (`Numeric(20, 8)`): a value is the exact price times the quantity, rounded to the cent once, and a price under a dollar is shown with the decimals it needs.
+  - **Currencies**: every price keeps the currency it was quoted in, and is shown in it. Market value, cost basis and gains are in the account's currency: a US listing in a CAD account, or a Canadian one in a USD account, is converted at the latest stored rate. Folio keeps only the latest rate, so past values, and the returns worked out from them, use it too. Without a rate, the holding is shown at cost and says so. A price you type is in the account's currency (in **Add holding**, in the currency of the listing found, which the form names).
+  - **Add holding** looks up the symbol as you type (`XEQT` → `XEQT.TO`). It fills in the security's name and today's price, and shows the market value (quantity × price). You can type over either one. The price is saved with the holding, so the holding and the account's balance are valued straight away. A looked-up price keeps its source, so a later quote refresh updates it. A price you typed counts as entered by hand: refreshes leave it alone for that day.
 - **Import Holdings from a Broker Export**:
   - On **Import** (or **Investments → Import holdings**), drop a broker holdings export, such as an RBC Direct Investing *Holdings* CSV. Folio recognises it as a snapshot of one account, not a list of transactions.
   - **Matching the account:** the account is matched to an existing investment or registered account by the last four digits of its number. If none matches, the preview proposes a new account with the type taken from the file (TFSA, RRSP, RESP, and so on). Only investment and registered accounts can be chosen.
   - **The preview shows:**
     - each position as **New**, **Changed** (with the quantity before), or **Unchanged**;
     - the uninvested cash, with other currencies converted at the file's own exchange rate;
-    - the total Folio will value the account at, next to the file's own total. Folio keeps prices to the cent, so a sub-cent price can leave a small difference.
+    - the total Folio will value the account at, next to the file's own total. Positions in another currency are listed in it and converted in the total at the file's rate.
   - **What the import does:**
-    - It sets each position to the file's quantity and book cost. An unchanged position keeps its lots and their purchase dates. A changed one gets a single lot dated the export day.
+    - It sets each position to the file's quantity and book cost. An unchanged position keeps its lots and their purchase dates. A changed one gets a single lot dated the export day. A position in another currency has its book cost converted once, at the file's exchange rate (or the stored one); without either, the import is refused.
     - The file's last prices are recorded for that day. A price you typed in, or one already fetched for the day, is kept. Later quote refreshes take over from the imported prices.
     - Cash becomes a **Cash** position valued at face value. It is never quoted.
   - Positions Folio holds that the file doesn't list (for example ones you sold) are shown separately. They are removed only if you tick them.
@@ -254,6 +255,7 @@ Folio provides statutory tracking for Canadian tax-advantaged accounts:
   - **Time-Weighted Return (TWR)**: Measures investment selection performance independent of cash flow timing.
   - **Money-Weighted Return (MWR / XIRR)**: Measures your actual portfolio return including the timing and magnitude of your deposits and withdrawals.
   - Reported across 1M, 3M, YTD, 1Y, and all-time windows.
+  - Each date is valued with what the account held then: the lots bought by that day, less sales, plus the cash a contribution was before it was invested. A return shows as a dash when the records don't settle that: a purchase no contribution, sale or dividend paid for, a sale without its activity, no price on or before the date, or a position a holdings import dated to the export day. Periods starting after the gap are unaffected.
 - **Capital vs. Growth Breakdown**:
   - Distinguishes cumulative net contributions from market appreciation.
 - **Holdings-First Layout and Charts**:

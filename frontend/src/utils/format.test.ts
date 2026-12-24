@@ -4,6 +4,7 @@ import {
   FORMAT_PRESETS,
   escapeHtml,
   formatMoney,
+  priceDecimals,
   moneyParts,
   formatMoneyCompact,
   formatNumber,
@@ -231,5 +232,18 @@ describe("formatDate", () => {
   it("is empty for a missing or invalid date", () => {
     expect(formatDate(null)).toBe("");
     expect(formatDate("not a date")).toBe("");
+  });
+});
+
+describe("priceDecimals", () => {
+  it.each([
+    [142.5, "$142.50"],
+    [14.0237, "$14.02"],
+    [0.045, "$0.045"],
+    [0.5, "$0.50"],
+    [0.00001234, "$0.0000123"],
+    [0, "$0.00"],
+  ])("shows %s as %s", (price, shown) => {
+    expect(formatMoney(price, { decimals: priceDecimals(price) })).toBe(shown);
   });
 });

@@ -146,6 +146,7 @@ export const HoldingsImportReview: React.FC<HoldingsImportReviewProps> = ({
   );
   const difference =
     comparison.file_total != null ? Math.round((comparison.import_total - comparison.file_total) * 100) / 100 : null;
+  const missingRates = comparison.missing_rates ?? [];
   const accountLabel =
     draft.mode === "existing"
       ? investmentAccounts.find((a) => a.id === draft.existing_account_id)?.name || det.suggested_name
@@ -189,6 +190,7 @@ export const HoldingsImportReview: React.FC<HoldingsImportReviewProps> = ({
         as_of_date: holdings.as_of_date,
         positions: commitPositions,
         cash_total: comparison.cash_total,
+        cash: holdings.cash,
         remove_holding_ids: comparison.missing.filter((m) => removeIds.has(m.holding_id)).map((m) => m.holding_id),
       });
       const parts: string[] = [];
@@ -237,7 +239,7 @@ export const HoldingsImportReview: React.FC<HoldingsImportReviewProps> = ({
           <button
             type="button"
             onClick={handleCommit}
-            disabled={isCommitting || isComparing}
+            disabled={isCommitting || isComparing || missingRates.length > 0}
             className={`flex-1 sm:flex-none ${primaryButton}`}
           >
             {isCommitting ? (
@@ -308,12 +310,12 @@ export const HoldingsImportReview: React.FC<HoldingsImportReviewProps> = ({
             <li key={p.symbol} className="py-3 space-y-1">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-mono text-base text-main break-all">{p.symbol}</span>
-                <Money value={p.market_value} currency={currency} className="text-base text-main" />
+                <Money value={p.market_value} currency={p.currency} className="text-base text-main" />
               </div>
               {p.name && <div className="text-sm text-sub break-words">{p.name}</div>}
               <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-sub">
                 <span className="tabular-nums">
-                  {quantityText(p.quantity)} units · cost {money(p.book_cost)}
+                  {quantityText(p.quantity)} units · cost {formatMoney(p.book_cost, { currency: p.currency })}
                 </span>
                 <StatusChip position={p} />
               </div>
@@ -341,15 +343,15 @@ export const HoldingsImportReview: React.FC<HoldingsImportReviewProps> = ({
                 <td className="px-4 py-2 text-sub break-words">
                   {p.name}
                   <div className="lg:hidden text-sm text-sub tabular-nums">
-                    {quantityText(p.quantity)} units · cost {money(p.book_cost)}
+                    {quantityText(p.quantity)} units · cost {formatMoney(p.book_cost, { currency: p.currency })}
                   </div>
                 </td>
                 <td className="hidden lg:table-cell px-4 py-2 text-right tabular-nums text-main">{quantityText(p.quantity)}</td>
                 <td className="hidden lg:table-cell px-4 py-2 text-right text-sub">
-                  <Money value={p.book_cost} currency={currency} />
+                  <Money value={p.book_cost} currency={p.currency} />
                 </td>
                 <td className="px-4 py-2 text-right text-main">
-                  <Money value={p.market_value} currency={currency} />
+                  <Money value={p.market_value} currency={p.currency} />
                 </td>
                 <td className="px-4 py-2">
                   <StatusChip position={p} />
@@ -379,6 +381,13 @@ export const HoldingsImportReview: React.FC<HoldingsImportReviewProps> = ({
           <Money value={comparison.cash_total} currency={currency} className="text-main" />
         </div>
 
+        {missingRates.length > 0 && (
+          <p role="alert" className="md:px-4 py-3 border-t border-subtle text-base md:text-sm text-warning break-words">
+            No exchange rate for {missingRates.join(", ")}. Amounts in that currency are not in the total, and the file
+            can&rsquo;t be imported until there is one.
+          </p>
+        )}
+
         {/* Total and check against the file */}
         <div className="md:px-4 py-3 border-t border-subtle flex flex-wrap items-center justify-between gap-2 text-base md:text-sm">
           <span className="font-medium text-main">Total</span>
@@ -389,7 +398,7 @@ export const HoldingsImportReview: React.FC<HoldingsImportReviewProps> = ({
               </span>
             ) : (
               <span className="text-sm text-sub">
-                File says {money(comparison.file_total!)}; Folio keeps prices to the cent
+                File says {money(comparison.file_total!)}
               </span>
             )}
             <Money value={comparison.import_total} currency={currency} className="font-medium text-main" />

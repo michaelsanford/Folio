@@ -8,7 +8,7 @@ import { QuoteBadge, formatQuoteTime } from "./QuoteBadge";
 import { QuoteTicker } from "./QuoteTicker";
 import { isInvestmentAccount } from "../../constants/canadianAccountTypes";
 import { useChartTheme } from "../../hooks/useChartTheme";
-import { formatDate, formatMoney, formatMoneyCompact, formatNumber, formatPercent, escapeHtml, todayIsoDate } from "../../utils/format";
+import { formatDate, formatMoney, formatMoneyCompact, formatNumber, formatPercent, escapeHtml, priceDecimals, todayIsoDate } from "../../utils/format";
 import type {
   Account,
   HoldingValuation,
@@ -68,14 +68,25 @@ const shareSummary = (title: string, data: { name: string; value: number }[]): s
 
 const todayIso = todayIsoDate;
 
+type PriceFormat = { currency: string; decimals: number };
+
+/** A price is shown in its own currency, which may not be the account's, and in full below a dollar. */
+const priceFormat = (h: HoldingValuation, accountCurrency: string): PriceFormat => ({
+  currency: h.price_currency || accountCurrency,
+  decimals: priceDecimals(h.price),
+});
+
+/** Why a holding is shown at cost. */
+const unpricedReason = (h: HoldingValuation) => (h.missing_rate ? `No ${h.missing_rate} exchange rate` : "No price");
+
 /** Line under a price: when it was quoted, or that it was typed in. */
-function priceDetail(h: HoldingValuation, currency: string): string {
+function priceDetail(h: HoldingValuation, price: PriceFormat): string {
   if (!h.price_source || h.price_source === "MANUAL") {
     if (!h.price_as_of) return "";
     return `Entered ${formatDate(h.price_as_of, "month")}`;
   }
   if ((h.price_session === "PRE" || h.price_session === "POST") && h.previous_close != null) {
-    return `Close ${formatMoney(h.previous_close, { currency })}`;
+    return `Close ${formatMoney(h.previous_close, price)}`;
   }
   return formatQuoteTime(h.price_quoted_at) ?? `As of ${formatDate(h.price_as_of, "month")}`;
 }
@@ -273,6 +284,11 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
     () => [...(performance?.holdings ?? [])].sort((a, b) => b.market_value - a.market_value),
     [performance]
   );
+  // Shown at cost for one of two reasons, each with its own message.
+  const unconverted = sortedHoldings.filter((h) => h.missing_rate);
+  const withoutPrice = (performance?.unpriced_holdings ?? []).filter(
+    (symbol) => !unconverted.some((h) => h.symbol === symbol)
+  );
   const totalValue = sortedHoldings.reduce((sum, h) => sum + Math.max(0, h.market_value), 0);
   const weight = (h: HoldingValuation) =>
     totalValue > 0 ? formatPercent((Math.max(0, h.market_value) / totalValue) * 100, { digits: 1 }) : "—";
@@ -374,6 +390,8 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
   const isLookedUpPrice = typedPrice !== "" && typedPrice === autoPriceRef.current;
   const addPriceText = isLookedUpPrice ? typedPrice : normalizeAmount(typedPrice);
   const addPrice = addPriceText === null ? null : Number(addPriceText);
+  // The price is in the currency of the listing found, or else the account's.
+  const addPriceCurrency = (symbolLookup?.found && symbolLookup.currency) || currency;
   const addMarketValue = addQuantity !== null && addPrice !== null ? addQuantity * addPrice : null;
 
   const handleAddHolding = async (e: React.FormEvent) => {
@@ -413,6 +431,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
               }
             : { price: addPriceText, price_source: "MANUAL" as QuoteSource }
           : {}),
+        price_currency: addPriceCurrency,
       });
       setIsAddOpen(false);
       setNewHolding(emptyHolding());
@@ -453,7 +472,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
     }
     setPriceSaving(true);
     try {
-      const res = await api.upsertPrices(quotes);
+      const res = await api.upsertPrices(quotes.map((q) => ({ ...q, currency })));
       await api.revalueInvestments();
       setIsPriceOpen(false);
       setPriceText("");
@@ -894,12 +913,22 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
         </div>
       </div>
 
-      {performance && performance.unpriced_holdings.length > 0 && (
+      {unconverted.length > 0 && (
+        <div className="p-4 rounded-lg bg-warning-subtle text-base md:text-sm text-warning flex items-start gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" strokeWidth={1.5} aria-hidden="true" />
+          <span>
+            No exchange rate for {[...new Set(unconverted.map((h) => h.missing_rate))].join(", ")} yet, so{" "}
+            <span className="font-medium font-mono">{unconverted.map((h) => h.symbol).join(", ")}</span>{" "}
+            {unconverted.length === 1 ? "is" : "are"} shown at cost, not at the latest price.
+          </span>
+        </div>
+      )}
+      {performance && withoutPrice.length > 0 && (
         <div className="p-4 rounded-lg bg-warning-subtle text-base md:text-sm text-warning flex items-start gap-2">
           <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" strokeWidth={1.5} aria-hidden="true" />
           <span>
             No price recorded for{" "}
-            <span className="font-medium font-mono">{performance.unpriced_holdings.join(", ")}</span>. Those
+            <span className="font-medium font-mono">{withoutPrice.join(", ")}</span>. Those
             positions are shown at cost, so market value and returns understate reality until you
             enter a price.
           </span>
@@ -1047,11 +1076,11 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
                     <span>
                       {h.is_priced ? (
                         <>
-                          Price <Money value={h.price ?? 0} currency={currency} className="text-sub" />
+                          Price <Money value={h.price ?? 0} {...priceFormat(h, currency)} className="text-sub" />
                           <QuoteBadge source={h.price_source} session={h.price_session} quotedAt={h.price_quoted_at} />
                         </>
                       ) : (
-                        <span className="text-warning">No price</span>
+                        <span className="text-warning">{unpricedReason(h)}</span>
                       )}
                     </span>
                     <span aria-hidden="true">·</span>
@@ -1094,12 +1123,12 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
                       <td className="px-3 text-right break-words">
                         {h.is_priced ? (
                           <>
-                            <Money value={h.price ?? 0} currency={currency} className="text-main" />
+                            <Money value={h.price ?? 0} {...priceFormat(h, currency)} className="text-main" />
                             <QuoteBadge source={h.price_source} session={h.price_session} quotedAt={h.price_quoted_at} />
-                            <div className="text-sm tabular-nums text-sub">{priceDetail(h, currency)}</div>
+                            <div className="text-sm tabular-nums text-sub">{priceDetail(h, priceFormat(h, currency))}</div>
                           </>
                         ) : (
-                          <span className="text-sm text-warning">No price</span>
+                          <span className="text-sm text-warning">{unpricedReason(h)}</span>
                         )}
                       </td>
                       <td className="hidden lg:table-cell px-3 text-right break-words">
@@ -1190,7 +1219,9 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
             </table>
           </div>
           <p className="mt-4 text-sm text-sub">
-            A dash means there is not enough data for that period
+            A dash means Folio can&rsquo;t work out that period: it doesn&rsquo;t know what the account held, or what
+            that was worth, when the period began or money moved. A holdings import, for example, doesn&rsquo;t say when
+            each position was bought.
           </p>
           {returnsChartOptions && (
             <>
@@ -1364,7 +1395,10 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
                       <>
                         {" · "}
                         <span className="tabular-nums text-main">
-                          {formatMoney(symbolLookup.price, { currency: symbolLookup.currency || currency })}
+                          {formatMoney(symbolLookup.price, {
+                            currency: symbolLookup.currency || currency,
+                            decimals: priceDecimals(symbolLookup.price),
+                          })}
                         </span>
                         <QuoteBadge source={symbolLookup.source} session={symbolLookup.session} />
                       </>
@@ -1391,7 +1425,9 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
                 />
               </div>
               <div>
-                <label htmlFor="new-holding-price" className={labelCls}>Price today</label>
+                <label htmlFor="new-holding-price" className={labelCls}>
+                  Price today{addPriceCurrency !== currency ? ` (${addPriceCurrency})` : ""}
+                </label>
                 <input
                   id="new-holding-price"
                   inputMode="decimal"
@@ -1417,7 +1453,9 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
                 />
               </div>
               <div>
-                <label htmlFor={`${uid}-cost`} className={labelCls}>Total cost</label>
+                <label htmlFor={`${uid}-cost`} className={labelCls}>
+                  Total cost{addPriceCurrency !== currency ? ` (${currency})` : ""}
+                </label>
                 <input
                   id={`${uid}-cost`}
                   required
@@ -1442,8 +1480,9 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
             {addMarketValue !== null && (
               <p className="-mt-2 text-sm text-sub break-words" aria-live="polite" data-testid="new-holding-value">
                 Market value ≈{" "}
-                <span className="tabular-nums text-main">{formatMoney(addMarketValue, { currency })}</span>{" "}
-                ({formatNumber(addQuantity!, 8)} × {formatMoney(addPrice!, { currency })})
+                <span className="tabular-nums text-main">{formatMoney(addMarketValue, { currency: addPriceCurrency })}</span>{" "}
+                ({formatNumber(addQuantity!, 8)} ×{" "}
+                {formatMoney(addPrice!, { currency: addPriceCurrency, decimals: priceDecimals(addPrice) })})
               </p>
             )}
             <p className="text-sm text-sub">
@@ -1459,7 +1498,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
       {isPriceOpen && (
         <Dialog
           title="Enter prices"
-          description="Manual quote overrides. Paste one SYMBOL,PRICE per line."
+          description={`Manual quote overrides, in ${currency}. Paste one SYMBOL,PRICE per line.`}
           onClose={() => setIsPriceOpen(false)}
           dismissOnBackdrop={false}
           footer={
@@ -1544,16 +1583,16 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
                 "Price",
                 sheetHolding.is_priced ? (
                   <React.Fragment key="price">
-                    <Money value={sheetHolding.price ?? 0} currency={currency} />
+                    <Money value={sheetHolding.price ?? 0} {...priceFormat(sheetHolding, currency)} />
                     <QuoteBadge
                       source={sheetHolding.price_source}
                       session={sheetHolding.price_session}
                       quotedAt={sheetHolding.price_quoted_at}
                     />
-                    <div className="text-sm text-sub tabular-nums">{priceDetail(sheetHolding, currency)}</div>
+                    <div className="text-sm text-sub tabular-nums">{priceDetail(sheetHolding, priceFormat(sheetHolding, currency))}</div>
                   </React.Fragment>
                 ) : (
-                  <span key="no-price" className="text-warning">No price</span>
+                  <span key="no-price" className="text-warning">{unpricedReason(sheetHolding)}</span>
                 ),
               ],
               ["Cost basis", <Money key="cost-basis" value={sheetHolding.cost_basis} currency={currency} />],

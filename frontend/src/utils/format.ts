@@ -154,6 +154,8 @@ export interface MoneyFormatOptions {
   /** Prefix positive values with "+" (minus style only; accounting style never marks positives). */
   signed?: boolean;
   currency?: string;
+  /** Most decimals to show, for a price per unit (see `priceDecimals`). Defaults to 2. */
+  decimals?: number;
 }
 
 /**
@@ -180,16 +182,16 @@ export interface MoneyParts {
 }
 
 export const moneyParts = (value: number, opts: MoneyFormatOptions = {}, prefs: NumberFormatPrefs = current): MoneyParts => {
-  const { cents = true, signed = false, currency = "CAD" } = opts;
+  const { cents = true, signed = false, currency = "CAD", decimals = 2 } = opts;
   const v = safe(value);
-  const digits = cents ? 2 : 0;
+  const digits = cents ? decimals : 0;
   // Rounding to zero should never show a sign.
   const rounded = Number(Math.abs(v).toFixed(digits));
   const negative = v < 0 && rounded !== 0;
   const positive = v > 0 && rounded !== 0;
   const bracketed = prefs.negativeStyle === "parentheses";
 
-  const digitsText = formatDigits(Math.abs(v), digits, digits, prefs);
+  const digitsText = formatDigits(Math.abs(v), cents ? 2 : 0, digits, prefs);
   const sep = cents ? digitsText.lastIndexOf(prefs.decimalSeparator) : -1;
   const whole = sep === -1 ? digitsText : digitsText.slice(0, sep);
   const fraction = sep === -1 ? "" : digitsText.slice(sep);
@@ -210,6 +212,16 @@ export const moneyParts = (value: number, opts: MoneyFormatOptions = {}, prefs: 
     lead = `+${lead}`;
   }
   return { lead, whole, fraction, trail, negative, positive, bracketed };
+};
+
+/**
+ * Decimals a price per unit needs: cents from a dollar up, four below it, and
+ * enough for three figures of a price under a cent (0.0000123).
+ */
+export const priceDecimals = (price: number | null | undefined): number => {
+  const abs = Math.abs(safe(price ?? 0));
+  if (abs === 0 || abs >= 1) return 2;
+  return abs >= 0.01 ? 4 : Math.min(8, 2 - Math.floor(Math.log10(abs)));
 };
 
 /** Formats a major-unit amount, e.g. 48210.4 → "$48,210.40", "48 210,40 $" or "($48,210.40)". */

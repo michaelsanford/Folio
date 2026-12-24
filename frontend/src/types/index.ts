@@ -377,6 +377,7 @@ export interface HoldingsPositionPreview {
   currency: string;
   /** Decimal as a string. */
   quantity: string;
+  /** In `currency`, as the file has them. */
   book_cost: number;
   market_value: number;
   last_price?: number | null;
@@ -410,10 +411,12 @@ export interface HoldingsComparison {
   cash: HoldingsCashLine[];
   cash_total: number;
   missing: HoldingsMissingPosition[];
-  /** What Folio will value the account at (prices to the cent). */
+  /** What Folio will value the account at. */
   import_total: number;
   /** The broker's own total, when the file has one. */
   file_total?: number | null;
+  /** Currencies without an exchange rate: not in the total, and the import is refused. */
+  missing_rates?: string[];
 }
 
 export interface HoldingsImportPreview extends HoldingsComparison {
@@ -884,9 +887,13 @@ export interface HoldingValuation {
   market_value: number;
   unrealized_gain: number;
   unrealized_gain_pct: number;
+  /** Per unit, in `price_currency`; every other amount is in the account's currency. */
   price?: number | null;
+  price_currency?: string | null;
+  /** The price's currency, when there is no exchange rate to value it with. */
+  missing_rate?: string | null;
   price_as_of?: string | null;
-  /** False when no quote has been entered; the value shown falls back to cost. */
+  /** False without a price or a rate for it; the value shown falls back to cost. */
   is_priced: boolean;
   /** MANUAL, or the delayed source: YAHOO or TMX. */
   price_source?: QuoteSource | null;
@@ -894,7 +901,7 @@ export interface HoldingValuation {
   price_session?: QuoteSession | null;
   /** Market time of the price (ISO). */
   price_quoted_at?: string | null;
-  /** The day's reference price, and the change from it. */
+  /** The day's reference price, and the change from it, in `price_currency`. */
   previous_close?: number | null;
   day_change?: number | null;
   day_change_pct?: number | null;
@@ -996,6 +1003,8 @@ export interface PriceQuote {
   symbol: string;
   as_of_date: string;
   price: number;
+  /** Null: the currency of the account holding it. */
+  currency?: string | null;
 }
 
 

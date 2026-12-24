@@ -195,6 +195,28 @@ describe("summarizeRefresh", () => {
       summarizeRefresh(refreshResult({ quotes: [], updated_count: 0, skipped_recent: ["A"], skipped_manual: ["B"] }))
     ).toBe("Updated 0 · Already current: 1 · Priced by hand today: B");
   });
+
+  it("shows a price in its own currency and in full below a dollar", async () => {
+    const holding = { ...mockPerformance.holdings[0], price: 0.045, price_currency: "USD", market_value: 56.25 };
+    vi.spyOn(api, "getPerformance").mockResolvedValue({ ...mockPerformance, holdings: [holding] });
+    renderWithTheme(<InvestmentsView accounts={[mockAccount]} onDataModified={vi.fn()} />);
+    const table = await screen.findByRole("table", { name: /Holdings in/ });
+    expect(table.textContent).toContain("US$0.045");
+    expect(table.textContent).toContain("$56.25");
+  });
+
+  it("says when a price can't be converted", async () => {
+    const holding = {
+      ...mockPerformance.holdings[0], price: 300, price_currency: "USD", missing_rate: "USD", is_priced: false,
+    };
+    vi.spyOn(api, "getPerformance").mockResolvedValue({
+      ...mockPerformance, holdings: [holding], unpriced_holdings: [holding.symbol],
+    });
+    renderWithTheme(<InvestmentsView accounts={[mockAccount]} onDataModified={vi.fn()} />);
+    expect((await screen.findAllByText("No USD exchange rate")).length).toBeGreaterThan(0);
+    expect(document.body.textContent).toContain("No exchange rate for USD yet, so XEQT.TO is shown at cost");
+    expect(document.body.textContent).not.toContain("No price recorded for");
+  });
 });
 
 describe("InvestmentsView accounts and typed numbers", () => {

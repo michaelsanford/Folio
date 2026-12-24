@@ -914,6 +914,8 @@ export const api = {
     as_of_date: string;
     positions: HoldingsCommitPosition[];
     cash_total: number;
+    /** The preview's cash lines, for the file's own exchange rates. */
+    cash: HoldingsCashLine[];
     remove_holding_ids: string[];
   }) =>
     request<HoldingsCommitResponse>("/ingestion/holdings/commit", {
@@ -1019,6 +1021,8 @@ export const api = {
     price?: string;
     price_source?: QuoteSource;
     price_session?: QuoteSession | null;
+    /** The price's currency; the account's when left out. */
+    price_currency?: string;
   }) =>
     request<HoldingValuation>("/investments/holdings", {
       method: "POST",
@@ -1036,7 +1040,7 @@ export const api = {
     request<ReturnHistoryResponse>(
       `/investments/return-history?${new URLSearchParams({ account_id: accountId }).toString()}`
     ),
-  upsertPrices: (quotes: { symbol: string; as_of_date: string; price: string }[]) =>
+  upsertPrices: (quotes: { symbol: string; as_of_date: string; price: string; currency?: string }[]) =>
     request<PriceQuote[]>("/investments/prices/bulk", {
       method: "POST",
       body: JSON.stringify({ quotes }),
