@@ -16,6 +16,7 @@ import logging
 import re
 import secrets
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
@@ -26,7 +27,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
-from app.core.actor import Actor
+from app.core.actor import COGNITO_PREFIX, Actor
 from app.core.clock import household_zone
 from app.core.config import settings
 from app.core.db_retry import is_write_conflict, retry_on_conflict
@@ -78,6 +79,30 @@ class McpPrincipal:
     @property
     def can_write(self) -> bool:
         return SCOPE_WRITE in self.scopes and self.actor.can_edit
+
+
+def _busy_error() -> OAuthError:
+    return OAuthError(
+        "temporarily_unavailable",
+        "The server was busy and nothing was saved. Please try again.",
+        status_code=503,
+    )
+
+
+def _save_with_retry(db: Session, work: Callable[[], None]) -> None:
+    """Run ``work()`` (read, change and commit) again after a write conflict.
+
+    ``/oauth/*`` is outside ``DbRetryMiddleware``, so these routes retry here.
+    When every attempt loses, the caller gets a 503, never a false success.
+    The ``/api`` functions below use a plain ``db.commit()`` instead: the
+    middleware replays their whole request.
+    """
+    try:
+        retry_on_conflict(db, work)
+    except DBAPIError as exc:
+        if not is_write_conflict(exc):
+            raise
+        raise _busy_error() from exc
 
 
 def _utcnow() -> datetime:
@@ -218,30 +243,6 @@ def register_dynamic_client(db: Session, payload: dict[str, Any], client_ip: str
     ):
         raise OAuthError("invalid_redirect_uri", "redirect_uris must be 1-10 HTTPS or loopback HTTP URIs.")
 
-    # Prune stale unused DCR clients before checking cap.
-    now = _utcnow()
-    stale_before = now - timedelta(days=DCR_STALE_DAYS)
-    referenced_ids = select(McpToken.client_id).where(McpToken.client_id.is_not(None))
-    stale_stmt = (
-        delete(OAuthClient)
-        .where(
-            OAuthClient.is_cimd.is_(False),
-            OAuthClient.created_at < stale_before,
-            OAuthClient.client_id.notin_(referenced_ids),
-        )
-    )
-    db.execute(stale_stmt)
-    db.flush()
-
-    active_count = len(
-        db.scalars(select(OAuthClient.client_id).where(OAuthClient.is_cimd.is_(False))).all()
-    )
-    if active_count >= DCR_MAX_ACTIVE_CLIENTS:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Dynamic client registration limit reached.",
-        )
-
     client_name = str(payload.get("client_name") or "MCP Client").strip()[:200] or "MCP Client"
     auth_method = str(payload.get("token_endpoint_auth_method") or "none").strip()
     if auth_method not in ("none", "client_secret_post", "client_secret_basic"):
@@ -254,18 +255,45 @@ def register_dynamic_client(db: Session, payload: dict[str, Any], client_ip: str
         client_secret = f"folio_cs_{secrets.token_urlsafe(32)}"
         secret_hash = hash_token(client_secret)
 
-    row = OAuthClient(
-        client_id=client_id,
-        client_name=client_name,
-        redirect_uris=redirect_uris,
-        token_endpoint_auth_method=auth_method,
-        client_secret_hash=secret_hash,
-        is_cimd=False,
-        created_at=now,
-        last_used_at=now,
-    )
-    db.add(row)
-    retry_on_conflict(db, db.commit)
+    now = _utcnow()
+
+    def save() -> None:
+        # Prune stale unused DCR clients before checking cap.
+        stale_before = now - timedelta(days=DCR_STALE_DAYS)
+        referenced_ids = select(McpToken.client_id).where(McpToken.client_id.is_not(None))
+        stale_stmt = (
+            delete(OAuthClient)
+            .where(
+                OAuthClient.is_cimd.is_(False),
+                OAuthClient.created_at < stale_before,
+                OAuthClient.client_id.notin_(referenced_ids),
+            )
+        )
+        db.execute(stale_stmt)
+        db.flush()
+
+        active_count = len(
+            db.scalars(select(OAuthClient.client_id).where(OAuthClient.is_cimd.is_(False))).all()
+        )
+        if active_count >= DCR_MAX_ACTIVE_CLIENTS:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Dynamic client registration limit reached.",
+            )
+
+        db.add(OAuthClient(
+            client_id=client_id,
+            client_name=client_name,
+            redirect_uris=redirect_uris,
+            token_endpoint_auth_method=auth_method,
+            client_secret_hash=secret_hash,
+            is_cimd=False,
+            created_at=now,
+            last_used_at=now,
+        ))
+        db.commit()
+
+    _save_with_retry(db, save)
 
     response: dict[str, Any] = {
         "client_id": client_id,
@@ -430,7 +458,7 @@ def decide_authorization(
     )
     client.last_used_at = now
     db.add(row)
-    retry_on_conflict(db, db.commit)
+    db.commit()
 
     params = {"code": raw_code}
     if state:
@@ -448,8 +476,15 @@ def _verify_client_auth(client: OAuthClient, client_secret: str | None) -> None:
 
 
 def _resolve_user_actor(db: Session, user_key: str) -> Actor:
-    if not user_key.startswith("cognito:"):
+    if not user_key.startswith(COGNITO_PREFIX):
+        # The local passphrase owner, who only exists while the passphrase is
+        # the way to sign in. A token left from before the move to individual
+        # sign-ins must not keep full access to everyone's accounts.
+        if settings.is_cognito_enabled:
+            raise OAuthError("invalid_grant", "This sign-in is no longer valid here.")
         row = db.get(AppUser, user_key)
+        if row is not None and row.status == AppUserStatus.DISABLED.value:
+            raise OAuthError("invalid_grant", "This account has been disabled.")
         return Actor(
             user_key=user_key,
             role=AppRole.OWNER.value,
@@ -534,12 +569,50 @@ def _issue_oauth_token_pair(
 
 
 def _revoke_family(db: Session, family_id: str) -> None:
+    """Revoke and commit every live token of one connected app."""
     now = _utcnow()
     db.execute(
         update(McpToken)
         .where(McpToken.family_id == family_id, McpToken.revoked_at.is_(None))
         .values(revoked_at=now)
     )
+    db.commit()
+
+
+def _commit_exchange(db: Session, already_spent: Callable[[], bool], spent_message: str) -> None:
+    """Commit a code or refresh token exchange, without running it again.
+
+    Rerunning after losing to another exchange of the same grant would look
+    like a replay and revoke the tokens the winner just received. The loser is
+    told the grant is spent; when the conflict was about something else and the
+    grant is still unused, it is told to try again.
+    """
+    try:
+        db.commit()
+    except DBAPIError as exc:
+        db.rollback()
+        if not is_write_conflict(exc):
+            raise
+        if already_spent():
+            raise OAuthError("invalid_grant", spent_message) from exc
+        raise _busy_error() from exc
+
+
+def _revoke_tokens_from_code(db: Session, code_hash: str) -> None:
+    """RFC 6749 §10.5 replay mitigation: revoke tokens issued right after this code was used."""
+    row = db.get(OAuthAuthCode, code_hash)
+    if row is not None and row.consumed_at is not None:
+        db.execute(
+            update(McpToken)
+            .where(
+                McpToken.client_id == row.client_id,
+                McpToken.user_key == row.user_key,
+                McpToken.created_at >= row.consumed_at - timedelta(seconds=5),
+                McpToken.revoked_at.is_(None),
+            )
+            .values(revoked_at=_utcnow())
+        )
+    db.commit()
 
 
 def exchange_authorization_code(
@@ -555,25 +628,14 @@ def exchange_authorization_code(
     if not code or not code_verifier or not client_id:
         raise OAuthError("invalid_request", "Missing code, client_id, or code_verifier.")
 
-    row = db.get(OAuthAuthCode, hash_token(code))
+    code_hash = hash_token(code)
+    row = db.get(OAuthAuthCode, code_hash)
     if row is None:
         raise OAuthError("invalid_grant", "Invalid authorization code.")
 
     now = _utcnow()
     if row.consumed_at is not None:
-        # RFC 6749 §10.5 replay mitigation: revoke tokens issued right after this code was used.
-        cutoff = row.consumed_at - timedelta(seconds=5)
-        db.execute(
-            update(McpToken)
-            .where(
-                McpToken.client_id == row.client_id,
-                McpToken.user_key == row.user_key,
-                McpToken.created_at >= cutoff,
-                McpToken.revoked_at.is_(None),
-            )
-            .values(revoked_at=now)
-        )
-        retry_on_conflict(db, db.commit)
+        _save_with_retry(db, lambda: _revoke_tokens_from_code(db, code_hash))
         raise OAuthError("invalid_grant", "Authorization code has already been used.")
 
     if row.expires_at <= now:
@@ -607,7 +669,12 @@ def exchange_authorization_code(
         resource=row.resource or norm_resource,
         family_id=str(uuid.uuid4()),
     )
-    retry_on_conflict(db, db.commit)
+
+    def already_spent() -> bool:
+        current = db.get(OAuthAuthCode, code_hash)
+        return current is None or current.consumed_at is not None
+
+    _commit_exchange(db, already_spent, "Authorization code has already been used.")
     return payload
 
 
@@ -635,8 +702,8 @@ def exchange_refresh_token(
     if row.revoked_at is not None:
         # Refresh token replay detected: revoke entire rotation family immediately.
         if row.family_id:
-            _revoke_family(db, row.family_id)
-            retry_on_conflict(db, db.commit)
+            family_id = row.family_id
+            _save_with_retry(db, lambda: _revoke_family(db, family_id))
         raise OAuthError("invalid_grant", "Refresh token has been revoked.")
 
     if row.expires_at is not None and row.expires_at <= now:
@@ -666,22 +733,31 @@ def exchange_refresh_token(
         resource=row.resource,
         family_id=row.family_id or str(uuid.uuid4()),
     )
-    retry_on_conflict(db, db.commit)
+    row_id = row.id
+
+    def already_spent() -> bool:
+        current = db.get(McpToken, row_id)
+        return current is None or current.revoked_at is not None
+
+    _commit_exchange(db, already_spent, "Refresh token has been revoked.")
     return payload
 
 
 def revoke_token(db: Session, raw_token: str) -> None:
     if not raw_token:
         return
-    row = db.scalar(select(McpToken).where(McpToken.token_hash == hash_token(raw_token)))
-    if row is None:
-        return
-    now = _utcnow()
-    if row.token_kind == TOKEN_KIND_OAUTH_REFRESH and row.family_id:
-        _revoke_family(db, row.family_id)
-    elif row.revoked_at is None:
-        row.revoked_at = now
-    retry_on_conflict(db, db.commit)
+
+    def revoke() -> None:
+        row = db.scalar(select(McpToken).where(McpToken.token_hash == hash_token(raw_token)))
+        if row is None:
+            return
+        if row.token_kind == TOKEN_KIND_OAUTH_REFRESH and row.family_id:
+            _revoke_family(db, row.family_id)
+        elif row.revoked_at is None:
+            row.revoked_at = _utcnow()
+            db.commit()
+
+    _save_with_retry(db, revoke)
 
 
 def authenticate_mcp_token(
@@ -883,7 +959,7 @@ def create_pat(
         created_at=now,
     )
     db.add(row)
-    retry_on_conflict(db, db.commit)
+    db.commit()
 
     return {
         "id": row.id,
@@ -909,7 +985,7 @@ def revoke_user_token(db: Session, user_key: str, token_id: str) -> None:
         raise HTTPException(status_code=404, detail="Token not found.")
     if row.revoked_at is None:
         row.revoked_at = _utcnow()
-        retry_on_conflict(db, db.commit)
+        db.commit()
 
 
 def revoke_user_grant_family(db: Session, user_key: str, family_id: str) -> None:
@@ -925,4 +1001,4 @@ def revoke_user_grant_family(db: Session, user_key: str, family_id: str) -> None
     for row in rows:
         if row.revoked_at is None:
             row.revoked_at = now
-    retry_on_conflict(db, db.commit)
+    db.commit()

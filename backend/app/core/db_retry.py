@@ -149,7 +149,13 @@ def retry_on_conflict(db, work, attempts: int = MAX_ATTEMPTS):
     For idempotent follow-up steps, such as recomputing balances after an
     import has committed: replaying the whole request would repeat work that
     already landed, so only this step is retried.
+
+    A conflict rolls the session back, so ``work`` must read and change its
+    rows itself. Passing ``db.commit`` is refused: the changes made before the
+    call would be gone, and the second, empty commit would look like success.
     """
+    if getattr(work, "__self__", None) is db:
+        raise TypeError("retry_on_conflict needs a function that redoes the change, not a session method")
     for attempt in range(1, attempts + 1):
         try:
             return work()
