@@ -374,6 +374,8 @@ function AppContent() {
     setCategories([]);
     setHouseholdMembers([]);
     setAnalytics(null);
+    setFxRates(undefined);
+    setDemoDataAvailable(false);
     setAnalyticsError(null);
     setIsAnalyticsStale(false);
     setProfilePrefs(undefined);
@@ -572,6 +574,7 @@ function AppContent() {
                   categories={categories}
                   householdMembers={householdMembers}
                   onDataModified={refreshAfterLedgerEdit}
+                  demoDataAvailable={demoDataAvailable}
                 />
               )}
 
