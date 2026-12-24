@@ -68,11 +68,11 @@ def register_classification_tools(mcp: MCPServer) -> None:
     def upsert_categorization_rule(
         pattern: str | None = None,
         category_id: str | None = None,
-        pattern_type: str = "CONTAINS",
-        priority: int = 10,
+        pattern_type: str | None = None,
+        priority: int | None = None,
         normalized_payee_override: str | None = None,
         target_account_id: str | None = None,
-        is_active: bool = True,
+        is_active: bool | None = None,
         rule_id: str | None = None,
     ) -> dict[str, Any]:
         def work():
@@ -85,12 +85,14 @@ def register_classification_tools(mcp: MCPServer) -> None:
                         updates["category_id"] = category_id
                     if pattern_type:
                         updates["pattern_type"] = RulePatternType(pattern_type.upper())
-                    updates["priority"] = priority
+                    if priority is not None:
+                        updates["priority"] = priority
                     if normalized_payee_override is not None:
                         updates["normalized_payee_override"] = normalized_payee_override
                     if target_account_id is not None:
                         updates["target_account_id"] = target_account_id
-                    updates["is_active"] = is_active
+                    if is_active is not None:
+                        updates["is_active"] = is_active
                     return api_update_rule(
                         rule_id=rule_id,
                         rule_in=CategorizationRuleUpdate(**updates),
@@ -103,11 +105,11 @@ def register_classification_tools(mcp: MCPServer) -> None:
                     rule_in=CategorizationRuleCreate(
                         pattern=pattern,
                         category_id=category_id,
-                        pattern_type=RulePatternType(pattern_type.upper()),
-                        priority=priority,
+                        pattern_type=RulePatternType((pattern_type or "CONTAINS").upper()),
+                        priority=10 if priority is None else priority,
                         normalized_payee_override=normalized_payee_override,
                         target_account_id=target_account_id,
-                        is_active=is_active,
+                        is_active=True if is_active is None else is_active,
                     ),
                     db=db,
                 )

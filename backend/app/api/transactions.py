@@ -60,6 +60,51 @@ def list_transactions(
     sort_order: str = Query("desc", pattern="^(asc|desc)$"),
     db: Session = Depends(get_db),
 ):
+    items, total_count = query_transactions(
+        db,
+        account_id=account_id,
+        category_id=category_id,
+        assigned_member_id=assigned_member_id,
+        start_date=start_date,
+        end_date=end_date,
+        status=status,
+        search=search,
+        is_uncategorized=is_uncategorized,
+        min_amount=min_amount,
+        max_amount=max_amount,
+        sort_by=sort_by,
+        sort_order=sort_order,
+        offset=(page - 1) * page_size,
+        limit=page_size,
+    )
+
+    return TransactionListResponse(
+        items=items,
+        total=total_count,
+        page=page,
+        page_size=page_size,
+    )
+
+
+def query_transactions(
+    db: Session,
+    *,
+    account_id: str | None,
+    category_id: str | None,
+    assigned_member_id: str | None,
+    start_date: datetime | None,
+    end_date: datetime | None,
+    status: TransactionStatus | None,
+    search: str | None,
+    is_uncategorized: bool | None,
+    min_amount: float | None,
+    max_amount: float | None,
+    sort_by: str,
+    sort_order: str,
+    offset: int,
+    limit: int,
+) -> tuple[list[Transaction], int]:
+    """One slice of the filtered, sorted ledger and the total number of matches."""
     query = (
         db.query(Transaction)
         .options(joinedload(Transaction.splits).joinedload(TransactionSplit.category))
@@ -79,9 +124,17 @@ def list_transactions(
     if end_date:
         query = query.filter(Transaction.transaction_date <= end_date)
 
-    category_join = bool(category_id)
     if category_id:
-        query = query.join(Transaction.splits).filter(TransactionSplit.category_id == category_id)
+        # EXISTS, not a join: a join repeats a transaction with several splits in
+        # the category, which would shift offsets and shorten pages.
+        query = query.filter(
+            select(TransactionSplit.id)
+            .where(
+                TransactionSplit.transaction_id == Transaction.id,
+                TransactionSplit.category_id == category_id,
+            )
+            .exists()
+        )
 
     if is_uncategorized is not None:
         # A transaction counts as categorized when at least one of its splits
@@ -110,28 +163,17 @@ def list_transactions(
         )
         query = query.filter(search_filter)
 
-    # Only the category filter joins splits (several rows per transaction), so
-    # only then do ids need de-duplicating; otherwise a plain count suffices.
-    count_expr = func.count(func.distinct(Transaction.id)) if category_join else func.count(Transaction.id)
     total_count = (
-        query.enable_eagerloads(False).with_entities(count_expr).order_by(None).scalar() or 0
+        query.enable_eagerloads(False).with_entities(func.count(Transaction.id)).order_by(None).scalar() or 0
     )
 
     # Dynamic sorting
     order_col = _SORT_COLUMNS[sort_by]
-    if sort_order == "desc":
-        query = query.order_by(desc(order_col), desc(Transaction.created_at))
-    else:
-        query = query.order_by(asc(order_col), asc(Transaction.created_at))
+    # id breaks ties so consecutive slices neither repeat nor skip rows.
+    direction = desc if sort_order == "desc" else asc
+    query = query.order_by(direction(order_col), direction(Transaction.created_at), direction(Transaction.id))
 
-    items = query.offset((page - 1) * page_size).limit(page_size).all()
-
-    return TransactionListResponse(
-        items=items,
-        total=total_count,
-        page=page,
-        page_size=page_size,
-    )
+    return query.offset(offset).limit(limit).all(), total_count
 
 
 @router.post("", response_model=TransactionResponse, status_code=status.HTTP_201_CREATED)
@@ -202,6 +244,9 @@ def batch_categorize(req: BatchCategorizeRequest, db: Session = Depends(get_db))
             txn.splits[0].category_id = req.category_id
         else:
             txn.splits.append(TransactionSplit(category_id=req.category_id, amount=txn.amount))
+
+        if not req.create_rule:
+            continue
 
         # Auto-learn rule for each merchant
         note_key = (txn.notes or "").strip() or None
