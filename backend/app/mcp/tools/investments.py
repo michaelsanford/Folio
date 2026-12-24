@@ -46,7 +46,7 @@ def register_investment_tools(mcp: MCPServer) -> None:
 
     @mcp.tool(
         name="get_investment_performance",
-        description="Get time-weighted return (TWR), money-weighted return (XIRR), contributions, and growth for an investment account. A return is null when the records don't show what the account held or was worth on a date it depends on. Purchases that no recorded contribution, sale or dividend covers count in the returns as money put in that day: implied_contributions is their total, not included in contributions or net_invested.",
+        description="Get time-weighted return (TWR), money-weighted return (XIRR), contributions, and growth for an investment account. A return is null when the records don't show what the account held or was worth on a date it depends on. Purchases that no recorded contribution, sale or dividend covers count in the returns as money put in that day: implied_contributions is their total, not included in contributions. net_invested_basis says what net_invested is: RECORDED (contributions less withdrawals), WITH_PURCHASES (plus those purchases) or COST (nothing on record, so what the holdings cost).",
         annotations=READ_ONLY,
     )
     def get_investment_performance(account_id: str, as_of: str | None = None) -> dict[str, Any]:

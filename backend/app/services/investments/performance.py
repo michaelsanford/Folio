@@ -443,6 +443,10 @@ def account_performance(db: Session, account_id: str, as_of: date | None = None)
     that was worth, on a date the return depends on (see ``history``). A
     purchase no recorded money covers counts as a contribution in the returns;
     ``implied_contributions_cents`` says how much, over the longest period shown.
+
+    ``net_invested_cents`` includes them when the whole history is known. With no
+    contribution or withdrawal on record and an unknown history (a holdings
+    import, say) it is what the holdings cost. ``net_invested_basis`` says which.
     """
     end = as_of or clock.today()
 
@@ -466,6 +470,7 @@ def account_performance(db: Session, account_id: str, as_of: date | None = None)
         -a.amount_cents for a in activities if a.type == InvestmentActivityType.WITHDRAWAL
     )
     net_invested_cents = contributions_cents - withdrawals_cents
+    net_invested_basis = "RECORDED"
 
     first_record = min(
         [a.trade_date for a in activities]
@@ -489,6 +494,14 @@ def account_performance(db: Session, account_id: str, as_of: date | None = None)
         if any(value is not None for value in returns[label].values()):
             implied_cents = max(implied_cents, history.implied_contributions_cents(start))
 
+    if any(value is not None for value in returns["ALL"].values()):
+        if implied := history.implied_contributions_cents(starts["ALL"]):
+            net_invested_cents += implied
+            net_invested_basis = "WITH_PURCHASES"
+    elif holdings and not any(a.type.is_external_flow for a in activities):
+        net_invested_cents = cost_cents
+        net_invested_basis = "COST"
+
     return {
         "account_id": account_id,
         "as_of": end,
@@ -498,6 +511,7 @@ def account_performance(db: Session, account_id: str, as_of: date | None = None)
         "contributions_cents": contributions_cents,
         "withdrawals_cents": withdrawals_cents,
         "net_invested_cents": net_invested_cents,
+        "net_invested_basis": net_invested_basis,
         "implied_contributions_cents": implied_cents,
         # The question the net worth chart cannot answer on its own: how much of
         # the balance is money saved versus money earned.

@@ -76,6 +76,12 @@ const priceFormat = (h: HoldingValuation, accountCurrency: string): PriceFormat 
   decimals: priceDecimals(h.price),
 });
 
+const NET_INVESTED_CAPTION = {
+  RECORDED: "Contributions less withdrawals",
+  WITH_PURCHASES: "Including purchases without a recorded contribution",
+  COST: "What your holdings cost, since no contributions are recorded",
+};
+
 /** Why a holding is shown at cost. */
 const unpricedReason = (h: HoldingValuation) => (h.missing_rate ? `No ${h.missing_rate} exchange rate` : "No price");
 
@@ -956,7 +962,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
           <Stat label="Unrealized gain" caption="Against cost basis">
             <Money value={performance.unrealized_gain} currency={currency} size="l" signed />
           </Stat>
-          <Stat label="Money you added" caption="Contributions less withdrawals">
+          <Stat label="Money you added" caption={NET_INVESTED_CAPTION[performance.net_invested_basis ?? "RECORDED"]}>
             <Money value={performance.net_invested} currency={currency} size="l" />
           </Stat>
           <Stat label="Market growth" caption="Value beyond what you put in">

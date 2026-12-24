@@ -230,6 +230,16 @@ describe("summarizeRefresh", () => {
     await screen.findByText(/A dash means/);
     expect(document.body.textContent).not.toContain("These returns count");
   });
+
+  it.each([
+    [undefined, "Contributions less withdrawals"],
+    ["WITH_PURCHASES", "Including purchases without a recorded contribution"],
+    ["COST", "What your holdings cost, since no contributions are recorded"],
+  ] as const)("says what the money added is based on (%s)", async (basis, caption) => {
+    vi.spyOn(api, "getPerformance").mockResolvedValue({ ...mockPerformance, net_invested_basis: basis });
+    renderWithTheme(<InvestmentsView accounts={[mockAccount]} onDataModified={vi.fn()} />);
+    expect(await screen.findByText(caption)).toBeDefined();
+  });
 });
 
 describe("InvestmentsView accounts and typed numbers", () => {

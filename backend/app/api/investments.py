@@ -389,6 +389,7 @@ def get_performance(
         contributions=float(from_cents(report["contributions_cents"])),
         withdrawals=float(from_cents(report["withdrawals_cents"])),
         net_invested=float(from_cents(report["net_invested_cents"])),
+        net_invested_basis=report["net_invested_basis"],
         market_growth=float(from_cents(report["market_growth_cents"])),
         holdings=[_valuation_to_schema(v) for v in report["holdings"]],
         returns=report["returns"],

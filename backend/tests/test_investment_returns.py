@@ -460,3 +460,30 @@ def test_a_lot_dated_after_the_report_is_not_growth(book, monkeypatch):
     _two_contributions(book, 100, 100, 100)
     book.lot(date(2026, 2, 1), 100, 10_000)
     assert all(r == NONE for r in book.returns().values())
+
+
+def _money_added(book):
+    report = account_performance(book.db, book.account.id, END)
+    return report["net_invested_basis"], report["net_invested_cents"] // 100, report["market_growth_cents"] // 100
+
+
+def test_money_added_agrees_with_the_returns(book):
+    """Purchases alone at a flat price: no return, and no market growth either."""
+    _two_purchases(book, 100, 100, 100)
+    assert book.returns()["ALL"]["time_weighted"] == 0.0
+    assert _money_added(book) == ("WITH_PURCHASES", 20_000, 0)
+
+
+def test_money_added_is_the_recorded_contributions_when_they_cover_everything(book):
+    _two_contributions(book, 100, 100, 110)
+    book.returns()
+    assert _money_added(book) == ("RECORDED", 20_000, 2_000)
+
+
+def test_money_added_is_the_cost_when_only_an_import_is_known(book):
+    book.lot(date(2025, 11, 1), 100, 20_000, is_snapshot=True)
+    book.cash(500, day=date(2025, 11, 1))
+    book.price(date(2025, 11, 1), 200)
+    book.price(END, 210)
+    book.returns()
+    assert _money_added(book) == ("COST", 20_500, 1_000)

@@ -969,6 +969,8 @@ export interface PerformanceResponse {
   contributions: number;
   withdrawals: number;
   net_invested: number;
+  /** What `net_invested` counts: recorded contributions, those plus unfunded purchases, or what the holdings cost. */
+  net_invested_basis?: "RECORDED" | "WITH_PURCHASES" | "COST";
   market_growth: number;
   holdings: HoldingValuation[];
   returns: Record<string, PeriodReturn>;

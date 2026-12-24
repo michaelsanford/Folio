@@ -257,7 +257,7 @@ Folio provides statutory tracking for Canadian tax-advantaged accounts:
   - Reported across 1M, 3M, YTD, 1Y, and all-time windows.
   - Each date is valued with what the account held then: the lots bought by that day, less sales, plus the cash a contribution was before it was invested. A purchase that no recorded contribution, sale or dividend covers counts as money put in that day, so adding positions by hand is enough to get returns; the page says how much was counted that way. A return shows as a dash when the records don't settle it: contributed money that was never spent, a contribution dated just after the purchase it may have paid for, a sale without its activity, no price on or before the date, or a position a holdings import dated to the export day. Periods starting after the gap are unaffected.
 - **Capital vs. Growth Breakdown**:
-  - Distinguishes cumulative net contributions from market appreciation.
+  - Distinguishes cumulative net contributions from market appreciation. Purchases without a recorded contribution count as money added; when nothing is recorded and the history is unknown (after a holdings import, for example), what the holdings cost is used.
 - **Holdings-First Layout and Charts**:
   - A ticker strip across the top shows each holding's latest price and the day's change. It updates only with a quote refresh, pauses on hover or focus, and stands still with reduced motion or fewer than three holdings.
   - The market value, unrealized gain, money added and market growth tiles follow, then the holdings, largest position first, with each position's weight in the portfolio.

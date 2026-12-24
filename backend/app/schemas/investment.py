@@ -189,12 +189,15 @@ class PerformanceResponse(BaseModel):
     contributions: float
     withdrawals: float
     net_invested: float
+    # RECORDED: contributions less withdrawals. WITH_PURCHASES: plus purchases
+    # no recorded money covers. COST: nothing on record, so what the holdings cost.
+    net_invested_basis: Literal["RECORDED", "WITH_PURCHASES", "COST"] = "RECORDED"
     # Balance attributable to market movement rather than money added.
     market_growth: float
     holdings: list[HoldingValuation]
     returns: dict[str, PeriodReturn]
-    # Purchases no recorded money covers, counted in ``returns`` (and only
-    # there) as money put in on the day.
+    # Purchases no recorded money covers, counted in ``returns`` as
+    # money put in on the day.
     implied_contributions: float = 0.0
     unpriced_holdings: list[str]
 
