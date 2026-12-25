@@ -150,3 +150,31 @@ def test_an_archive_with_hidden_accounts_is_only_for_people_who_see_them(as_pers
     res = as_person("blair-sub", "blair@example.com").get("/api/periods/2024/archive")
     assert res.status_code == 403
     assert res.json()["detail"]["code"] == "archive_has_hidden_accounts"
+
+
+def test_a_rule_can_only_be_limited_to_an_account_the_person_sees(as_person, household, db_session):
+    from app.models.category import Category
+
+    category = Category(name="Coffee", slug="coffee-test")
+    db_session.add(category)
+    db_session.commit()
+    rule = {"category_id": category.id, "pattern": "CORNER CAFE"}
+
+    blair = as_person("blair-sub", "blair@example.com")
+    for account in ("no-such-account", household["Alex Savings"], household["Alex Secret"]):
+        res = blair.post("/api/rules", json={**rule, "target_account_id": account})
+        assert res.status_code == 404
+        assert res.json()["detail"] == "Account not found"
+
+    created = blair.post("/api/rules", json={**rule, "target_account_id": household["Joint"]})
+    assert created.status_code == 201
+    url = f"/api/rules/{created.json()['id']}"
+    assert blair.put(url, json={"target_account_id": household["Alex Secret"]}).status_code == 404
+
+    # Alex may use the private account; Blair can still edit the rest of that rule, or lift the limit.
+    alex = as_person("alex-sub", "alex@example.com")
+    assert alex.put(url, json={"target_account_id": household["Alex Secret"]}).status_code == 200
+    blair = as_person("blair-sub", "blair@example.com")
+    kept = blair.put(url, json={"priority": 3, "target_account_id": household["Alex Secret"]})
+    assert kept.status_code == 200 and kept.json()["priority"] == 3
+    assert blair.put(url, json={"target_account_id": None}).json()["target_account_id"] is None
