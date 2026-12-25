@@ -171,9 +171,12 @@ def test_a_newer_value_keeps_the_one_it_replaces(client, db_session):
     values = client.get(f"{url}/valuations").json()
     assert [v["value"] for v in values] == [600000, 650000, 700000]
 
-    assert client.delete(f"{url}/valuations/{current['id']}").status_code == 409
-    assert client.delete(f"{url}/valuations/{values[0]['id']}").status_code == 204
-    assert client.delete(f"{url}/valuations/{values[0]['id']}").status_code == 404
+    deleted = client.delete(f"{url}/valuations/{current['id']}")
+    assert deleted.status_code == 409
+    deleted = client.delete(f"{url}/valuations/{values[0]['id']}")
+    assert deleted.status_code == 204
+    deleted = client.delete(f"{url}/valuations/{values[0]['id']}")
+    assert deleted.status_code == 404
     # The same day again corrects it.
     client.put(url, json={"current_balance": 710000, "balance_as_of_date": "2026-12-01"})
     assert [v["value"] for v in client.get(f"{url}/valuations").json()] == [650000, 710000]
@@ -194,7 +197,8 @@ def test_what_valuations_refuse(client):
 def test_deleting_the_account_removes_its_values(client, db_session):
     home = client.post("/api/accounts", json={"name": "Home", "type": "REAL_ESTATE", "current_balance": 5}).json()
     client.put(f"/api/accounts/{home['id']}/valuations", json={"as_of_date": "2024-01-01", "value": 1})
-    assert client.delete(f"/api/accounts/{home['id']}").status_code == 204
+    deleted = client.delete(f"/api/accounts/{home['id']}")
+    assert deleted.status_code == 204
     assert db_session.query(AccountValuation).count() == 0
 
 
