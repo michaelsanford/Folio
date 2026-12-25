@@ -14,7 +14,7 @@ from app.core.money import from_cents
 from app.core.visibility import is_restricted, visible_account_ids
 from app.services.fx import household_amount_cents, load_rates, unconverted
 from app.services.analytics.classification import split_kind_case
-from app.services.snapshots.balance_history import net_worth_series
+from app.services.snapshots.net_worth import net_worth_series
 from app.core.category_style import DEFAULT_COLOR, DEFAULT_ICON
 from app.schemas.analytics import (
     NetWorthPoint,
@@ -156,15 +156,11 @@ def get_dashboard_analytics(
     liabilities_cents = sum(household_balance(a) for a in accounts if a.type in LIABILITY_TYPES)
     net_worth_cents = assets_cents - liabilities_cents
 
-    # Real net worth history from recorded balance snapshots. If an account has
-    # no snapshot yet (fresh install, or before the first backfill) it simply does
-    # not contribute to that month rather than fabricating a value.
-    net_worth_history: list[NetWorthPoint] = [
-        NetWorthPoint(date=label, assets=assets, liabilities=liabilities, net_worth=nw)
-        for label, assets, liabilities, nw in net_worth_series(
-            db, ASSET_TYPES, LIABILITY_TYPES, months=history_months, exclude_account_ids=excluded, rates=rates
-        )
-    ]
+    history = net_worth_series(
+        db, ASSET_TYPES, LIABILITY_TYPES, months=history_months, exclude_account_ids=excluded, rates=rates
+    )
+    # Named only to people who can see them: others' totals-only accounts are not.
+    nameable = visible_account_ids(db) if history.missing or history.estimated else set()
 
     # 2. Monthly Cash Flow (Transactions in target month)
     start_of_month = datetime(target_year, target_month, 1)
@@ -315,7 +311,12 @@ def get_dashboard_analytics(
         total_assets=float(from_cents(assets_cents)),
         total_liabilities=float(from_cents(liabilities_cents)),
         monthly_cash_flow=cash_flow,
-        net_worth_history=net_worth_history,
+        net_worth_history=[
+            NetWorthPoint(date=p.label, assets=p.assets, liabilities=p.liabilities, net_worth=p.net_worth)
+            for p in history.points
+        ],
+        net_worth_missing_account_ids=sorted(history.missing & nameable),
+        net_worth_estimated_account_ids=sorted(history.estimated & nameable),
         category_spending=category_spending,
         sankey=sankey,
         unconverted_currencies=missing_rates,

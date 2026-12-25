@@ -114,6 +114,22 @@ INVESTMENT_ACCOUNT_TYPES = {
 # and down and the lender only requires a minimum payment.
 REVOLVING_TYPES = frozenset({AccountType.LINE_OF_CREDIT})
 
+# Paid off by a schedule: they can have terms and prepayments.
+TERM_LOAN_TYPES = frozenset({
+    AccountType.MORTGAGE,
+    AccountType.VEHICLE_LOAN,
+    AccountType.STUDENT_LOAN,
+    AccountType.PERSONAL_LOAN,
+    AccountType.OTHER_LIABILITY,
+})
+
+# Worth what the person says; past values are ``AccountValuation`` rows.
+VALUED_BY_HAND_TYPES = frozenset({
+    AccountType.REAL_ESTATE,
+    AccountType.VEHICLE_ASSET,
+    AccountType.OTHER_ASSET,
+})
+
 # Money owed rather than owned.
 LIABILITY_TYPES = frozenset({
     AccountType.CREDIT_CARD,

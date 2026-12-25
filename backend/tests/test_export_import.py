@@ -5,7 +5,7 @@ from datetime import datetime
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.core.archive_store import decompress_file
+from app.core.archive_store import compress_file, decompress_file
 from app.core.database import Base
 from app.models.account import Account, AccountType
 from app.models.category import Category
@@ -76,3 +76,19 @@ def test_import_refuses_a_database_that_has_rows(db_session, tmp_path):
         assert "already has rows" in str(exc)
     else:
         raise AssertionError("import into a non-empty database must be refused")
+
+
+def test_import_accepts_an_export_from_before_a_table_existed(db_session, scratch_db, tmp_path):
+    export, plain, older = tmp_path / "e.zst", tmp_path / "e.db", tmp_path / "older.zst"
+    export_database(db_session, export)
+    decompress_file(export, plain)
+    conn = sqlite3.connect(plain)
+    conn.execute("DROP TABLE account_valuations")
+    conn.commit()
+    conn.close()
+    compress_file(plain, older)
+    _url, engine = scratch_db
+    Base.metadata.create_all(engine)
+    with Session(engine) as target:
+        counts = import_database(target, older)
+    assert counts["account_valuations"] == 0 and counts["categories"] > 0

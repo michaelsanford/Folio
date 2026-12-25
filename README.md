@@ -141,6 +141,14 @@ Folio is architected for Canadian legal, tax, and banking realities:
 - Without a date the balance is the sum of all the account's transactions. A term loan's balance follows its current term's checkpoint (the amount owing on its "as of" date, adjusted for later payments and interest). An investment account that has holdings is valued from them (quantity times the latest price), not from its transactions: statement imports and edits leave its balance alone, and only a price refresh, a typed price or a change to the holdings moves it, right away. Deleting its last holding makes it follow its transactions again. The anchor is not a transaction, so it never counts as income or spending.
   - Migration `0007` anchors term loans to their latest checkpoint, and accounts that have a balance but no transactions to that balance as of the day it runs.
 
+- **Net Worth History**:
+  - Each past month end is worked out from the records whenever the dashboard loads, so statements imported today fill in the past, and correcting an old transaction corrects the chart. The current month is today's balance.
+    - Bank accounts, cards and lines: today's balance with later transactions undone. This is as complete as the imports are.
+    - Loans with terms: the payment schedule, across renewals, up to the day the current balance is for.
+    - Homes, vehicles and other assets: a straight line between the values entered. Add the price paid or an appraisal under Accounts > edit > Past values; entering a new current value keeps the one it replaces. The dashboard says when a line is estimated.
+    - Investments: the value recorded at the time, else the holdings at that day's prices.
+  - A month in which nothing is known is a gap, not $0. An account whose earlier balance is unknown is left out of those months, and the dashboard names it. Other currencies are converted at the latest stored rate.
+
 - **Liability Balances Are the Amount Owed**:
   - Transactions keep cash-flow signs on every account (a card purchase is negative, a payment to the card positive), but a card, loan, line or mortgage balance is stored as the positive amount owed. A card paid beyond its balance shows as in credit.
   - Imported statements (including RBC CSV exports with Visa, MasterCard and Royal Credit Line rows) produce positive balances for those accounts. Balances recorded negative before this change were flipped when that release migrated the database (now part of the baseline); balances typed in by hand as positive were left alone.
@@ -412,7 +420,7 @@ The schema is managed by Alembic.
 - **An interrupted migration is resumed by running it again.** On the serverless database every statement commits on its own and is retried when it conflicts with another change. A rerun repeats the unfinished revision, skipping what already exists or is already gone. Schema operations through `op` do this by themselves; data steps must change nothing when repeated (use `op.execute`, or `execute_in_batches` in `backend/app/core/migration_steps.py` for tables that can hold thousands of rows). `tests/test_migration_resume.py` stops every revision part way and checks that the rerun gives the same result.
 - **Indexes are checked.** They are built in the background on the serverless database, so a revision is recorded only once its indexes are valid, and `migrate` fails with the index name, the reason and the statements to rebuild it if one is not. A failed index of an unfinished revision is dropped and rebuilt on the next run; if duplicate rows caused the failure, remove them first.
 - If the database is at a revision this build does not know (a newer build already migrated it), the app logs a warning and skips migrating rather than attempting a downgrade.
-- Revisions since the baseline include `0007` (balance anchor, see Starting Balances), `0008` (`fx_rates`, stored exchange rates), `0009` (ledger indexes, including the member filter) and `0012` (`sign_in_attempts`, see Login & MFA Rate Limiting).
+- Revisions since the baseline include `0007` (balance anchor, see Starting Balances), `0008` (`fx_rates`, stored exchange rates), `0009` (ledger indexes, including the member filter), `0012` (`sign_in_attempts`, see Login & MFA Rate Limiting) and `0013` (`account_valuations`, see Net Worth History).
 - Startup compares the database's revision with `HEAD_REVISION` in `backend/app/core/migrations.py` and loads Alembic only when they differ, which keeps cold starts fast. **A new revision must bump `HEAD_REVISION`**; a test fails until it matches Alembic's head.
 
 ```powershell
@@ -425,7 +433,7 @@ One-shot maintenance operations for existing installations:
 
 ```
 POST /api/maintenance/seed-demo-data?force=true      # Seed Canadian demo dataset (disabled in production)
-POST /api/maintenance/backfill-snapshots?months=24   # Reconstruct net worth history (disabled in production)
+POST /api/maintenance/backfill-snapshots?months=24   # Record past balances for accounts the net worth chart can't work out (disabled in production)
 POST /api/maintenance/detect-transfers               # Pair historical transfers
 ```
 
@@ -851,7 +859,7 @@ Open **Your profile → AI & MCP** in Folio for copy-ready setup commands tailor
 Tools marked ✎ change data: they need the `mcp:write` scope and an owner or member role. Tools marked ⧉ preview by default and change data only when told to (`confirm=true` or `dry_run=false`); the preview works with read-only access.
 
 - **Overview**: `get_dashboard_summary`, `analyze_spending` (totals by category, payee, member, account or month over any dates; counts only accounts you can see), `list_household_members`, `list_closed_years`
-- **Accounts & loans**: `list_accounts`, `get_account_details`, `upsert_account` ✎, `get_loan_amortization`, `estimate_loan_payment`, `manage_loan_prepayment` ✎ (`action="delete"` ⧉), `manage_loan_term` ✎ (listing terms and drafting a renewal are read-only)
+- **Accounts & loans**: `list_accounts`, `get_account_details`, `upsert_account` ✎, `get_loan_amortization`, `estimate_loan_payment`, `manage_loan_prepayment` ✎ (`action="delete"` ⧉), `manage_loan_term` ✎ (listing terms and drafting a renewal are read-only), `manage_asset_value` ✎ (past values of a home, vehicle or other asset; `action="delete"` ⧉)
 - **Transactions**: `search_transactions`, `get_transaction`, `create_transaction` ✎, `update_transaction` ✎, `delete_transaction` ⧉, `batch_categorize_transactions` ✎, `manage_transfer_link` ✎, `import_transactions` ⧉ (up to 500 rows; skips what is already imported)
 - **Categories**: `list_categories`, `create_category` ✎, `update_category` ✎, `delete_category` ⧉, `merge_categories` ⧉
 - **Classification**: `list_categorization_rules`, `upsert_categorization_rule` ✎, `delete_categorization_rule` ⧉, `test_classification`, `auto_classify_uncategorized` ⧉

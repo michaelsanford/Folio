@@ -49,6 +49,7 @@ from sqlalchemy.sql import visitors
 from sqlalchemy.sql.selectable import AliasedReturnsRows, TableClause
 
 from app.models.account import Account, account_owners
+from app.models.account_valuation import AccountValuation
 from app.models.household import HouseholdMember
 from app.models.investment import Holding, InvestmentActivity
 from app.models.loan_term import LoanPrepayment, LoanTerm
@@ -291,7 +292,7 @@ def _criteria(ids: tuple[str, ...], uploader: str, *, splits_joined: bool) -> li
     )
 
     options = [with_loader_criteria(Account, account, include_aliases=True)]
-    for model in (Transaction, AccountBalanceSnapshot, Holding, InvestmentActivity, LoanTerm, LoanPrepayment):
+    for model in (Transaction, AccountBalanceSnapshot, AccountValuation, Holding, InvestmentActivity, LoanTerm, LoanPrepayment):
         options.append(with_loader_criteria(model, child, include_aliases=True))
     options.append(with_loader_criteria(StatementFile, statement, include_aliases=True))
     if not splits_joined:

@@ -311,6 +311,15 @@ class AccountHistory:
         securities = self._securities(start, before=False)
         return None if securities is None else (securities + cash.at_end_of(start), cash)
 
+    def value_on(self, day: date) -> int | None:
+        """What the account was worth at the end of ``day``, or None if the records don't say."""
+        opened = self._opening(day)
+        return None if opened is None else opened[0]
+
+    def begins_after(self, day: date) -> bool:
+        """Whether every record of the account is later than ``day``."""
+        return self._first is not None and day < self._first
+
     def _closing(self, cash: _Cash) -> int:
         """The account's value, plus spare cash it has but doesn't list."""
         return self._end_value if self._cash_lots else self._end_value + max(cash.closing, 0)

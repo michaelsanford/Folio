@@ -110,12 +110,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const monthTitle = new Date().toLocaleDateString(getDateLocale(), { month: "long", year: "numeric" });
 
-  const firstPoint = net_worth_history[0];
-  const lastPoint = net_worth_history[net_worth_history.length - 1];
+  // A month nothing is known about has no figure: a gap in the line, never $0.
+  const netWorths = net_worth_history.map((h) => h.net_worth);
+  const known = net_worth_history.flatMap((h) => (h.net_worth === null ? [] : [{ date: h.date, value: h.net_worth }]));
+  const firstPoint = known[0];
+  const lastPoint = known[known.length - 1];
   const money = (v: number) => formatMoney(v, { cents: false });
   const netWorthSummary =
     firstPoint && lastPoint
-      ? `Net worth from ${firstPoint.date} to ${lastPoint.date}, from ${money(firstPoint.net_worth)} to ${money(lastPoint.net_worth)}`
+      ? `Net worth from ${firstPoint.date} to ${lastPoint.date}, from ${money(firstPoint.value)} to ${money(lastPoint.value)}`
       : "Net worth history";
   const topCategories = category_spending
     .slice(0, 5)
@@ -124,8 +127,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const cashFlowSummary =
     `This month, income ${money(monthly_cash_flow.total_income)} and expenses ${money(monthly_cash_flow.total_expenses)}` +
     (topCategories ? `. Largest categories: ${topCategories}` : "");
-  const prevPoint = net_worth_history[net_worth_history.length - 2];
-  const monthChange = lastPoint && prevPoint ? lastPoint.net_worth - prevPoint.net_worth : null;
+  const thisMonth = netWorths[netWorths.length - 1] ?? null;
+  const lastMonth = netWorths[netWorths.length - 2] ?? null;
+  const monthChange = thisMonth !== null && lastMonth !== null ? thisMonth - lastMonth : null;
+
+  const accountNames = (ids: string[] | undefined) =>
+    (ids ?? []).flatMap((id) => accounts.find((a) => a.id === id)?.name ?? []);
+  const estimatedNames = accountNames(analytics.net_worth_estimated_account_ids);
+  const missingNames = accountNames(analytics.net_worth_missing_account_ids);
+
+  // A known month between two unknown ones has no line to sit on, so it gets a dot.
+  const isAlone = (i: number) =>
+    netWorths[i] !== null && (netWorths[i - 1] ?? null) === null && (netWorths[i + 1] ?? null) === null;
+  const hasLonePoint = netWorths.some((_, i) => isAlone(i));
 
   const tooltipBase = {
     backgroundColor: chartTheme.tooltipBg,
@@ -146,7 +160,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       formatter: (params: any[]) => {
         const item = params[0];
         if (!item) return "";
-        return `<div style="color:${chartTheme.subtleTextColor}">${escapeHtml(item.name)}</div><div style="margin-top:4px;font-family:${chartTheme.figureFontFamily}">${formatMoney(Number(item.value))}</div>`;
+        const value = netWorths[item.dataIndex] ?? null;
+        const figure =
+          value === null
+            ? `<div style="margin-top:4px">No data</div>`
+            : `<div style="margin-top:4px;font-family:${chartTheme.figureFontFamily}">${formatMoney(value)}</div>`;
+        return `<div style="color:${chartTheme.subtleTextColor}">${escapeHtml(item.name)}</div>${figure}`;
       },
     },
     grid: { left: 8, right: 16, bottom: 8, top: 16, containLabel: true },
@@ -178,8 +197,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         smooth: 0.3,
         symbol: "circle",
         symbolSize: 6,
-        showSymbol: false,
-        data: net_worth_history.map((h) => h.net_worth),
+        showSymbol: hasLonePoint,
+        showAllSymbol: true,
+        connectNulls: false,
+        data: hasLonePoint
+          ? netWorths.map((value, i) => ({ value, symbol: isAlone(i) ? "circle" : "none" }))
+          : netWorths,
         endLabel: {
           show: true,
           color: chartTheme.textColor,
@@ -382,8 +405,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <div className={sectionHeader}>
           <h2 className={sectionTitle}>Net worth</h2>
           <p className={sectionSub}>Month-end balances</p>
+          {known.length > 1 && estimatedNames.length > 0 && (
+            <p className={`${sectionSub} break-words`}>
+              {joinNaturally(estimatedNames)} {estimatedNames.length === 1 ? "is" : "are"} estimated between the
+              values you entered.
+            </p>
+          )}
+          {known.length > 1 && missingNames.length > 0 && (
+            <p className={`${sectionSub} break-words`}>
+              Not counted in months before Folio knows {missingNames.length === 1 ? "its balance" : "their balances"}:{" "}
+              {joinNaturally(missingNames)}.
+            </p>
+          )}
         </div>
-        {net_worth_history.length > 1 ? (
+        {known.length > 1 ? (
           <LazyChart option={netWorthOptions} ariaLabel={netWorthSummary} className="h-64 sm:h-80" />
         ) : (
           <div className={`h-64 sm:h-80 px-4 flex items-center justify-center text-center ${loneText}`}>
