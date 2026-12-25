@@ -10,7 +10,7 @@ from app.models.snapshot import AccountBalanceSnapshot
 from app.models.transaction import Transaction, TransactionSplit
 from app.services.analytics.engine import ASSET_TYPES, LIABILITY_TYPES
 from app.services.categorization.transfer_matcher import link_offsetting_transfers
-from app.services.snapshots.balance_history import net_worth_series
+from app.services.snapshots.net_worth import net_worth_series
 from tests.b_query_counter import count_queries
 
 
@@ -177,10 +177,11 @@ def test_auto_classify_scopes_to_uncategorized(client, db_session):
 # ------------------------------------------------------------------ net worth
 
 
-def test_net_worth_series_is_one_query_per_call(db_session):
+def test_net_worth_series_is_a_few_queries_per_call(db_session):
     accounts = [_account(db_session, f"A{i}") for i in range(6)]
     today = household_today()
     for acc in accounts:
+        acc.current_balance_cents = 1000
         for m in range(14):
             db_session.add(AccountBalanceSnapshot(
                 account_id=acc.id, as_of_date=today - timedelta(days=30 * m), balance_cents=1000 * (m + 1),
@@ -188,23 +189,23 @@ def test_net_worth_series_is_one_query_per_call(db_session):
     db_session.commit()
 
     with count_queries(db_session) as statements:
-        points = net_worth_series(db_session, ASSET_TYPES, LIABILITY_TYPES, months=12)
+        points = net_worth_series(db_session, ASSET_TYPES, LIABILITY_TYPES, months=12).points
     assert len(points) == 12
-    # accounts + in-window grouped snapshots + the balance carried in from before the window
-    assert len(statements) <= 3, statements
-    # Latest point carries the most recent snapshot of every account.
-    assert points[-1][1] == 6 * 10.0
+    # accounts, their terms and prepayments, two of snapshots, two of transactions
+    assert len(statements) <= 7, statements
+    assert points[-1].assets == 6 * 10.0
 
 
 def test_net_worth_carries_last_balance_forward(db_session):
     acc = _account(db_session, "Savings", AccountType.SAVINGS)
+    acc.current_balance_cents = 12345
     today = household_today()
     first_of_month = today.replace(day=1)
     two_months_back = (first_of_month - timedelta(days=40)).replace(day=5)
     db_session.add(AccountBalanceSnapshot(account_id=acc.id, as_of_date=two_months_back, balance_cents=12345))
     db_session.commit()
-    points = net_worth_series(db_session, ASSET_TYPES, LIABILITY_TYPES, months=4)
-    assert [p[1] for p in points][-3:] == [123.45, 123.45, 123.45]
+    points = net_worth_series(db_session, ASSET_TYPES, LIABILITY_TYPES, months=4).points
+    assert [p.assets for p in points][-3:] == [123.45, 123.45, 123.45]
 
 
 # ------------------------------------------------------------------ budgets

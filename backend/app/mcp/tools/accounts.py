@@ -11,6 +11,7 @@ from app.api.accounts import (
     create_account as api_create_account,
     create_loan_term as api_create_term,
     create_loan_prepayment as api_create_prepayment,
+    delete_account_valuation as api_delete_valuation,
     delete_loan_prepayment as api_delete_prepayment,
     delete_loan_term as api_delete_term,
     get_account as api_get_account,
@@ -18,9 +19,11 @@ from app.api.accounts import (
     get_loan_payment_estimate as api_payment_estimate,
     get_loan_renewal_draft as api_get_renewal_draft,
     get_loan_split_suggestion as api_get_split_suggestion,
+    list_account_valuations as api_list_valuations,
     list_accounts as api_list_accounts,
     list_loan_prepayments as api_list_prepayments,
     list_loan_terms as api_list_terms,
+    set_account_valuation as api_set_valuation,
     update_account as api_update_account,
     update_loan_prepayment as api_update_prepayment,
     update_loan_term as api_update_term,
@@ -37,6 +40,7 @@ from app.schemas.loans import (
     LoanTermResponse,
     LoanTermUpdate,
 )
+from app.schemas.valuation import AccountValuationIn
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 WRITE_DESTRUCTIVE = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False)
@@ -386,5 +390,58 @@ def register_account_tools(mcp: MCPServer) -> None:
                         db=db,
                     )
                 return serialize_value(term, schema=LoanTermResponse)
+
+        return run_mcp_tool(work)
+
+    @mcp.tool(
+        name="manage_asset_value",
+        description=(
+            "Record what a home, vehicle or other asset (REAL_ESTATE, VEHICLE_ASSET, OTHER_ASSET) was worth over "
+            "time, such as the price paid or an appraisal, so net worth history includes it. action: list, set, or "
+            "delete. set needs as_of_date and value and replaces that day's value; the latest value is the "
+            "account's balance. delete needs valuation_id and only previews until called with confirm=true: show "
+            "the user first. list and previews are read-only; the rest require mcp:write."
+        ),
+        annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False),
+    )
+    def manage_asset_value(
+        account_id: str,
+        action: Literal["list", "set", "delete"],
+        as_of_date: str | None = None,
+        value: float | None = None,
+        note: str | None = None,
+        valuation_id: str | None = None,
+        confirm: bool = False,
+    ) -> dict[str, Any]:
+        def work():
+            writes = action == "set" or (action == "delete" and confirm)
+            with mcp_db_session(write=writes) as (db, principal):
+                if action == "list":
+                    return {"values": serialize_value(api_list_valuations(account_id=account_id, db=db))}
+                if action == "set":
+                    if as_of_date is None or value is None:
+                        raise ValueError("set needs as_of_date and value.")
+                    return serialize_value(
+                        api_set_valuation(
+                            account_id=account_id,
+                            valuation_in=AccountValuationIn(
+                                as_of_date=date.fromisoformat(as_of_date), value=value, note=note
+                            ),
+                            actor=principal.actor,
+                            db=db,
+                        )
+                    )
+                if not valuation_id:
+                    raise ValueError("valuation_id is required to delete.")
+                if not confirm:
+                    values = api_list_valuations(account_id=account_id, db=db)
+                    entry = next((v for v in values if v.id == valuation_id), None)
+                    if entry is None:
+                        raise ValueError("Value not found")
+                    return {"deleted": False, "preview": serialize_value(entry)}
+                api_delete_valuation(
+                    account_id=account_id, valuation_id=valuation_id, actor=principal.actor, db=db
+                )
+                return {"deleted": True, "valuation_id": valuation_id}
 
         return run_mcp_tool(work)

@@ -3,9 +3,10 @@ from pydantic import BaseModel
 
 class NetWorthPoint(BaseModel):
     date: str
-    assets: float
-    liabilities: float
-    net_worth: float
+    # All None when nothing is known of the month.
+    assets: float | None
+    liabilities: float | None
+    net_worth: float | None
 
 
 class CategorySpendPoint(BaseModel):
@@ -49,6 +50,10 @@ class DashboardAnalyticsResponse(BaseModel):
     total_liabilities: float
     monthly_cash_flow: CashFlowSummary
     net_worth_history: list[NetWorthPoint]
+    # Accounts left out of some of those months because their balance then is
+    # unknown, and assets whose past values are drawn between entered ones.
+    net_worth_missing_account_ids: list[str] = []
+    net_worth_estimated_account_ids: list[str] = []
     category_spending: list[CategorySpendPoint]
     sankey: SankeyData
     # Currencies of included accounts with no stored rate: those amounts are

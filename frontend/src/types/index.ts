@@ -172,6 +172,22 @@ export interface LoanPrepaymentInput {
   note?: string | null;
 }
 
+/** What a home, vehicle or other asset was worth on a date. */
+export interface AccountValuation {
+  /** Can be null for the current value, which is the account's own balance. */
+  id: string | null;
+  as_of_date: string;
+  value: number;
+  note: string | null;
+  is_current: boolean;
+}
+
+export interface AccountValuationInput {
+  as_of_date: string;
+  value: number;
+  note?: string | null;
+}
+
 export type CategoryType = "INCOME" | "EXPENSE" | "TRANSFER";
 
 /** Flat: no subcategories. Colour and icon come from constants/categoryStyle. */
@@ -577,11 +593,12 @@ export interface LoanSplitSuggestion {
   escrow_category_id?: string | null;
 }
 
+/** One month-end. The three figures are null together when no balance is known for that month. */
 export interface NetWorthPoint {
   date: string;
-  assets: number;
-  liabilities: number;
-  net_worth: number;
+  assets: number | null;
+  liabilities: number | null;
+  net_worth: number | null;
 }
 
 export interface CategorySpendPoint {
@@ -621,6 +638,10 @@ export interface DashboardAnalyticsResponse {
   total_liabilities: number;
   monthly_cash_flow: CashFlowSummary;
   net_worth_history: NetWorthPoint[];
+  /** Accounts left out of at least one plotted month because their balance then is unknown. */
+  net_worth_missing_account_ids?: string[];
+  /** Assets whose past values are drawn as a straight line between the values entered. */
+  net_worth_estimated_account_ids?: string[];
   category_spending: CategorySpendPoint[];
   sankey: SankeyData;
   /** Currencies left out of the totals because no exchange rate is known yet. */

@@ -432,3 +432,28 @@ describe("emergency fund calculation request", () => {
     expect(url.searchParams.get("excluded_categories")).toBe("c1,c2");
   });
 });
+
+describe("account valuations", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("lists, saves and deletes values", async () => {
+    const entry = { id: "v1", as_of_date: "2021-03-01", value: 440000, note: null, is_current: false };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(200, [entry]))
+      .mockResolvedValueOnce(jsonResponse(200, entry))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(api.getAccountValuations("home")).resolves.toEqual([entry]);
+    await expect(api.saveAccountValuation("home", { as_of_date: "2021-03-01", value: 440000 })).resolves.toEqual(entry);
+    await expect(api.deleteAccountValuation("home", "v1")).resolves.toBeUndefined();
+
+    expect(fetchMock.mock.calls.map(([url, init]) => [init.method, url])).toEqual([
+      ["GET", "/api/accounts/home/valuations"],
+      ["PUT", "/api/accounts/home/valuations"],
+      ["DELETE", "/api/accounts/home/valuations/v1"],
+    ]);
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ as_of_date: "2021-03-01", value: 440000 });
+  });
+});

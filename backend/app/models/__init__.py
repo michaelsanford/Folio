@@ -1,6 +1,7 @@
 from app.core.database import Base
 from app.models.account import Account, AccountType, LoanCompounding, PaymentFrequency
 from app.models.loan_term import LoanPrepayment, LoanTerm, PrepaymentType
+from app.models.account_valuation import AccountValuation
 from app.models.category import Category, CategoryType
 from app.models.statement_file import StatementFile
 from app.models.transaction import Transaction, TransactionSplit, TransactionStatus
@@ -30,6 +31,7 @@ __all__ = [
     "FxRate",
     "Account",
     "AccountType",
+    "AccountValuation",
     "LoanCompounding",
     "PaymentFrequency",
     "LoanTerm",

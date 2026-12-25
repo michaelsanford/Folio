@@ -115,8 +115,12 @@ def import_database(db: Session, src: Path) -> dict[str, int]:
         try:
             with engine.connect() as source:
                 links: list[tuple[str, str]] = []
+                present = set(inspect(source).get_table_names())
                 for table in _tables():
-                    # An export from an earlier release lacks the columns added since.
+                    # An export from an earlier release lacks the tables and columns added since.
+                    if table.name not in present:
+                        counts[table.name] = 0
+                        continue
                     exported = {c["name"] for c in inspect(source).get_columns(table.name)}
                     columns = [c for c in table.c if c.name in exported]
                     rows = [dict(r) for r in source.execute(select(*columns)).mappings()]

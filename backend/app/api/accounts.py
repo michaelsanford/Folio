@@ -3,6 +3,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 from app.core.actor import Actor, authorize
 from app.core.batching import delete_in_batches, update_in_batches
+from app.core import clock
 from app.core.database import get_db
 from app.core.money import to_cents
 from app.core.period_lock import PeriodClosedError, TransferPartnerClosedError, locked_before
@@ -10,11 +11,14 @@ from app.core.visibility import is_restricted, totals_scope, unrestricted
 from app.models.household import HouseholdMember
 from app.models.goal import Goal
 from app.models.investment import Holding, InvestmentActivity, Lot
+from app.models.account_valuation import AccountValuation
 from app.models.snapshot import AccountBalanceSnapshot
 from app.models.statement_file import StatementFile
 from app.models.transaction import Transaction, TransactionSplit
 from app.models.account import (
     LIABILITY_TYPES,
+    TERM_LOAN_TYPES,
+    VALUED_BY_HAND_TYPES,
     Account,
     AccountType,
     AccountVisibility,
@@ -36,6 +40,8 @@ from app.schemas.loans import (
     LoanTermResponse,
     LoanTermUpdate,
 )
+from app.schemas.valuation import AccountValuationIn, AccountValuationResponse
+from app.services.ledger.valuations import NewerValueError, list_valuations, prepare_new_value, set_valuation
 from app.services.loans.amortization import (
     build_renewal_draft,
     estimate_payment,
@@ -44,14 +50,6 @@ from app.services.loans.amortization import (
 )
 
 router = APIRouter(prefix="/accounts", tags=["Accounts"])
-
-TERM_LOAN_TYPES = frozenset({
-    AccountType.MORTGAGE,
-    AccountType.VEHICLE_LOAN,
-    AccountType.STUDENT_LOAN,
-    AccountType.PERSONAL_LOAN,
-    AccountType.OTHER_LIABILITY,
-})
 
 
 def _sync_account_from_current_term(account: Account) -> None:
@@ -356,6 +354,10 @@ def update_account(
         to_cents(new_balance) != account.current_balance_cents or balance_as_of is not None
     ):
         # A new balance, or the same one for another day: it holds from then on.
+        try:
+            prepare_new_value(db, account, balance_as_of or clock.today())
+        except NewerValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         anchor_account_balance(account, to_cents(new_balance), balance_as_of)
         reanchor = True
 
@@ -443,6 +445,7 @@ def _delete_account_rows(db: Session, account: Account) -> None:
     delete_in_batches(db, TransactionSplit, TransactionSplit.transaction_id.in_(own_txns))
     delete_in_batches(db, Transaction, Transaction.account_id == account_id)
     delete_in_batches(db, AccountBalanceSnapshot, AccountBalanceSnapshot.account_id == account_id)
+    delete_in_batches(db, AccountValuation, AccountValuation.account_id == account_id)
     own_holdings = select(Holding.id).where(Holding.account_id == account_id).scalar_subquery()
     delete_in_batches(db, Lot, Lot.holding_id.in_(own_holdings))
     delete_in_batches(db, Holding, Holding.account_id == account_id)
@@ -676,5 +679,62 @@ def delete_loan_prepayment(
     if prep is None:
         raise HTTPException(status_code=404, detail="Prepayment not found")
     db.delete(prep)
+    db.commit()
+    return None
+
+
+def _require_valued_asset(db: Session, account_id: str) -> Account:
+    account = db.query(Account).filter(Account.id == account_id).first()
+    if not account:
+        raise HTTPException(status_code=404, detail="Account not found")
+    if account.type not in VALUED_BY_HAND_TYPES:
+        raise HTTPException(
+            status_code=400, detail="Past values are only for homes, vehicles and other assets you value yourself"
+        )
+    return account
+
+
+@router.get("/{account_id}/valuations", response_model=list[AccountValuationResponse])
+def list_account_valuations(account_id: str, db: Session = Depends(get_db)):
+    """What a home, vehicle or other asset was worth over time, the current value included."""
+    return list_valuations(db, _require_valued_asset(db, account_id))
+
+
+@router.put("/{account_id}/valuations", response_model=AccountValuationResponse)
+def set_account_valuation(
+    account_id: str,
+    valuation_in: AccountValuationIn,
+    actor: Actor = Depends(authorize),
+    db: Session = Depends(get_db),
+):
+    """Record what an asset was worth on a day. The latest value is the account's balance."""
+    account = _require_valued_asset(db, account_id)
+    if valuation_in.as_of_date > clock.today():
+        raise HTTPException(status_code=422, detail="Choose today or an earlier date.")
+    set_valuation(
+        db, account, valuation_in.as_of_date, to_cents(valuation_in.value), (valuation_in.note or "").strip() or None
+    )
+    db.commit()
+    return next(v for v in list_valuations(db, account) if v.as_of_date == valuation_in.as_of_date)
+
+
+@router.delete("/{account_id}/valuations/{valuation_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_account_valuation(
+    account_id: str,
+    valuation_id: str,
+    actor: Actor = Depends(authorize),
+    db: Session = Depends(get_db),
+):
+    account = _require_valued_asset(db, account_id)
+    row = (
+        db.query(AccountValuation)
+        .filter(AccountValuation.id == valuation_id, AccountValuation.account_id == account.id)
+        .first()
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="Value not found")
+    if row.as_of_date == account.balance_anchor_date:
+        raise HTTPException(status_code=409, detail="This is the current value. Enter a new one instead.")
+    db.delete(row)
     db.commit()
     return None

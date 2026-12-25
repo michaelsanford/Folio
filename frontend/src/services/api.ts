@@ -1,5 +1,7 @@
 import type {
   Account,
+  AccountValuation,
+  AccountValuationInput,
   Category,
   Transaction,
   TransactionCreateInput,
@@ -609,6 +611,17 @@ export const api = {
     }),
   deleteAccount: (id: string) =>
     request<void>(`/accounts/${id}`, { method: "DELETE" }),
+  /** What a home, vehicle or other asset was worth over time, oldest first. */
+  getAccountValuations: (accountId: string) =>
+    request<AccountValuation[]>(`/accounts/${accountId}/valuations`),
+  /** Adds a value, or replaces the one entered for the same date. */
+  saveAccountValuation: (accountId: string, valuation: AccountValuationInput) =>
+    request<AccountValuation>(`/accounts/${accountId}/valuations`, {
+      method: "PUT",
+      body: JSON.stringify(valuation),
+    }),
+  deleteAccountValuation: (accountId: string, valuationId: string) =>
+    request<void>(`/accounts/${accountId}/valuations/${valuationId}`, { method: "DELETE" }),
   getAmortizationSchedule: (id: string) =>
     request<AmortizationScheduleResponse>(`/accounts/${id}/amortization`),
   getLoanSplitSuggestion: (id: string, paymentAmount?: number) => {

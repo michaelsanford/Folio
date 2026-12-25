@@ -3,6 +3,7 @@ import { Plus, Edit2, Trash2, Info, Users, Check, Lock, Eye, EyeOff, MoreHorizon
 import type {
   Account,
   AccountType,
+  AccountValuation,
   AccountVisibility,
   FxRates,
   HouseholdMember,
@@ -13,6 +14,7 @@ import type {
 import { api, errorMessage } from "../../services/api";
 import {
   getAccountTypeMeta,
+  hasPastValues,
   isAssetAccount,
   isLoanAccount,
   isRevolvingAccount,
@@ -29,6 +31,7 @@ import { Dialog } from "../common/Dialog";
 import { AccountTypePicker } from "./AccountTypePicker";
 import { AccountIconPickerModal } from "./AccountIconPickerModal";
 import { CanadianRulesModal } from "./CanadianRulesModal";
+import { PastValuesSection } from "./PastValuesSection";
 import { InstitutionAutocomplete } from "./InstitutionAutocomplete";
 import { Money } from "../common/Money";
 import { Stat, Stats } from "../common/Stat";
@@ -337,6 +340,22 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
     initialForm.current = form;
     setFormData(form);
     setIsModalOpen(true);
+  };
+
+  /** Past values save on their own. A new current value also moves the open form
+   * on, except where the person has already typed something else. */
+  const handlePastValuesChanged = (current: AccountValuation | null) => {
+    if (current) {
+      const before = initialForm.current;
+      const after = { current_balance: current.value || null, balance_as_of_date: current.as_of_date };
+      initialForm.current = { ...before, ...after };
+      setFormData((prev) =>
+        prev.current_balance === before.current_balance && prev.balance_as_of_date === before.balance_as_of_date
+          ? { ...prev, ...after }
+          : prev,
+      );
+    }
+    onAccountsModified();
   };
 
   const handleTypeChange = (newType: AccountType) => {
@@ -1431,6 +1450,14 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
             </div>
 
           </form>
+          {editingAccount && hasPastValues(editingAccount.type) && (
+            <PastValuesSection
+              key={editingAccount.id}
+              account={editingAccount}
+              canEdit={canEdit}
+              onChanged={handlePastValuesChanged}
+            />
+          )}
         </Dialog>
       )}
 

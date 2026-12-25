@@ -55,7 +55,7 @@ def test_history_reflects_actual_growth(client, db_session, savings_account):
     assert resp.json()["snapshots_written"] > 0
 
     history = client.get("/api/analytics/dashboard").json()["net_worth_history"]
-    values = [p["net_worth"] for p in history]
+    values = [p["net_worth"] for p in history if p["net_worth"] is not None]
 
     assert len(set(values)) > 1, f"history is flat, so it is not real history: {values}"
     assert values == sorted(values), "savings only grew, so the series must be non-decreasing"
@@ -65,7 +65,8 @@ def test_history_reflects_actual_growth(client, db_session, savings_account):
 def test_history_is_empty_before_any_snapshot_rather_than_invented(client, db_session, savings_account):
     """With no snapshots recorded, report nothing instead of repeating today's figure."""
     history = client.get("/api/analytics/dashboard").json()["net_worth_history"]
-    assert all(p["net_worth"] == 0.0 for p in history)
+    assert all(p["net_worth"] is None for p in history[:-1])
+    assert history[-1]["net_worth"] == 0.0
 
 
 def test_snapshot_is_recorded_on_balance_recalculation(client, db_session, savings_account):

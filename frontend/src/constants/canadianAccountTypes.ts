@@ -536,6 +536,11 @@ export function getAccountTypeMeta(type: AccountType): CanadianAccountTypeMeta {
   );
 }
 
+/** Assets worth what someone says they are: their past values can be entered by date. */
+export function hasPastValues(type: AccountType): boolean {
+  return type === "REAL_ESTATE" || type === "VEHICLE_ASSET" || type === "OTHER_ASSET";
+}
+
 export function isAssetAccount(type: AccountType): boolean {
   const meta = CANADIAN_ACCOUNT_TYPES[type];
   return meta ? meta.classification === "ASSET" : true;
