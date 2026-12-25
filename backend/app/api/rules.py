@@ -4,6 +4,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 from app.core.batching import batched_commits
 from app.core.database import get_db
+from app.core.visibility import visible_account_ids
 from app.models.rule import CategorizationRule, RulePatternType
 from app.models.category import Category
 from app.core.period_lock import open_period
@@ -78,6 +79,14 @@ def _reject_unusable_regex(pattern_type: RulePatternType | None, pattern: str | 
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=error)
 
 
+def _check_account(db: Session, account_id: str | None, rule: CategorizationRule | None = None) -> None:
+    """A rule may only be newly limited to an account the person sees in detail."""
+    if account_id is None or (rule is not None and account_id == rule.target_account_id):
+        return
+    if account_id not in visible_account_ids(db):
+        raise HTTPException(status_code=404, detail="Account not found")
+
+
 DUPLICATE_RULE_MESSAGE = "A rule with that pattern and match type already exists."
 
 
@@ -98,6 +107,7 @@ def create_rule(rule_in: CategorizationRuleCreate, db: Session = Depends(get_db)
     if not category:
         raise HTTPException(status_code=404, detail="Category not found")
     _reject_unusable_regex(rule_in.pattern_type, rule_in.pattern)
+    _check_account(db, rule_in.target_account_id)
 
     rule = CategorizationRule(**rule_in.model_dump())
     db.add(rule)
@@ -120,6 +130,7 @@ def update_rule(rule_id: str, rule_in: CategorizationRuleUpdate, db: Session = D
     if "category_id" in update_data and update_data["category_id"] != rule.category_id:
         if db.query(Category.id).filter(Category.id == update_data["category_id"]).first() is None:
             raise HTTPException(status_code=404, detail="Category not found")
+    _check_account(db, update_data.get("target_account_id"), rule)
     for field, val in update_data.items():
         setattr(rule, field, val)
 
