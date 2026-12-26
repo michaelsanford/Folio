@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { Fingerprint, KeyRound, Laptop, Smartphone, Trash2 } from "lucide-react";
 import { api, errorMessage } from "../../services/api";
 import { formatDate } from "../../utils/format";
+import { rememberPasskey } from "../../utils/lastSignIn";
 import type { PasskeyInfo } from "../../types";
 import {
   createPasskeyCredential,
@@ -67,6 +68,7 @@ export const PasskeysPanel: React.FC = () => {
       const { options } = await api.passkeys.beginRegistration();
       const credential = await createPasskeyCredential(options);
       await api.passkeys.completeRegistration(credential);
+      rememberPasskey(true);
       setNotice("Passkey added. You can use it next time you sign in.");
       await load();
     } catch (err: any) {
@@ -85,6 +87,7 @@ export const PasskeysPanel: React.FC = () => {
     try {
       await api.passkeys.remove(credentialId);
       setConfirmRemoveId(null);
+      if (!passkeys.some((p) => p.credential_id !== credentialId)) rememberPasskey(false);
       setNotice("Passkey removed.");
       await load();
     } catch (err: any) {

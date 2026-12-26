@@ -13,31 +13,15 @@ import {
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { FolioMark } from "../common/FolioMark";
-import { api } from "../../services/api";
+import { ApiError, api, errorMessage } from "../../services/api";
 import type { CognitoAuthResponse } from "../../types";
 import {
   getPasskeyAssertion,
   isPasskeyCancelledError,
   isPasskeySupported,
 } from "../../utils/webauthn";
-
-const LAST_EMAIL_KEY = "folio:last-email";
-
-function readLastEmail(): string {
-  try {
-    return localStorage.getItem(LAST_EMAIL_KEY) ?? "";
-  } catch {
-    return "";
-  }
-}
-
-function writeLastEmail(email: string): void {
-  try {
-    if (email) localStorage.setItem(LAST_EMAIL_KEY, email);
-  } catch {
-    // localStorage unavailable
-  }
-}
+import { type SignInMethod, readLastSignIn, rememberPasskey, rememberSignIn } from "../../utils/lastSignIn";
+import { PasskeyContinue } from "./PasskeyContinue";
 
 interface LockScreenProps {
   onUnlocked: () => void;
@@ -240,7 +224,9 @@ export const LockScreen: React.FC<LockScreenProps> = ({
 
   // Cognito sign-in & challenge state
   const [cognitoStep, setCognitoStep] = useState<CognitoStep>("login");
-  const [email, setEmail] = useState(readLastEmail);
+  const [lastSignIn, setLastSignIn] = useState(readLastSignIn);
+  const [showForm, setShowForm] = useState(!lastSignIn.passkey);
+  const [email, setEmail] = useState(lastSignIn.email);
   const emailInputRef = useRef<HTMLInputElement>(null);
   const [cognitoPassword, setCognitoPassword] = useState("");
   const [showCognitoPassword, setShowCognitoPassword] = useState(false);
@@ -258,7 +244,9 @@ export const LockScreen: React.FC<LockScreenProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [passkeyLoading, setPasskeyLoading] = useState(false);
+  const [passkeyFinishing, setPasskeyFinishing] = useState(false);
   const passkeySupported = isPasskeySupported();
+  const canContinueWithPasskey = passkeySupported && lastSignIn.passkey;
   const anyLoading = isLoading || passkeyLoading;
 
   // The browser's passkey prompt outlives this screen unless it is aborted.
@@ -287,10 +275,24 @@ export const LockScreen: React.FC<LockScreenProps> = ({
     setError(errorMessage);
   };
 
-  const applyCognitoResponse = (res: CognitoAuthResponse, fallbackUser: string) => {
+  /** Leave the one-tap screen for the full form, closing any open passkey prompt. */
+  const openForm = (withEmail: string) => {
+    passkeyAbortRef.current?.abort();
+    setPasskeyLoading(false);
+    setError(null);
+    setEmail(withEmail);
+    setCognitoPassword("");
+    setShowForm(true);
+  };
+
+  const applyCognitoResponse = (
+    res: CognitoAuthResponse,
+    fallbackUser: string,
+    method: SignInMethod = "password"
+  ) => {
     if (res.status === "authenticated") {
       const remembered = (res.username || fallbackUser).trim().toLowerCase();
-      if (remembered.includes("@")) writeLastEmail(remembered);
+      if (remembered.includes("@")) rememberSignIn(remembered, method);
       onUnlocked();
       return;
     }
@@ -369,8 +371,8 @@ export const LockScreen: React.FC<LockScreenProps> = ({
     }
   };
 
-  const handlePasskeySignIn = async () => {
-    const cleanEmail = email.trim().toLowerCase();
+  const handlePasskeySignIn = async (account: string) => {
+    const cleanEmail = account.trim().toLowerCase();
     if (!cleanEmail) {
       setError("Enter your email address to use a passkey.");
       emailInputRef.current?.focus();
@@ -390,6 +392,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
       if (signal.aborted) return;
       const credential = await getPasskeyAssertion(begin.options, signal);
       if (signal.aborted) return;
+      setPasskeyFinishing(true);
       const res = await api.auth.cognitoPasskeyComplete({
         username: begin.username,
         email: cleanEmail,
@@ -397,13 +400,24 @@ export const LockScreen: React.FC<LockScreenProps> = ({
         credential,
       });
       if (signal.aborted) return;
-      applyCognitoResponse(res, cleanEmail);
-    } catch (err: any) {
+      applyCognitoResponse(res, cleanEmail, "passkey");
+    } catch (err: unknown) {
       if (signal.aborted || isPasskeyCancelledError(err)) return;
-      setError(err?.message || "Unable to sign in with a passkey.");
+      const message = errorMessage(err, "Unable to sign in with a passkey.");
+      setError(message);
+      if (!showForm && err instanceof ApiError && err.status === 401 && !/expired/i.test(message)) {
+        // The account has no such passkey any more: offer the other way in.
+        rememberPasskey(false);
+        setLastSignIn({ email: cleanEmail, passkey: false });
+        setEmail(cleanEmail);
+        setShowForm(true);
+      }
     } finally {
-      // Aborted means unmounted (or superseded): nothing left to update.
-      if (!signal.aborted) setPasskeyLoading(false);
+      // Aborted means unmounted, superseded or switched to the form: nothing left to update.
+      if (!signal.aborted) {
+        setPasskeyLoading(false);
+        setPasskeyFinishing(false);
+      }
     }
   };
 
@@ -571,7 +585,20 @@ export const LockScreen: React.FC<LockScreenProps> = ({
               </div>
             ) : authMode === "cognito" ? (
               <>
-                {cognitoStep === "login" && (
+                {cognitoStep === "login" && canContinueWithPasskey && !showForm && (
+                  <PasskeyContinue
+                    email={lastSignIn.email}
+                    isWaiting={passkeyLoading}
+                    isFinishing={passkeyFinishing}
+                    onContinue={() => void handlePasskeySignIn(lastSignIn.email)}
+                    onUsePassword={() => openForm(lastSignIn.email)}
+                    onUseAnotherAccount={() => openForm("")}
+                  >
+                    <ErrorNote message={error} />
+                  </PasskeyContinue>
+                )}
+
+                {cognitoStep === "login" && (showForm || !canContinueWithPasskey) && (
                   <form onSubmit={handleCognitoLoginSubmit} className="flex flex-col gap-4">
                     <Field
                       ref={emailInputRef}
@@ -583,7 +610,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                       onChange={(e) => setEmail(e.target.value)}
                       placeholder="you@example.com"
                       autoComplete="username webauthn"
-                      autoFocus
+                      autoFocus={!(canContinueWithPasskey && email)}
                       required
                     />
                     <PasswordField
@@ -596,6 +623,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                       onChange={(e) => setCognitoPassword(e.target.value)}
                       placeholder="••••••••••••"
                       autoComplete="current-password"
+                      autoFocus={canContinueWithPasskey && Boolean(email)}
                       required
                     />
                     <ErrorNote message={error} />
@@ -614,7 +642,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                         </div>
                         <button
                           type="button"
-                          onClick={handlePasskeySignIn}
+                          onClick={() => void handlePasskeySignIn(email)}
                           disabled={anyLoading}
                           className="w-full h-12 px-4 rounded-lg border border-default bg-surface-subtle hover:bg-surface-hover disabled:opacity-50 disabled:cursor-not-allowed text-main text-base font-medium flex items-center justify-center gap-2 outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] transition-colors active:scale-[0.98] cursor-pointer"
                         >
@@ -628,6 +656,16 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                           )}
                         </button>
                       </>
+                    )}
+                    {canContinueWithPasskey && !anyLoading && (
+                      <SecondaryButton
+                        onClick={() => {
+                          setError(null);
+                          setShowForm(false);
+                        }}
+                      >
+                        Back to passkey sign-in
+                      </SecondaryButton>
                     )}
                   </form>
                 )}
