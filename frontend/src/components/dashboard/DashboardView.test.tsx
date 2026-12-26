@@ -129,11 +129,33 @@ describe("DashboardView", () => {
       expect(series().data).toEqual([null, null, 100, 200, null, 300, 450]);
       expect(series().connectNulls).toBe(false);
       expect(screen.getByRole("img", { name: "Net worth from M3 to M7, from $100 to $450" })).toBeDefined();
-      expect(screen.getByText(/vs last month/).textContent).toContain("150");
     });
 
-    it("compares with last month only when both months are known", () => {
-      withHistory([100, 200, null, 300]);
+    it("shows the change worked out by the server, not the difference between two months", () => {
+      withHistory([100, 5000], { net_worth_change: { amount: -40, left_out_account_ids: ["a"] } });
+      expect(screen.getByText(/vs last month/).textContent).toMatch(/40 vs last month/);
+      expect(screen.queryByText(/4,900/)).toBeNull();
+    });
+
+    it("says how many accounts the change leaves out, and names them when asked", () => {
+      withHistory([100, 5000], { net_worth_change: { amount: -40, left_out_account_ids: ["a", "gone"] } });
+      const button = screen.getByRole("button", { name: /Not counting 2 accounts with no balance for \S+/ });
+      const list = document.getElementById(button.getAttribute("aria-controls")!)!;
+      expect(list.hidden).toBe(true);
+      fireEvent.click(button);
+      expect(button.getAttribute("aria-expanded")).toBe("true");
+      expect(list.hidden).toBe(false);
+      expect([...list.children].map((li) => li.textContent)).toEqual([acc("a").name, "Another account"]);
+    });
+
+    it("mentions no accounts when none is left out", () => {
+      withHistory([100, 250], { net_worth_change: { amount: 150, left_out_account_ids: [] } });
+      expect(screen.getByText(/vs last month/).textContent).toContain("150");
+      expect(screen.queryByRole("button", { name: /Not counting/ })).toBeNull();
+    });
+
+    it("leaves the change out when there is nothing to compare with", () => {
+      withHistory([100, 200, null, 300], { net_worth_change: null });
       expect(screen.queryByText(/vs last month/)).toBeNull();
     });
 

@@ -51,6 +51,16 @@ class MonthEnd:
     net_worth: float | None
 
 
+@dataclass(frozen=True)
+class SinceLastMonth:
+    """How far net worth has moved since the last month end, over the accounts
+    whose balance was known then (or that started from zero since)."""
+
+    amount: float
+    # Accounts left out: their whole balance would read as a gain or a loss.
+    left_out: frozenset[str]
+
+
 @dataclass
 class NetWorthSeries:
     points: list[MonthEnd] = field(default_factory=list)
@@ -58,6 +68,8 @@ class NetWorthSeries:
     missing: set[str] = field(default_factory=set)
     # Accounts with a value drawn between two entered ones.
     estimated: set[str] = field(default_factory=set)
+    # None when nothing is known of the last month end.
+    since_last_month: SinceLastMonth | None = None
 
 
 class _Dated:
@@ -327,8 +339,10 @@ def net_worth_series(
 
     ends = _month_ends(months)
     records = _Records(db, accounts, [end for _, end in ends])
+    last_net_cents: int | None = None
+    left_out: set[str] = set()
     for label, end in ends:
-        assets = liabilities = 0
+        assets = liabilities = comparable = 0
         known = end == ends[-1][1]
         unknown: set[str] = set()
         for account in accounts:
@@ -344,14 +358,23 @@ def net_worth_series(
             if estimated:
                 series.estimated.add(account.id)
             cents = household_amount_cents(cents, account.currency, rates or {})
-            if account.type in liability_types:
+            owed = account.type in liability_types
+            if owed:
                 liabilities += cents  # owed is positive; a card in credit is negative
             else:
                 assets += cents
+            if account.id not in left_out:
+                comparable += -cents if owed else cents
         if not known:
             series.points.append(MonthEnd(label, None, None, None))
             continue
         series.missing |= unknown
+        if len(ends) > 1 and end == ends[-2][1]:
+            last_net_cents, left_out = assets - liabilities, unknown
+        elif end == ends[-1][1] and last_net_cents is not None:
+            series.since_last_month = SinceLastMonth(
+                float(from_cents(comparable - last_net_cents)), frozenset(left_out)
+            )
         series.points.append(
             MonthEnd(
                 label,

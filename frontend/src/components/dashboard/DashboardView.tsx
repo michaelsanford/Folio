@@ -84,7 +84,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     <div className={`max-w-[1440px] mx-auto ${pageStack}`}>
       <DashboardHeader
         analytics={analytics}
-        accountCount={accounts.length}
+        accounts={accounts}
         hiddenCount={hiddenCount}
         onHiddenAccountsChange={onHiddenAccountsChange}
       />

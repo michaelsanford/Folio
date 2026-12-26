@@ -25,7 +25,10 @@ def register_overview_tools(mcp: MCPServer) -> None:
             "Get household net worth, income, spending, cash flow, top categories, and balance trend for a month "
             "(the current one by default; net worth is always today's). monthly_cash_flow.previous holds the month "
             "before for comparison, from start to end inclusive: the same days of it while the month asked for is "
-            "running, otherwise all of it. has_records false means there is nothing to compare with."
+            "running, otherwise all of it. has_records false means there is nothing to compare with. "
+            "For how net worth moved since last month, use net_worth_change, not the difference between two "
+            "net_worth_history months: an account whose earlier balance is unknown is missing from those months "
+            "(net_worth_missing_account_ids), so its whole balance would look like a gain."
         ),
         annotations=READ_ONLY,
     )

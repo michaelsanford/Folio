@@ -2,11 +2,12 @@ import React from "react";
 import { Figures } from "../common/Figures";
 import { Money } from "../common/Money";
 import { getDateLocale, joinNaturally } from "../../utils/format";
-import type { DashboardAnalyticsResponse } from "../../types";
+import { NetWorthChangeLine } from "./NetWorthChangeLine";
+import type { Account, DashboardAnalyticsResponse } from "../../types";
 
 interface DashboardHeaderProps {
   analytics: DashboardAnalyticsResponse;
-  accountCount: number;
+  accounts: Account[];
   hiddenCount: number;
   onHiddenAccountsChange?: (ids: string[]) => void;
 }
@@ -14,16 +15,12 @@ interface DashboardHeaderProps {
 /** The month, and where net worth stands today. */
 export const DashboardHeader: React.FC<DashboardHeaderProps> = ({
   analytics,
-  accountCount,
+  accounts,
   hiddenCount,
   onHiddenAccountsChange,
 }) => {
   const unconverted = analytics.unconverted_currencies ?? [];
   const monthTitle = new Date().toLocaleDateString(getDateLocale(), { month: "long", year: "numeric" });
-  const history = analytics.net_worth_history;
-  const thisMonth = history[history.length - 1]?.net_worth ?? null;
-  const lastMonth = history[history.length - 2]?.net_worth ?? null;
-  const monthChange = thisMonth !== null && lastMonth !== null ? thisMonth - lastMonth : null;
 
   return (
     <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
@@ -37,7 +34,7 @@ export const DashboardHeader: React.FC<DashboardHeaderProps> = ({
           ) : (
             <>
               <span className="tabular-nums">
-                {accountCount - hiddenCount} of {accountCount}
+                {accounts.length - hiddenCount} of {accounts.length}
               </span>{" "}
               accounts
               {onHiddenAccountsChange && (
@@ -59,11 +56,7 @@ export const DashboardHeader: React.FC<DashboardHeaderProps> = ({
       <div className="min-w-0 text-main">
         <div className="text-sm text-sub">Net worth</div>
         <Money value={analytics.current_net_worth} size="hero" className="block mt-1" />
-        {monthChange !== null && (
-          <div className="mt-2 text-sm text-sub">
-            <Money value={monthChange} signed cents={false} /> vs last month
-          </div>
-        )}
+        {analytics.net_worth_change && <NetWorthChangeLine change={analytics.net_worth_change} accounts={accounts} />}
         <Figures
           className="mt-2"
           cents={false}

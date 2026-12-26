@@ -17,6 +17,7 @@ from app.services.analytics.classification import split_kind_case
 from app.services.snapshots.net_worth import net_worth_series
 from app.core.category_style import DEFAULT_COLOR, DEFAULT_ICON
 from app.schemas.analytics import (
+    NetWorthChange,
     NetWorthPoint,
     CategorySpendPoint,
     CashFlowSummary,
@@ -292,6 +293,11 @@ def get_dashboard_analytics(
     )
     # Named only to people who can see them: others' totals-only accounts are not.
     nameable = visible_account_ids(db) if history.missing or history.estimated else set()
+    change = history.since_last_month
+    if change is not None and not change.left_out <= nameable:
+        # The chart jumps by the balance of an account left out here, so next to
+        # it this figure would give away one the viewer sees only as a total.
+        change = None
 
     # 2. Monthly Cash Flow (Transactions in target month)
     start_of_month = datetime(target_year, target_month, 1)
@@ -402,6 +408,9 @@ def get_dashboard_analytics(
             NetWorthPoint(date=p.label, assets=p.assets, liabilities=p.liabilities, net_worth=p.net_worth)
             for p in history.points
         ],
+        net_worth_change=change and NetWorthChange(
+            amount=change.amount, left_out_account_ids=sorted(change.left_out)
+        ),
         net_worth_missing_account_ids=sorted(history.missing & nameable),
         net_worth_estimated_account_ids=sorted(history.estimated & nameable),
         category_spending=category_spending,

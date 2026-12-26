@@ -603,6 +603,12 @@ export interface NetWorthPoint {
   net_worth: number | null;
 }
 
+export interface NetWorthChange {
+  amount: number;
+  /** Accounts with no known balance last month, so not in the amount. */
+  left_out_account_ids: string[];
+}
+
 export interface CategorySpendPoint {
   category_id: string;
   category_name: string;
@@ -700,6 +706,8 @@ export interface DashboardAnalyticsResponse {
   total_liabilities: number;
   monthly_cash_flow: CashFlowSummary;
   net_worth_history: NetWorthPoint[];
+  /** Since last month's end, over the accounts known then; null when there is nothing to compare with. */
+  net_worth_change?: NetWorthChange | null;
   /** Accounts left out of at least one plotted month because their balance then is unknown. */
   net_worth_missing_account_ids?: string[];
   /** Assets whose past values are drawn as a straight line between the values entered. */

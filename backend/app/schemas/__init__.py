@@ -82,6 +82,7 @@ from app.schemas.loans import (
     LoanTermUpdate,
 )
 from app.schemas.analytics import (
+    NetWorthChange,
     NetWorthPoint,
     CategorySpendPoint,
     CashFlowSummary,
@@ -145,6 +146,7 @@ __all__ = [
     "LoanTermResponse",
     "LoanTermSummary",
     "LoanTermUpdate",
+    "NetWorthChange",
     "NetWorthPoint",
     "CategorySpendPoint",
     "CashFlowSummary",

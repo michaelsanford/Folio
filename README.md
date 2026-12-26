@@ -163,6 +163,7 @@ Folio is architected for Canadian legal, tax, and banking realities:
     - Homes, vehicles and other assets: a straight line between the values entered. Add the price paid or an appraisal under Accounts > edit > Past values; entering a new current value keeps the one it replaces. The dashboard says when a line is estimated.
     - Investments: the value recorded at the time, else the holdings at that day's prices.
   - A month in which nothing is known is a gap, not $0. An account whose earlier balance is unknown is left out of those months, and the dashboard names it. Other currencies are converted at the latest stored rate.
+  - The change "vs last month" under your net worth counts only accounts whose balance is known at the end of last month, or that started from zero since, so importing an account isn't a gain. It says how many it leaves out and names them. It is hidden when one of those is shared with you as **Totals only**, since the difference would give its balance away.
 
 - **Liability Balances Are the Amount Owed**:
   - Transactions keep cash-flow signs on every account (a card purchase is negative, a payment to the card positive), but a card, loan, line or mortgage balance is stored as the positive amount owed. A card paid beyond its balance shows as in credit.

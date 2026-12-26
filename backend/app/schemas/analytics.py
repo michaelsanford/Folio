@@ -11,6 +11,14 @@ class NetWorthPoint(BaseModel):
     net_worth: float | None
 
 
+class NetWorthChange(BaseModel):
+    """Today's net worth against last month's end, over the accounts known at both."""
+
+    amount: float
+    # Accounts with no known balance last month, so not in ``amount``.
+    left_out_account_ids: list[str] = []
+
+
 class CategorySpendPoint(BaseModel):
     category_id: str
     category_name: str
@@ -69,6 +77,8 @@ class DashboardAnalyticsResponse(BaseModel):
     total_liabilities: float
     monthly_cash_flow: CashFlowSummary
     net_worth_history: list[NetWorthPoint]
+    # None when there is nothing to compare with.
+    net_worth_change: NetWorthChange | None = None
     # Accounts left out of some of those months because their balance then is
     # unknown, and assets whose past values are drawn between entered ones.
     net_worth_missing_account_ids: list[str] = []
