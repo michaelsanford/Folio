@@ -4,6 +4,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_serializer, field_validator
 
+from app.schemas.comparison import FamilyType, Region
+
 
 class NumberFormatPreferences(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -58,6 +60,18 @@ class UiPreferences(BaseModel):
             Field(max_length=12),
         ],
     ] | None = None
+    dashboard_accounts_view: Literal["chart", "list"] | None = None
+    # About the person, for the dashboard's comparison with typical families.
+    # Only they can read them. The postal code is its first three characters.
+    birth_year: Annotated[int, Field(ge=1900, le=2100)] | None = None
+    postal_prefix: Annotated[
+        str, StringConstraints(pattern=r"^[ABCEGHJ-NPRSTVXY][0-9][ABCEGHJ-NPRSTV-Z]$")
+    ] | None = None
+    # Compare with this region instead of the postal code's province.
+    comparison_region: Region | None = None
+    family_type: FamilyType | None = None
+    # They have a workplace pension whose value isn't in Folio.
+    pension_not_counted: bool | None = None
 
 
 class PreferencesResponse(BaseModel):

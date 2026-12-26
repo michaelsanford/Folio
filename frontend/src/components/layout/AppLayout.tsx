@@ -27,6 +27,7 @@ import { useCanEdit, useSession } from "../../hooks/useSession";
 import { useMyAvatar } from "../../hooks/useAvatar";
 import { Avatar } from "../common/avatar/Avatar";
 import { ProfileModal } from "../profile/ProfileModal";
+import { onOpenProfile, type ProfileTab } from "../../utils/profileDialog";
 import { Sidebar } from "./Sidebar";
 
 export type NavTab =
@@ -146,7 +147,9 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
     return () => document.removeEventListener("keydown", onKey);
   }, [mobileMenuOpen]);
   const [isThemeModalOpen, setIsThemeModalOpen] = useState(false);
-  const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
+  /** The section "Your profile" is open on; null while it is closed. */
+  const [profileTab, setProfileTab] = useState<ProfileTab | null>(null);
+  useEffect(() => onOpenProfile(setProfileTab), []);
   const avatar = useMyAvatar();
   const session = useSession();
   const myMemberId = session.me?.member_id ?? null;
@@ -204,7 +207,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
         hasHousehold={(householdMembers?.length ?? 0) > 0}
         onHousehold={householdMembers ? onManageHousehold : undefined}
         onAppearance={() => setIsThemeModalOpen(true)}
-        onProfile={() => setIsProfileModalOpen(true)}
+        onProfile={() => setProfileTab("avatar")}
         onSignOut={onSignOut}
         updateReady={updateReady}
         updating={updating}
@@ -230,7 +233,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                 <RefreshCw className={`w-5 h-5 ${updating ? spinning : ""}`} strokeWidth={2} />
               </button>
             )}
-            <button type="button" onClick={() => setIsProfileModalOpen(true)} className={iconButton} aria-label="Your profile">
+            <button type="button" onClick={() => setProfileTab("avatar")} className={iconButton} aria-label="Your profile">
               <Avatar choice={avatar} size={32} />
             </button>
             <button type="button" onClick={() => setIsThemeModalOpen(true)} className={iconButton} aria-label="Appearance">
@@ -300,7 +303,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
               type="button"
               onClick={() => {
                 setMobileMenuOpen(false);
-                setIsProfileModalOpen(true);
+                setProfileTab("avatar");
               }}
               className="w-full min-h-12 py-2 mt-2 flex items-center gap-3 px-3 rounded-lg text-base text-sub bg-surface-hover transition-colors"
             >
@@ -365,8 +368,8 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
         isOpen={isThemeModalOpen}
         onClose={() => setIsThemeModalOpen(false)}
       />
-      {isProfileModalOpen && (
-        <ProfileModal isOpen onClose={() => setIsProfileModalOpen(false)} />
+      {profileTab && (
+        <ProfileModal isOpen initialTab={profileTab} onClose={() => setProfileTab(null)} />
       )}
     </div>
   );

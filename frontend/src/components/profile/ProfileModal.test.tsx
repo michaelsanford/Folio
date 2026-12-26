@@ -32,11 +32,11 @@ describe("ProfileModal", () => {
     vi.restoreAllMocks();
   });
 
-  it("shows Avatar-only without Passkeys tab in local master-passphrase mode", () => {
+  it("shows Avatar and About you without a Passkeys tab in local master-passphrase mode", () => {
     setSession({ ...baseMe, user_key: "owner", shared_household: false }, [], null);
     render(<ProfileModal isOpen onClose={() => {}} />);
 
-    expect(screen.getByRole("heading", { name: "Your avatar" })).toBeDefined();
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Avatar", "About you"]);
     expect(screen.queryByRole("tab", { name: "Passkeys" })).toBeNull();
   });
 
@@ -163,6 +163,7 @@ describe("ProfileModal", () => {
     vi.spyOn(api.passkeys, "list").mockResolvedValue({ enabled: true, passkeys: [] });
     render(<ProfileModal isOpen onClose={() => {}} />);
     const avatar = screen.getByRole("tab", { name: "Avatar" });
+    const about = screen.getByRole("tab", { name: "About you" });
     const passkeys = screen.getByRole("tab", { name: "Passkeys" });
     expect(avatar.getAttribute("tabindex")).toBe("0");
     expect(passkeys.getAttribute("tabindex")).toBe("-1");
@@ -170,6 +171,8 @@ describe("ProfileModal", () => {
     expect(avatar.getAttribute("aria-controls")).toBe(screen.getByRole("tabpanel").id);
 
     fireEvent.keyDown(avatar, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(about);
+    fireEvent.keyDown(about, { key: "ArrowRight" });
     expect(passkeys.getAttribute("aria-selected")).toBe("true");
     expect(document.activeElement).toBe(passkeys);
     expect(passkeys.getAttribute("tabindex")).toBe("0");

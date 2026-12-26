@@ -617,6 +617,66 @@ export interface CashFlowSummary {
   total_expenses: number;
   net_savings: number;
   savings_rate: number;
+  previous?: PreviousCashFlow | null;
+}
+
+/** The month before, over the same days; the whole month once this one is over. */
+export interface PreviousCashFlow {
+  start: string;
+  end: string;
+  /** False when that period has no income or spending at all. */
+  has_records: boolean;
+  total_income: number;
+  total_expenses: number;
+  net_savings: number;
+}
+
+export type AgeGroup = "under_35" | "35_44" | "45_54" | "55_64" | "65_plus";
+export type FamilyType = "family" | "person";
+export type ComparisonRegion =
+  | "CA" | "NL" | "PE" | "NS" | "NB" | "QC" | "ON" | "MB" | "SK" | "AB" | "BC"
+  | "QUEBEC_CITY" | "MONTREAL" | "OTTAWA_GATINEAU" | "TORONTO" | "WINNIPEG" | "CALGARY" | "EDMONTON" | "VANCOUVER";
+
+export interface ComparisonSource {
+  name: string;
+  period: string;
+  url: string;
+}
+
+export interface ComparisonRow {
+  key: "net_worth" | "home" | "mortgage" | "rrsp" | "tfsa" | "cash";
+  yours: number;
+  /** Median among the group's families that have one; null when not published. */
+  typical: number | null;
+  holders_percentage: number | null;
+  less_reliable: boolean;
+}
+
+export interface ComparisonMeasure {
+  yours: number | null;
+  typical: number;
+  source: ComparisonSource;
+}
+
+/** How the household compares with typical Canadian families. */
+export interface ComparisonResponse {
+  age_group: AgeGroup;
+  region: ComparisonRegion;
+  family_type: FamilyType;
+  source: ComparisonSource;
+  rows: ComparisonRow[];
+  next_age_group: AgeGroup | null;
+  next_typical_net_worth: number | null;
+  debt_share: ComparisonMeasure;
+  saving_rate: ComparisonMeasure;
+  /** Complete months with records that the saving rate covers (up to 12). */
+  saving_rate_months: number;
+  /** Months of average spending the household's cash covers. */
+  cash_months: number | null;
+  untracked: Array<"vehicle" | "vehicle_loan">;
+  /** Some accounts are only visible as totals: the single rows leave them out. */
+  partial: boolean;
+  unconverted_currencies: string[];
 }
 
 export interface SankeyNode {
@@ -1057,7 +1117,8 @@ export type GoalType =
   | "TFSA_ANNUAL"
   | "FHSA_ANNUAL"
   | "HBP_REPAYMENT"
-  | "DEBT_PAYOFF";
+  | "DEBT_PAYOFF"
+  | "NET_WORTH";
 
 export interface Goal extends Attributed {
   id: string;
@@ -1201,6 +1262,15 @@ export interface UiPreferences {
   avatar?: AvatarChoice;
   /** Optional columns and details shown per table (the "Show" chips). */
   table_columns?: Partial<Record<"ledger", string[]>>;
+  dashboard_accounts_view?: "chart" | "list";
+  birth_year?: number;
+  /** First three characters of the postal code. */
+  postal_prefix?: string;
+  /** Compare with this region instead of the postal code's province. */
+  comparison_region?: ComparisonRegion;
+  family_type?: FamilyType;
+  /** They have a workplace pension whose value isn't in Folio. */
+  pension_not_counted?: boolean;
 }
 
 export interface PreferencesResponse {

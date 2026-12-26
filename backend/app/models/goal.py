@@ -16,6 +16,8 @@ class GoalType(str, enum.Enum):
     FHSA_ANNUAL = "FHSA_ANNUAL"
     HBP_REPAYMENT = "HBP_REPAYMENT"
     DEBT_PAYOFF = "DEBT_PAYOFF"
+    # Follows the household's net worth, as the person looking sees it.
+    NET_WORTH = "NET_WORTH"
 
 
 def split_category_ids(stored: str | None) -> list[str]:

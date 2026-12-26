@@ -189,6 +189,9 @@ def test_totals_agree_with_the_dashboard(busy_march, group_by):
     h = busy_march
     flow = ok(h.client, h.alex_token, "get_dashboard_summary", year=2026, month=3)["monthly_cash_flow"]
     assert flow["total_expenses"] > 0 and flow["total_income"] > 0
+    # March is over: the whole of February, February 28 included.
+    assert (flow["previous"]["start"], flow["previous"]["end"]) == ("2026-02-01", "2026-02-28")
+    assert flow["previous"]["total_expenses"] == 1000.0
     for kind, expected in (("expense", flow["total_expenses"]), ("income", flow["total_income"])):
         for limit in (1, 200):
             result = ok(

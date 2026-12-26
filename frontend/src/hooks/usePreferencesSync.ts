@@ -6,6 +6,7 @@ import { normalizePrefs, setFormatPrefs, type NumberFormatPrefs } from "../utils
 import { useFormatPrefs } from "./useFormatPrefs";
 import { useHiddenAccounts } from "./useHiddenAccounts";
 import { setHiddenAccounts } from "../utils/dashboardFilter";
+import { ABOUT_ME_FIELDS, pickAboutMe, setAboutMe, useAboutMe } from "../utils/aboutMe";
 import { setAvatarPref } from "../utils/avatarPref";
 import { setTableColumns, useTableColumns } from "../utils/tableColumnsPref";
 import { useAvatarPref } from "./useAvatar";
@@ -32,6 +33,12 @@ const fromServerFormat = (p: NumberFormatPreferences): NumberFormatPrefs =>
     symbolPosition: p.symbol_position,
     symbolSpace: p.symbol_space,
   });
+
+const withoutAboutMe = (prefs: UiPreferences): UiPreferences => {
+  const rest = { ...prefs };
+  for (const field of ABOUT_ME_FIELDS) delete rest[field];
+  return rest;
+};
 
 /**
  * Keeps appearance settings (theme, colour mode, type style, number format,
@@ -66,6 +73,7 @@ export function usePreferencesSync(enabled: boolean, initial?: PreferencesRespon
   const hiddenAccounts = useHiddenAccounts();
   const avatar = useAvatarPref();
   const tableColumns = useTableColumns();
+  const aboutMe = useAboutMe();
 
   const current = useMemo<UiPreferences>(
     () => ({
@@ -77,8 +85,9 @@ export function usePreferencesSync(enabled: boolean, initial?: PreferencesRespon
       dashboard_hidden_account_ids: [...hiddenAccounts],
       ...(avatar ? { avatar } : {}),
       ...(Object.keys(tableColumns).length ? { table_columns: tableColumns } : {}),
+      ...aboutMe,
     }),
-    [theme, mode, typeStyle, format, sidebarCollapsed, hiddenAccounts, avatar, tableColumns]
+    [theme, mode, typeStyle, format, sidebarCollapsed, hiddenAccounts, avatar, tableColumns, aboutMe]
   );
   const serialized = JSON.stringify(current);
 
@@ -122,10 +131,13 @@ export function usePreferencesSync(enabled: boolean, initial?: PreferencesRespon
         if (Array.isArray(saved.dashboard_hidden_account_ids)) setHiddenAccounts(saved.dashboard_hidden_account_ids);
         if (saved.avatar) setAvatarPref(saved.avatar);
         if (saved.table_columns) setTableColumns(saved.table_columns);
+        // The profile decides, blanks included: a birth year cleared on another
+        // device must not come back from this browser's copy.
+        setAboutMe(saved);
         // What the profile now holds, merged over this device's values: the
         // re-render that applies it is then not mistaken for a new change. Any
         // field the profile lacked differs, and is saved to fill it in.
-        lastSaved.current = JSON.stringify({ ...latest.current.current, ...saved });
+        lastSaved.current = JSON.stringify({ ...withoutAboutMe({ ...latest.current.current, ...saved }), ...pickAboutMe(saved) });
         loaded.current = true;
       })
       .catch(() => {

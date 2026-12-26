@@ -27,7 +27,10 @@ WRITE_DESTRUCTIVE = ToolAnnotations(readOnlyHint=False, destructiveHint=True, id
 def register_goal_tools(mcp: MCPServer) -> None:
     @mcp.tool(
         name="list_goals",
-        description="List household savings, debt payoff, emergency fund, and CRA contribution goals.",
+        description=(
+            "List household savings, net worth, debt payoff, emergency fund, and CRA contribution goals. "
+            "A NET_WORTH goal's effective_current_amount is the household's net worth today."
+        ),
         annotations=READ_ONLY,
     )
     def list_goals(owner_member_id: str | None = None) -> list[dict[str, Any]]:
@@ -39,7 +42,11 @@ def register_goal_tools(mcp: MCPServer) -> None:
 
     @mcp.tool(
         name="upsert_goal",
-        description="Create or update a household goal (omit goal_id to create). Requires mcp:write.",
+        description=(
+            "Create or update a household goal (omit goal_id to create). type is one of "
+            f"{', '.join(t.value for t in GoalType)}. NET_WORTH follows the household's net worth, so it "
+            "takes no linked_account_id and ignores current_amount. Requires mcp:write."
+        ),
         annotations=WRITE_DESTRUCTIVE,
     )
     def upsert_goal(

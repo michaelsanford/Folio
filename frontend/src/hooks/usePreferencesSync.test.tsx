@@ -5,6 +5,7 @@ import { ThemeProvider, useTheme } from "../context/ThemeContext";
 import { getFormatPrefs, setFormatPrefs, DEFAULT_FORMAT_PREFS } from "../utils/format";
 import { getHiddenAccounts, setHiddenAccounts } from "../utils/dashboardFilter";
 import { getAvatarPref, setAvatarPref } from "../utils/avatarPref";
+import { getAboutMe, setAboutMe, updateAboutMe } from "../utils/aboutMe";
 import { PREFERENCES_SAVE_DELAY_MS, usePreferencesSync } from "./usePreferencesSync";
 
 const { get, put } = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn() }));
@@ -30,6 +31,7 @@ describe("usePreferencesSync", () => {
     setFormatPrefs(DEFAULT_FORMAT_PREFS);
     setHiddenAccounts([]);
     setAvatarPref(null);
+    setAboutMe({});
     get.mockReset();
     put.mockReset();
     put.mockResolvedValue({ preferences: {}, updated_at: "2026-11-24T00:00:00Z" });
@@ -163,6 +165,67 @@ describe("usePreferencesSync", () => {
     expect(result.current.theme).toBe("dracula");
     expect(put).toHaveBeenCalledTimes(1);
     expect(put.mock.calls[0][0]).toMatchObject({ theme: "dracula" });
+  });
+
+  it("applies what the profile says about the person, without saving it back", async () => {
+    get.mockResolvedValue({
+      // Complete, and in the server's own field order.
+      preferences: {
+        theme: "nord",
+        color_mode: "light",
+        type_style: "modern",
+        number_format: {
+          preset: "en-CA",
+          negative_style: "minus",
+          group_separator: ",",
+          decimal_separator: ".",
+          symbol_position: "before",
+          symbol_space: false,
+        },
+        sidebar_collapsed: true,
+        dashboard_hidden_account_ids: [],
+        dashboard_accounts_view: "list",
+        birth_year: 1971,
+        postal_prefix: "K1A",
+      },
+      updated_at: "2026-11-24T00:00:00Z",
+    });
+    renderSync();
+    await flush();
+    expect(getAboutMe()).toEqual({ dashboard_accounts_view: "list", birth_year: 1971, postal_prefix: "K1A" });
+    await act(async () => vi.advanceTimersByTime(PREFERENCES_SAVE_DELAY_MS * 2));
+    expect(put).not.toHaveBeenCalled();
+  });
+
+  it("clears a field on the server by leaving it out of the save", async () => {
+    get.mockResolvedValue({
+      preferences: { theme: "nord", birth_year: 1971, postal_prefix: "K1A" },
+      updated_at: "2026-11-24T00:00:00Z",
+    });
+    renderSync();
+    await flush();
+    put.mockClear();
+    act(() => updateAboutMe({ birth_year: undefined }));
+    await act(async () => vi.advanceTimersByTime(PREFERENCES_SAVE_DELAY_MS + 10));
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(put.mock.calls[0][0]).not.toHaveProperty("birth_year");
+    expect(put.mock.calls[0][0].postal_prefix).toBe("K1A");
+  });
+
+  it("does not bring back a field the profile no longer has from this browser's copy", async () => {
+    setAboutMe({ birth_year: 1971, postal_prefix: "K1A" });
+    get.mockResolvedValue({ preferences: { theme: "nord" }, updated_at: "2026-11-24T00:00:00Z" });
+    const { result } = renderSync();
+    await flush();
+    expect(getAboutMe()).toEqual({});
+    expect(localStorage.getItem("folio.about-me")).toBe("{}");
+    act(() => result.current.setTheme("dracula"));
+    await act(async () => vi.advanceTimersByTime(PREFERENCES_SAVE_DELAY_MS * 2));
+    expect(put).toHaveBeenCalled();
+    put.mock.calls.forEach(([prefs]) => {
+      expect(prefs).not.toHaveProperty("birth_year");
+      expect(prefs).not.toHaveProperty("postal_prefix");
+    });
   });
 
   it("does nothing while signed out", async () => {

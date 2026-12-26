@@ -13,6 +13,14 @@ import type { BootstrapResponse } from "./types";
 vi.mock("./components/common/LazyChart", () => ({
   LazyChart: () => <div data-testid="mock-chart" />,
 }));
+// These tests tell whose data is on screen by its account names, which the
+// dashboard's default picture shows only once a group is opened.
+vi.mock("./components/dashboard/AccountsSection", () => ({
+  AccountsSection: ({ accounts }: { accounts: { id: string; name: string }[] }) => (
+    <ul>{accounts.map((a) => <li key={a.id}>{a.name}</li>)}</ul>
+  ),
+}));
+vi.mock("./components/dashboard/StandingSection", () => ({ StandingSection: () => null }));
 
 const bootstrap: BootstrapResponse = {
   accounts: [

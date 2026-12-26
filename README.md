@@ -29,6 +29,7 @@ Folio combines high-density desktop statement parsing and data entry with respon
   - [1-Command Local Launcher](#1-command-local-launcher)
   - [First Run: Master Passphrase Vault](#first-run-master-passphrase-vault)
   - [Database Migrations & Maintenance](#database-migrations--maintenance)
+  - [Updating the Comparison Figures](#updating-the-comparison-figures)
 - [Running Automated Tests](#running-automated-tests)
 - [CI/CD & Automated Security](#cicd--automated-security)
 - [Docker Compose Setup](#docker-compose-setup)
@@ -141,6 +142,20 @@ Folio is architected for Canadian legal, tax, and banking realities:
 - Without a date the balance is the sum of all the account's transactions. A term loan's balance follows its current term's checkpoint (the amount owing on its "as of" date, adjusted for later payments and interest). An investment account that has holdings is valued from them (quantity times the latest price), not from its transactions: statement imports and edits leave its balance alone, and only a price refresh, a typed price or a change to the holdings moves it, right away. Deleting its last holding makes it follow its transactions again. The anchor is not a transaction, so it never counts as income or spending.
   - Migration `0007` anchors term loans to their latest checkpoint, and accounts that have a balance but no transactions to that balance as of the day it runs.
 
+- **The Dashboard**:
+  - **This month** shows income, expenses and net savings, each with how it moved since the same days last month, such as "▲ $420 (8.2%) vs Nov 1–25". On the last day of a month, the comparison is with the whole month before. Colour says good or bad (higher spending is red), the arrow says up or down, and pressing the line shows both amounts. Transfers are left out and the account filter applies. A month before with no records reads "Nothing to compare yet".
+  - **Where you stand** puts your net worth, home, mortgage, RRSP, TFSA and cash next to the median family of your age group and region, with two measures under them: debt as a share of what you own, and your saving rate. It needs the birth year from [your profile](#about-you) and pauses while the account filter leaves anything out, since part of your money next to a family's whole would mislead.
+    - Medians are among families that have one of each, in the survey's dollars. Figures the survey marks "use with caution" are labelled, and those it withholds are shown as not published, never as $0. The next age group's typical net worth is shown too.
+    - The RRSP row includes RRIFs, LIRAs and LIFs, as the survey's does. The survey also counts workplace pensions and vehicles, so the section says when yours seem to be missing from Folio.
+    - The saving rate covers up to 12 complete months. Statistics Canada counts mortgage principal as saving, so it does here, though it is spending everywhere else in Folio. When whole payments are filed as principal, or as transfers to the mortgage, the interest is estimated from the mortgage's balance and rate and taken out. With no mortgage account to estimate from and nothing filed as interest, no part of the payments counts as saving.
+    - Accounts someone shares as **Totals only** count in your net worth and debt share, but never in the single rows, which would give away what they are.
+  - **Your goals** sit in the same section, with the target date and what each needs per month. **Show history** opens the net worth chart.
+  - **Accounts** are two bars on one scale, what you own and what you owe, with net worth as the gap between them. Open a group to see its accounts. **Chart / List** switches to the plain list, and the choice is saved with your preferences.
+
+- <a id="about-you"></a>**About you** (Your profile > About you): birth year, postal code, the region to compare with, whether to compare you as a family or a person on their own, and whether you have a workplace pension whose value isn't in Folio. All are optional, and only you can see them, not the rest of your household.
+  - Folio keeps only the first three characters of the postal code. They give the province to compare with; you can choose a surveyed city or all of Canada instead.
+  - The comparison asks the server for an age group, a region and a family type, never the birth year or postal code. The published figures ship with Folio, so nothing about you is sent to Statistics Canada or anyone else.
+
 - **Net Worth History**:
   - Each past month end is worked out from the records whenever the dashboard loads, so statements imported today fill in the past, and correcting an old transaction corrects the chart. The current month is today's balance.
     - Bank accounts, cards and lines: today's balance with later transactions undone. This is as complete as the imports are.
@@ -179,6 +194,7 @@ Folio provides statutory tracking for Canadian tax-advantaged accounts:
   - **FHSA (First Home Savings Account)**: Tracks the $8,000 annual contribution room and $40,000 lifetime cap.
   - Contributions are money put in: buys, sales, dividends, interest and transfers between two of your own accounts of the same kind don't count. For the whole household, the limit is one person's limit times the people with such an account.
   - When someone puts in more than the year's amount, Folio suggests checking their room with the CRA. It calls it an excess only when it is certain (an FHSA over $16,000 in a year or $40,000 in a lifetime), because it doesn't know the room carried forward from earlier years.
+- **Net worth goals**: a Net worth goal follows the household's whole net worth, whatever the dashboard's account filter hides, with nothing to link or update.
 - **Debt goals**: a debt payoff goal linked to a loan or card shows what has been paid off: the debt to clear, less what is still owed.
 
 - **Interactive Emergency Fund Auto-Calculator**:
@@ -441,6 +457,18 @@ POST /api/maintenance/detect-transfers               # Pair historical transfers
 
 `seed-demo-data` and `backfill-snapshots` overwrite or reconstruct data, so they return `403` in production mode (on AWS Lambda, or when `FOLIO_ENV` is `prod` or `production`).
 
+### Updating the Comparison Figures
+
+The figures behind **Where you stand** are in `backend/app/services/comparison/data/statcan.json` and ship with the app, which never downloads them itself. When Statistics Canada publishes newer ones (household accounts every quarter, the Survey of Financial Security every few years), rebuild the file, review the diff and commit it:
+
+```powershell
+cd backend
+uv run python scripts/update_comparison_data.py                    # Download the three tables and rebuild the file
+uv run python scripts/update_comparison_data.py --from C:\path\zips # Use zips already downloaded
+```
+
+The same tables always give the same file. If a table's labels, units or symbols have changed, the script stops and leaves the file as it was. `tests/test_comparison.py` checks a few published values, so update those too.
+
 ---
 
 ## Running Automated Tests
@@ -529,7 +557,7 @@ Folio implements a defense-in-depth security model for hosting financial data:
 ## Data Handling
 
 - The database holds financial personal information: payees, amounts, dates, balances, account names and masked account numbers (`*XXXX`). Treat the database, its exports, the archive bucket and any backup copies accordingly.
-- Appearance settings (theme, light or dark mode, type style, number format, the collapsed sidebar, your avatar, the accounts hidden from the dashboard and the ledger columns you show) are stored per user in the vault, in the `user_preferences` table, so they follow you to any device or browser and are backed up with the vault. They arrive with the rest of the start-up data in one request. Each Cognito user has their own row, keyed by their Cognito user ID; the master passphrase owner has one. The browser also keeps a copy so the sign-in screen opens in your colours, and changes are saved about a second after you stop adjusting them.
+- Appearance settings (theme, light or dark mode, type style, number format, the collapsed sidebar, your avatar, the accounts hidden from the dashboard, the ledger columns you show, and how the dashboard shows accounts) and what you enter under **About you** are stored per user in the vault, in the `user_preferences` table, so they follow you to any device or browser and are backed up with the vault. They arrive with the rest of the start-up data in one request. Each Cognito user has their own row, keyed by their Cognito user ID; the master passphrase owner has one. The browser also keeps a copy so the sign-in screen opens in your colours, and changes are saved about a second after you stop adjusting them.
 - On AWS, uploaded statements are parsed in memory and are not archived: `/tmp` disappears with the instance. Only the parsed transactions are stored in the database. Docker and local installs keep a copy of each uploaded statement in the uploads directory.
 - With Bedrock enabled, transactions that the local tiers cannot classify are sent to the configured Bedrock model: raw payee text, amount, currency, account type and date, plus your category names. A cross-region inference profile (for example `us.amazon.nova-micro-v1:0`) may process that data outside `ca-central-1`. If that matters to you, leave Bedrock off (the default) or choose a model that runs in your region.
 
@@ -664,7 +692,7 @@ Re-running `deploy.ps1 -OwnerEmail member@example.com` still invites someone (as
 aws cognito-idp admin-create-user --user-pool-id <CognitoUserPoolId> --username you@example.com --message-action RESEND --desired-delivery-mediums EMAIL --region ca-central-1
 ```
 
-You can sign out and lock the session at any time using the **Sign out** button in the desktop sidebar footer or mobile menu. Signing out, or a session expiring, clears your data and personal choices (avatar, hidden accounts, table columns) from the browser; they return from your profile when you sign in again. If signing out can't be completed, Folio says so, keeps you signed in and offers to try again. The theme and the remembered email stay on the device.
+You can sign out and lock the session at any time using the **Sign out** button in the desktop sidebar footer or mobile menu. Signing out, or a session expiring, clears your data and personal choices (avatar, hidden accounts, table columns, About you) from the browser; they return from your profile when you sign in again. If signing out can't be completed, Folio says so, keeps you signed in and offers to try again. The theme and the remembered email stay on the device.
 
 ### Serverless Architecture Highlights
 
@@ -924,3 +952,11 @@ Tools marked ✎ change data: they need the `mcp:write` scope and an owner or me
 ## License
 
 MIT. Copyright (c) 2026 Michael Sanford. See [LICENSE](LICENSE).
+
+The comparison figures (`backend/app/services/comparison/data/statcan.json`) are adapted from Statistics Canada under the [Statistics Canada Open Licence](https://www.statcan.gc.ca/en/terms-conditions/open-licence):
+
+- Adapted from Statistics Canada, [Table 11-10-0016-01](https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid=1110001601), Survey of Financial Security, 2023.
+- Adapted from Statistics Canada, [Table 36-10-0664-01](https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid=3610066401), Distributions of household economic accounts, wealth indicators, fourth quarter of 2025.
+- Adapted from Statistics Canada, [Table 36-10-0112-01](https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid=3610011201), Current and capital accounts, households, third quarter of 2026.
+
+This does not constitute an endorsement by Statistics Canada of this product.

@@ -40,6 +40,10 @@ import type {
   CognitoPasskeyBeginResponse,
   PasskeyListResponse,
   PasskeyRegisterBeginResponse,
+  AgeGroup,
+  ComparisonRegion,
+  ComparisonResponse,
+  FamilyType,
   HouseholdMember,
   Goal,
   EmergencyFundCalcResponse,
@@ -1011,6 +1015,10 @@ export const api = {
   },
 
   // Analytics & Dashboard
+  /** The household next to typical families. Takes the age group, never the birth year. */
+  getComparison: (group: { age_group: AgeGroup; region: ComparisonRegion; family_type: FamilyType }) =>
+    request<ComparisonResponse>(`/analytics/comparison?${new URLSearchParams(group)}`),
+
   getDashboardAnalytics: (excludeAccountIds: readonly string[] = []) =>
     request<DashboardAnalyticsResponse>(`/analytics/dashboard${excludeQuery(excludeAccountIds)}`),
 

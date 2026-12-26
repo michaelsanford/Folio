@@ -5,6 +5,7 @@ import { GoalsView } from "./GoalsView";
 import { CRA_URLS } from "../../constants/canadianAccountTypes";
 import { api } from "../../services/api";
 import { mockViewport } from "../../test/viewport";
+import { requestNewGoal } from "../../utils/newGoal";
 import { clearSession, setSession } from "../../utils/session";
 import type { Account, CraSummaryResponse, Goal, HouseholdMember } from "../../types";
 
@@ -443,5 +444,65 @@ describe("GoalsView figures", () => {
     expect(screen.getByText("Kim's goal")).toBeDefined();
     expect(screen.queryByText("Robin's goal")).toBeNull();
     expect(roomCard("TFSA").textContent).toContain("$222.00");
+  });
+});
+
+describe("Net worth goals", () => {
+  const worth: Goal = {
+    ...goal,
+    id: "g-nw",
+    name: "Half a million",
+    type: "NET_WORTH",
+    notes: null,
+    target_amount: 500000,
+    current_amount: 0,
+    effective_current_amount: -20000,
+    progress_percentage: 0,
+  };
+
+  beforeEach(() => {
+    vi.mocked(api.goals.getGoals).mockReset().mockResolvedValue([]);
+    vi.mocked(api.goals.getCraLimits).mockReset().mockResolvedValue(craFor());
+    vi.mocked(api.goals.createGoal).mockReset();
+  });
+
+  it("shows the real total, even below zero, and what is left to go", async () => {
+    vi.mocked(api.goals.getGoals).mockResolvedValueOnce([worth]);
+    render(<GoalsView accounts={[]} categories={[]} householdMembers={[]} />);
+    expect(await screen.findByText("Half a million")).toBeDefined();
+    expect(screen.getByText("Net worth today")).toBeDefined();
+    expect(screen.getByText("Left to go").nextElementSibling?.textContent).toBe("$520,000");
+    expect(screen.queryByText(/Manual tracking/)).toBeNull();
+    expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("0");
+  });
+
+  it("opens the form the dashboard asked for, with no account or amount to enter", async () => {
+    vi.mocked(api.goals.createGoal).mockResolvedValueOnce(worth);
+    requestNewGoal("NET_WORTH");
+    render(<GoalsView accounts={[]} categories={[]} householdMembers={[]} />);
+    const form = within(await screen.findByRole("dialog", { name: "New goal" }));
+    expect((form.getByLabelText("Goal type") as HTMLSelectElement).value).toBe("NET_WORTH");
+    expect(form.queryByLabelText(/Linked account/)).toBeNull();
+    expect(form.queryByLabelText(/Current amount/)).toBeNull();
+    fireEvent.change(form.getByLabelText("Goal name *"), { target: { value: "Half a million" } });
+    fireEvent.change(form.getByLabelText("Target amount (CAD) *"), { target: { value: "500000" } });
+    fireEvent.submit(form.getByLabelText("Goal name *").closest("form")!);
+    await waitFor(() => expect(api.goals.createGoal).toHaveBeenCalled());
+    expect(vi.mocked(api.goals.createGoal).mock.lastCall![0]).toMatchObject({
+      type: "NET_WORTH",
+      target_amount: 500000,
+      current_amount: 0,
+      linked_account_id: undefined,
+    });
+  });
+
+  it("starts an emergency fund from the calculator, once", async () => {
+    requestNewGoal("EMERGENCY_FUND");
+    const { unmount } = render(<GoalsView accounts={[]} categories={[]} householdMembers={[]} />);
+    expect(await screen.findByRole("dialog", { name: "Emergency fund calculator" })).toBeDefined();
+    unmount();
+    render(<GoalsView accounts={[]} categories={[]} householdMembers={[]} />);
+    expect(await screen.findByText("No goals yet")).toBeDefined();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

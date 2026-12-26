@@ -1,3 +1,4 @@
+from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Annotated
 
@@ -17,31 +18,55 @@ from app.schemas.goal import (
     EmergencyFundCalcResponse,
     CraSummaryResponse,
 )
+from app.services.analytics.engine import net_worth_now
 from app.services.fx import household_amount_cents, load_rates, unconverted
 from app.services.goals.cra_rules import calculate_emergency_fund, get_cra_contribution_summary
 
 router = APIRouter(prefix="/goals", tags=["Goals"])
 
 
-def _goal_context(goals: list[Goal], db: Session) -> tuple[dict[str, Account], set[str], dict[str, Decimal]]:
-    """Linked accounts (one IN lookup), the visible account ids and the exchange
-    rates (one query each) for ``goals``."""
+@dataclass(frozen=True)
+class _GoalContext:
+    """What working out ``effective_current_amount`` needs, loaded once for a list."""
+
+    accounts: dict[str, Account] = field(default_factory=dict)
+    visible: set[str] = field(default_factory=set)
+    rates: dict[str, Decimal] = field(default_factory=dict)
+    net_worth_cents: int = 0
+    net_worth_unconverted: str | None = None
+
+
+def _goal_context(goals: list[Goal], db: Session) -> _GoalContext:
+    """Linked accounts (one IN lookup), the visible account ids, the exchange
+    rates and the net worth (once each) for ``goals``."""
     linked_ids = {g.linked_account_id for g in goals if g.linked_account_id}
-    if not linked_ids:
-        return {}, set(), {}
-    accounts = {a.id: a for a in db.query(Account).filter(Account.id.in_(linked_ids)).all()}
-    return accounts, visible_account_ids(db), load_rates(db)
+    follows_net_worth = any(g.type == GoalType.NET_WORTH for g in goals)
+    if not linked_ids and not follows_net_worth:
+        return _GoalContext()
+    rates = load_rates(db)
+    accounts, visible = {}, set()
+    if linked_ids:
+        accounts = {a.id: a for a in db.query(Account).filter(Account.id.in_(linked_ids)).all()}
+        visible = visible_account_ids(db)
+    net_worth_cents, no_rate = 0, []
+    if follows_net_worth:
+        # The router counts others' "totals only" accounts, as the dashboard
+        # does, so their currencies are named here just as they are there.
+        worth = net_worth_now(db, rates)
+        net_worth_cents = worth.net_cents
+        no_rate = unconverted([a.currency for a in worth.accounts], rates)
+    return _GoalContext(accounts, visible, rates, net_worth_cents, no_rate[0] if no_rate else None)
 
 
-def _to_goal_response(
-    goal: Goal,
-    db: Session,
-    context: tuple[dict[str, Account], set[str], dict[str, Decimal]] | None = None,
-) -> GoalResponse:
-    accounts, visible, rates = context if context is not None else _goal_context([goal], db)
+def _to_goal_response(goal: Goal, db: Session, context: _GoalContext | None = None) -> GoalResponse:
+    context = context or _goal_context([goal], db)
+    accounts, visible, rates = context.accounts, context.visible, context.rates
     # If linked to an account, current balance is drawn from the account
     no_rate_for: str | None = None
-    if goal.linked_account_id:
+    follows_net_worth = goal.type == GoalType.NET_WORTH
+    if follows_net_worth:
+        effective_current = float(from_cents(context.net_worth_cents))
+    elif goal.linked_account_id:
         acc = accounts.get(goal.linked_account_id)
         # The target is in the household currency, so the balance is converted.
         missing = unconverted([acc.currency], rates) if acc else []
@@ -59,6 +84,9 @@ def _to_goal_response(
     target = float(from_cents(goal.target_amount_cents))
     progress = round((float(effective_current) / target * 100.0), 1) if target > 0 else 0.0
 
+    if follows_net_worth:
+        progress = max(progress, 0.0)  # owing more than is owned
+
     return GoalResponse(
         id=goal.id,
         name=goal.name,
@@ -67,7 +95,9 @@ def _to_goal_response(
         current_amount=float(from_cents(goal.current_amount_cents)) if goal.current_amount_cents is not None else None,
         effective_current_amount=round(effective_current, 2),
         progress_percentage=min(progress, 999.0),
-        unconverted_currency=no_rate_for if goal.linked_account_id in visible else None,
+        unconverted_currency=context.net_worth_unconverted
+        if follows_net_worth
+        else no_rate_for if goal.linked_account_id in visible else None,
         target_date=goal.target_date,
         emergency_fund_months=goal.emergency_fund_months,
         excluded_category_ids=split_category_ids(goal.excluded_category_ids) or None,
@@ -83,7 +113,10 @@ def _to_goal_response(
 
 def _check_links(db: Session, data: dict, goal: Goal | None = None) -> None:
     """A newly set owner must exist, and a newly linked account be one the
-    person sees in detail: the goal shows its balance."""
+    person sees in detail: the goal shows its balance. A net worth goal follows
+    every account, so it takes no linked one."""
+    if data.get("type", goal.type if goal else None) == GoalType.NET_WORTH:
+        data["linked_account_id"] = None
     owner = data.get("owner_member_id")
     if owner is not None and (goal is None or owner != goal.owner_member_id):
         if db.get(HouseholdMember, owner) is None:
@@ -195,8 +228,8 @@ def update_goal(
     if "excluded_category_ids" in data:
         data["excluded_category_ids"] = join_category_ids(data["excluded_category_ids"])
 
-    for field, val in data.items():
-        setattr(goal, field, val)
+    for key, val in data.items():
+        setattr(goal, key, val)
 
     db.commit()
     db.refresh(goal)

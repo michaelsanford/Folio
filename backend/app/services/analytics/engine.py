@@ -1,6 +1,6 @@
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from dateutil.relativedelta import relativedelta
@@ -20,6 +20,7 @@ from app.schemas.analytics import (
     NetWorthPoint,
     CategorySpendPoint,
     CashFlowSummary,
+    PreviousCashFlow,
     SankeyNode,
     SankeyLink,
     SankeyData,
@@ -121,57 +122,44 @@ def average_monthly_cash_flow(
     )
 
 
-def get_dashboard_analytics(
-    db: Session,
-    year: int | None = None,
-    month: int | None = None,
-    history_months: int = 12,
-    exclude_account_ids: Collection[str] = (),
-) -> DashboardAnalyticsResponse:
-    """
-    Computes real-time dashboard analytics including Net Worth, Cash Flow, Spend by Category, and Sankey diagram data.
+@dataclass(frozen=True)
+class NetWorthNow:
+    """What the household owns and owes today, in the household currency."""
 
-    ``exclude_account_ids`` leaves those accounts out of every figure: their
-    balances, their net-worth history and their transactions.
-    """
-    excluded = set(exclude_account_ids)
-    if excluded and is_restricted():
-        # Accounts the viewer sees only as totals must stay folded into the
-        # aggregate: excluding the rest would isolate one of them.
-        excluded &= visible_account_ids(db)
-    now = clock.now_local()
-    target_year = year or now.year
-    target_month = month or now.month
+    # The active accounts counted, including those left out for want of a rate.
+    accounts: list[Account]
+    assets_cents: int
+    liabilities_cents: int
 
-    # 1. Accounts & Net Worth
+    @property
+    def net_cents(self) -> int:
+        return self.assets_cents - self.liabilities_cents
+
+
+def net_worth_now(
+    db: Session, rates: Mapping[str, Decimal], exclude_account_ids: Collection[str] = ()
+) -> NetWorthNow:
+    """The dashboard's net worth, over the accounts the current visibility scope holds."""
     accounts = [
-        a for a in db.query(Account).filter(Account.is_active.is_(True)).all() if a.id not in excluded
+        a
+        for a in db.query(Account).filter(Account.is_active.is_(True)).all()
+        if a.id not in exclude_account_ids
     ]
-    rates = load_rates(db)
 
-    def household_balance(a: Account) -> int:
-        return household_amount_cents(a.current_balance_cents, a.currency, rates)
+    def total(types: Collection[AccountType]) -> int:
+        return sum(
+            household_amount_cents(a.current_balance_cents, a.currency, rates) for a in accounts if a.type in types
+        )
 
-    assets_cents = sum(household_balance(a) for a in accounts if a.type in ASSET_TYPES)
-    liabilities_cents = sum(household_balance(a) for a in accounts if a.type in LIABILITY_TYPES)
-    net_worth_cents = assets_cents - liabilities_cents
+    return NetWorthNow(accounts, total(ASSET_TYPES), total(LIABILITY_TYPES))
 
-    history = net_worth_series(
-        db, ASSET_TYPES, LIABILITY_TYPES, months=history_months, exclude_account_ids=excluded, rates=rates
-    )
-    # Named only to people who can see them: others' totals-only accounts are not.
-    nameable = visible_account_ids(db) if history.missing or history.estimated else set()
 
-    # 2. Monthly Cash Flow (Transactions in target month)
-    start_of_month = datetime(target_year, target_month, 1)
-    if target_month == 12:
-        end_of_month = datetime(target_year + 1, 1, 1)
-    else:
-        end_of_month = datetime(target_year, target_month + 1, 1)
-
-    # Aggregate in SQL rather than loading every split for the month into Python.
+def _cash_flow_rows(db: Session, start: datetime, end: datetime, excluded: Collection[str]) -> list:
+    """The splits from ``start`` up to, not including, ``end``, summed by kind,
+    currency and category."""
+    # Aggregate in SQL rather than loading every split for the period into Python.
     kind = split_kind_case().label("kind")
-    rows = (
+    return (
         db.query(
             kind,
             Account.currency.label("currency"),
@@ -183,13 +171,14 @@ def get_dashboard_analytics(
             # Gross volume: the two halves of a transfer net to zero, so the
             # signed sum cannot measure how much moved.
             func.sum(func.abs(TransactionSplit.amount_cents)).label("gross_cents"),
+            func.max(Transaction.transaction_date).label("latest"),
         )
         .join(Transaction, TransactionSplit.transaction_id == Transaction.id)
         .join(Account, Transaction.account_id == Account.id)
         .outerjoin(Category, TransactionSplit.category_id == Category.id)
         .filter(
-            Transaction.transaction_date >= start_of_month,
-            Transaction.transaction_date < end_of_month,
+            Transaction.transaction_date >= start,
+            Transaction.transaction_date < end,
             *([Transaction.account_id.notin_(list(excluded))] if excluded else []),
         )
         .group_by(
@@ -203,10 +192,18 @@ def get_dashboard_analytics(
         .all()
     )
 
-    # An inactive account still counts in the month's cash flow, so its currency does too.
-    missing_rates = unconverted([*(a.currency for a in accounts), *(row.currency for row in rows)], rates)
 
-    # Exact integer cents throughout; dollars appear only in the response.
+@dataclass
+class _CashFlow:
+    income_cents: int
+    expenses_cents: int
+    transfers_cents: int
+    # Spending per category id, "uncategorized" for none.
+    categories: dict[str, dict]
+
+
+def _sum_cash_flow(rows: list, rates: Mapping[str, Decimal]) -> _CashFlow:
+    """Exact integer cents throughout; dollars appear only in the response."""
     income_cents = 0
     expenses_cents = 0
     transfers_cents = 0
@@ -244,6 +241,88 @@ def get_dashboard_analytics(
         )
         entry["cents"] += row_expense_cents
 
+    return _CashFlow(income_cents, expenses_cents, transfers_cents, category_spend_map)
+
+
+def _compared_period(month_start: date, today: date, latest: date | None) -> tuple[date, date]:
+    """The first and last day of the month before that ``month_start``'s month
+    is compared with.
+
+    While that month is running: the same days, up to today, or to ``latest``
+    (its last income or spending) when entries are dated ahead, so both figures
+    cover as much of their month. Otherwise, and on its last day, all of it.
+    """
+    end = month_start - timedelta(days=1)
+    start = end.replace(day=1)
+    if (month_start.year, month_start.month) == (today.year, today.month):
+        covered = max(today, latest or today)
+        if (covered + timedelta(days=1)).month == covered.month:
+            end = start.replace(day=min(covered.day, end.day))
+    return start, end
+
+
+def get_dashboard_analytics(
+    db: Session,
+    year: int | None = None,
+    month: int | None = None,
+    history_months: int = 12,
+    exclude_account_ids: Collection[str] = (),
+) -> DashboardAnalyticsResponse:
+    """
+    Computes real-time dashboard analytics including Net Worth, Cash Flow, Spend by Category, and Sankey diagram data.
+
+    ``exclude_account_ids`` leaves those accounts out of every figure: their
+    balances, their net-worth history and their transactions.
+    """
+    excluded = set(exclude_account_ids)
+    if excluded and is_restricted():
+        # Accounts the viewer sees only as totals must stay folded into the
+        # aggregate: excluding the rest would isolate one of them.
+        excluded &= visible_account_ids(db)
+    now = clock.now_local()
+    target_year = year or now.year
+    target_month = month or now.month
+
+    # 1. Accounts & Net Worth
+    rates = load_rates(db)
+    worth = net_worth_now(db, rates, excluded)
+
+    history = net_worth_series(
+        db, ASSET_TYPES, LIABILITY_TYPES, months=history_months, exclude_account_ids=excluded, rates=rates
+    )
+    # Named only to people who can see them: others' totals-only accounts are not.
+    nameable = visible_account_ids(db) if history.missing or history.estimated else set()
+
+    # 2. Monthly Cash Flow (Transactions in target month)
+    start_of_month = datetime(target_year, target_month, 1)
+    if target_month == 12:
+        end_of_month = datetime(target_year + 1, 1, 1)
+    else:
+        end_of_month = datetime(target_year, target_month + 1, 1)
+
+    rows = _cash_flow_rows(db, start_of_month, end_of_month, excluded)
+
+    latest = max((row.latest for row in rows if row.kind != "TRANSFER"), default=None)
+    previous_start, previous_end = _compared_period(start_of_month.date(), now.date(), latest and latest.date())
+    previous_rows = _cash_flow_rows(
+        db,
+        datetime(previous_start.year, previous_start.month, 1),
+        datetime.combine(previous_end + timedelta(days=1), datetime.min.time()),
+        excluded,
+    )
+    before = _sum_cash_flow(previous_rows, rates)
+
+    # An inactive account still counts in the month's cash flow, so its currency does too.
+    missing_rates = unconverted(
+        [*(a.currency for a in worth.accounts), *(row.currency for row in [*rows, *previous_rows])], rates
+    )
+
+    flow = _sum_cash_flow(rows, rates)
+    income_cents = flow.income_cents
+    expenses_cents = flow.expenses_cents
+    transfers_cents = flow.transfers_cents
+    category_spend_map = flow.categories
+
     net_savings_cents = income_cents - expenses_cents
     savings_rate = round(
         (net_savings_cents / income_cents * 100.0) if income_cents > 0 else 0.0, 1
@@ -255,6 +334,14 @@ def get_dashboard_analytics(
         total_transfers=float(from_cents(transfers_cents)),
         net_savings=float(from_cents(net_savings_cents)),
         savings_rate=savings_rate,
+        previous=PreviousCashFlow(
+            start=previous_start,
+            end=previous_end,
+            has_records=any(row.kind != "TRANSFER" for row in previous_rows),
+            total_income=float(from_cents(before.income_cents)),
+            total_expenses=float(from_cents(before.expenses_cents)),
+            net_savings=float(from_cents(before.income_cents - before.expenses_cents)),
+        ),
     )
 
     # Category spending breakdown (a net-negative category is a refund, not spend)
@@ -307,9 +394,9 @@ def get_dashboard_analytics(
     sankey = SankeyData(nodes=nodes, links=links)
 
     return DashboardAnalyticsResponse(
-        current_net_worth=float(from_cents(net_worth_cents)),
-        total_assets=float(from_cents(assets_cents)),
-        total_liabilities=float(from_cents(liabilities_cents)),
+        current_net_worth=float(from_cents(worth.net_cents)),
+        total_assets=float(from_cents(worth.assets_cents)),
+        total_liabilities=float(from_cents(worth.liabilities_cents)),
         monthly_cash_flow=cash_flow,
         net_worth_history=[
             NetWorthPoint(date=p.label, assets=p.assets, liabilities=p.liabilities, net_worth=p.net_worth)

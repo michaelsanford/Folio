@@ -14,6 +14,19 @@ vi.mock("../common/LazyChart", () => ({
     return <div role="img" aria-label={ariaLabel} />;
   },
 }));
+// Its own tests cover it; here it only has to receive the history chart.
+const standing = vi.hoisted(() => ({ props: null as any }));
+vi.mock("./StandingSection", () => ({
+  StandingSection: (props: any) => {
+    standing.props = props;
+    return (
+      <section>
+        <h2>Where you stand</h2>
+        {props.history}
+      </section>
+    );
+  },
+}));
 
 const acc = (id: string): Account => ({
   id,
@@ -84,6 +97,19 @@ describe("DashboardView", () => {
     const label = screen.getAllByRole("img").map((e) => e.getAttribute("aria-label"));
     expect(label.some((l) => /Net worth from Jun to Dec, from \$212,400 to \$231,900/.test(l ?? ""))).toBe(true);
     expect(label.some((l) => /Largest categories: Groceries \$800/.test(l ?? ""))).toBe(true);
+  });
+
+  it("puts this month first, then cash flow, where you stand and the accounts", () => {
+    renderView({ accounts: [acc("a"), acc("b")], hiddenAccountIds: ["b"] });
+    expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual([
+      "This month",
+      "Cash flow",
+      "Top categories",
+      "Where you stand",
+      "Net worth",
+      "Accounts",
+    ]);
+    expect(standing.props).toMatchObject({ analytics, hiddenCount: 1 });
   });
 
   describe("with months nothing is known about", () => {

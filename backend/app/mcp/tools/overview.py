@@ -21,7 +21,12 @@ READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotent
 def register_overview_tools(mcp: MCPServer) -> None:
     @mcp.tool(
         name="get_dashboard_summary",
-        description="Get household net worth, income, spending, cash flow, top categories, and balance trend for a month.",
+        description=(
+            "Get household net worth, income, spending, cash flow, top categories, and balance trend for a month "
+            "(the current one by default; net worth is always today's). monthly_cash_flow.previous holds the month "
+            "before for comparison, from start to end inclusive: the same days of it while the month asked for is "
+            "running, otherwise all of it. has_records false means there is nothing to compare with."
+        ),
         annotations=READ_ONLY,
     )
     def get_dashboard_summary(

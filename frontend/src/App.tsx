@@ -575,6 +575,7 @@ function AppContent() {
                     setAnalyticsAttempt((n) => n + 1);
                   }}
                   accounts={allAccounts}
+                  fxRates={fxRates}
                   onNavigate={(tab) => setActiveTab(tab as NavTab)}
                   hiddenAccountIds={hiddenAccounts}
                   onHiddenAccountsChange={setHiddenAccounts}

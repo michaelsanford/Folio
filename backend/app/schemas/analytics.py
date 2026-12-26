@@ -1,3 +1,5 @@
+from datetime import date
+
 from pydantic import BaseModel
 
 
@@ -18,6 +20,22 @@ class CategorySpendPoint(BaseModel):
     percentage: float
 
 
+class PreviousCashFlow(BaseModel):
+    """The month before, over the same days; the whole month once this one is over.
+
+    While this month is running, the days reach its latest income or spending
+    when that is dated after today. ``start`` and ``end`` are inclusive.
+    """
+
+    start: date
+    end: date
+    # False when that period has no income or spending at all: nothing to compare with.
+    has_records: bool
+    total_income: float
+    total_expenses: float
+    net_savings: float
+
+
 class CashFlowSummary(BaseModel):
     total_income: float
     total_expenses: float
@@ -27,6 +45,7 @@ class CashFlowSummary(BaseModel):
     total_transfers: float = 0.0
     net_savings: float
     savings_rate: float
+    previous: PreviousCashFlow | None = None
 
 
 class SankeyNode(BaseModel):

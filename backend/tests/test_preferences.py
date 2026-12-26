@@ -190,3 +190,74 @@ def test_requires_auth(unauthenticated_client):
 def test_newer_themes_are_accepted(client, theme):
     assert client.put(URL, json={"theme": theme}).status_code == 200
     assert client.get(URL).json()["preferences"] == {"theme": theme}
+
+
+ABOUT_ME = {
+    "dashboard_accounts_view": "list",
+    "birth_year": 1970,
+    "postal_prefix": "K1A",
+    "comparison_region": "OTTAWA_GATINEAU",
+    "family_type": "family",
+    "pension_not_counted": True,
+}
+
+
+def test_about_me_round_trip_and_clearing(client):
+    put = client.put(URL, json=ABOUT_ME)
+    assert put.status_code == 200, put.text
+    assert client.get(URL).json()["preferences"] == ABOUT_ME
+    client.put(URL, json={"theme": "nord"})
+    assert client.get(URL).json()["preferences"] == {"theme": "nord"}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"birth_year": 1899},
+        {"birth_year": 2101},
+        {"birth_year": "1970-05-01"},
+        {"postal_prefix": "K1A 0B1"},  # only the first three characters are kept
+        {"postal_prefix": "k1a"},
+        {"postal_prefix": "D1A"},  # no postal code starts with D
+        {"postal_prefix": "K1A\n"},
+        {"postal_prefix": "902"},
+        {"comparison_region": "YT"},  # the territories aren't surveyed
+        {"family_type": "couple"},
+        {"pension_not_counted": "maybe"},
+        {"dashboard_accounts_view": "treemap"},
+    ],
+)
+def test_invalid_about_me_is_422(client, body):
+    assert client.put(URL, json=body).status_code == 422
+    assert client.get(URL).json()["preferences"] == {}
+
+
+def test_about_me_reaches_nobody_else_and_no_log(client, caplog):
+    """Not even the household's other sign-ins, through any page's start-up data."""
+    private = {"birth_year": 1931, "postal_prefix": "X0A"}
+    with caplog.at_level("DEBUG"):
+        _as_claims({"sub": "11111111-aaaa", "token_use": "access", "client_id": "c"})
+        assert client.put(URL, json=private).status_code == 200
+        assert client.put(URL, json={**private, "postal_prefix": "X0A 1B1"}).status_code == 422
+        own = client.get(f"{settings.API_V1_STR}/bootstrap").json()
+        assert own["preferences"]["preferences"] == private
+
+        _as_claims({"sub": "22222222-bbbb", "token_use": "access", "client_id": "c"})
+        for path in ("me/preferences", "bootstrap", "people", "people/me", "household/members"):
+            seen = client.get(f"{settings.API_V1_STR}/{path}")
+            assert seen.status_code == 200, path
+            assert "1931" not in seen.text and "X0A" not in seen.text, path
+    logged = " ".join(f"{r.getMessage()} {r.__dict__}" for r in caplog.records)
+    assert "1931" not in logged and "X0A" not in logged
+
+
+def test_an_invalid_stored_birth_year_is_dropped_without_logging_it(client, db_session, caplog):
+    db_session.add(UserPreference(
+        user_key="test-owner",
+        data=json.dumps({"birth_year": 18311, "family_type": "person"}),
+        updated_at=datetime.now(timezone.utc),
+    ))
+    db_session.commit()
+    with caplog.at_level("DEBUG"):
+        assert client.get(URL).json()["preferences"] == {"family_type": "person"}
+    assert "18311" not in " ".join(r.getMessage() for r in caplog.records)

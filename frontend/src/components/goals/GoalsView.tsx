@@ -28,6 +28,7 @@ import { NumberField } from "../common/NumberField";
 import { formatDate, formatMoney, formatPercent, joinNaturally } from "../../utils/format";
 import { useCanEdit } from "../../hooks/useSession";
 import { getSession } from "../../utils/session";
+import { takeNewGoal } from "../../utils/newGoal";
 import { useIsPhone } from "../../hooks/useMediaQuery";
 import { ActionSheet } from "../common/ActionSheet";
 import { CategoryChip, type CategoryStyleLike } from "../common/CategoryChip";
@@ -90,6 +91,11 @@ const GOAL_TYPE_META: Record<GoalType, { label: string; color: string; descripti
     label: "Debt payoff",
     color: "#EF4444",
     description: "Targeted liability acceleration (loan, line of credit, or mortgage prepay)",
+  },
+  NET_WORTH: {
+    label: "Net worth",
+    color: "#0891B2",
+    description: "Everything the household owns, less everything it owes, worked out from all its accounts",
   },
 };
 
@@ -416,7 +422,9 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
     setEditingGoal(null);
     setSaveError(null);
     // The statutory limits come from the server (the CRA room cards' figures).
-    let defaultTarget = 5000;
+    let defaultTarget: number | null = 5000;
+    // Nobody's net worth goal is a round $5,000: ask.
+    if (presetType === "NET_WORTH") defaultTarget = null;
     if (presetType === "TFSA_ANNUAL" && craSummary) defaultTarget = craSummary.tfsa_annual_limit;
     if (presetType === "FHSA_ANNUAL" && craSummary) defaultTarget = craSummary.fhsa_annual_limit;
 
@@ -427,11 +435,26 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
       current_amount: null,
       target_date: "",
       linked_account_id: "",
-      owner_member_id: selectedMemberId !== "ALL" ? selectedMemberId : getSession().me?.member_id ?? "",
+      // The household's net worth is nobody's in particular.
+      owner_member_id:
+        presetType === "NET_WORTH"
+          ? ""
+          : selectedMemberId !== "ALL"
+            ? selectedMemberId
+            : getSession().me?.member_id ?? "",
       notes: "",
     });
     setIsGoalModalOpen(true);
   };
+
+  // The dashboard can ask for a new goal of some type; an emergency fund starts
+  // from the calculator, which works out its target.
+  useEffect(() => {
+    const asked = takeNewGoal();
+    if (asked === "EMERGENCY_FUND") handleOpenCalculator();
+    else if (asked) handleOpenCreateGoal(asked);
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- once, on arrival
+  }, []);
 
   const handleOpenEditGoal = (g: Goal) => {
     setEditingGoal(g);
@@ -457,13 +480,15 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
 
     // A cleared field must be sent as null when editing, or the old value stays.
     const blank = editingGoal ? null : undefined;
+    // It follows the real total: no account or amount of its own.
+    const followsTotal = goalForm.type === "NET_WORTH";
     const body = {
       name: goalForm.name.trim(),
       type: goalForm.type,
       target_amount: goalForm.target_amount ?? 0,
-      current_amount: goalForm.current_amount ?? 0,
+      current_amount: followsTotal ? 0 : goalForm.current_amount ?? 0,
       target_date: goalForm.target_date || blank,
-      linked_account_id: goalForm.linked_account_id || blank,
+      linked_account_id: (!followsTotal && goalForm.linked_account_id) || blank,
       owner_member_id: goalForm.owner_member_id || blank,
       notes: goalForm.notes.trim() || blank,
     };
@@ -625,7 +650,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
         >
           All goals <span className="tabular-nums text-sub">{goals.length}</span>
         </button>
-        {(["EMERGENCY_FUND", "SAVINGS", "TFSA_ANNUAL", "FHSA_ANNUAL", "HBP_REPAYMENT", "DEBT_PAYOFF"] as GoalType[]).map(
+        {(["EMERGENCY_FUND", "SAVINGS", "TFSA_ANNUAL", "FHSA_ANNUAL", "HBP_REPAYMENT", "DEBT_PAYOFF", "NET_WORTH"] as GoalType[]).map(
           (t) => {
             const count = goals.filter((g) => g.type === t).length;
             if (count === 0 && typeFilter !== t) return null;
@@ -701,13 +726,14 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
         <div className="money-stack grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-x-12 gap-y-12">
           {goals.map((g) => {
             const meta = GOAL_TYPE_META[g.type] || GOAL_TYPE_META.SAVINGS;
-            const progress = Math.min(100, g.progress_percentage || 0);
+            const progress = Math.min(100, Math.max(0, g.progress_percentage || 0));
             const isCompleted = progress >= 100;
             const owner = householdMembers.find((m) => m.id === g.owner_member_id);
             const current = g.effective_current_amount ?? g.current_amount ?? 0;
             const linked = accounts.find((a) => a.id === g.linked_account_id);
             // A debt goal counts what has been paid off, not what is saved up.
             const isDebt = g.type === "DEBT_PAYOFF";
+            const isNetWorth = g.type === "NET_WORTH";
 
             return (
               <div key={g.id} className={`min-w-0 pt-5 ${hairline} flex flex-col justify-between`}>
@@ -777,7 +803,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                       )}
                     </div>
                     <div className="text-right text-main">
-                      <div className="text-sm text-sub">{isDebt ? "Paid off" : "Saved"}</div>
+                      <div className="text-sm text-sub">{isDebt ? "Paid off" : isNetWorth ? "Net worth today" : "Saved"}</div>
                       <Money value={current} cents={false} className="font-display text-2xl font-medium" />
                     </div>
                   </div>
@@ -807,7 +833,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                       { label: isDebt ? "Debt to clear" : "Target", value: g.target_amount ?? 0 },
                       ...(isCompleted
                         ? []
-                        : [{ label: isDebt ? "Left to pay" : "Left to save", value: Math.max(0, (g.target_amount ?? 0) - current) }]),
+                        : [{ label: isDebt ? "Left to pay" : isNetWorth ? "Left to go" : "Left to save", value: Math.max(0, (g.target_amount ?? 0) - current) }]),
                       ...(linked
                         ? [
                             {
@@ -822,10 +848,15 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
 
                   {/* Target date and notes */}
                   <div className="mt-4 flex flex-col gap-1 text-sm text-sub">
-                    {!g.linked_account_id && <div>Manual tracking, no linked account</div>}
+                    {isNetWorth ? (
+                      <div>Follows all the household's accounts</div>
+                    ) : (
+                      !g.linked_account_id && <div>Manual tracking, no linked account</div>
+                    )}
                     {g.unconverted_currency && (
                       <div className="break-words">
-                        No exchange rate for {g.unconverted_currency} yet, so the linked balance isn't counted.
+                        No exchange rate for {g.unconverted_currency} yet, so{" "}
+                        {isNetWorth ? "accounts in it aren't" : "the linked balance isn't"} counted.
                       </div>
                     )}
 
@@ -1133,46 +1164,50 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label htmlFor={`${uid}-current`} className={labelCls}>
-                  {formIsDebt ? "Paid off so far (CAD)" : "Current amount (CAD)"}
-                </label>
-                <NumberField
-                  id={`${uid}-current`}
-                  aria-describedby={`${uid}-current-hint`}
-                  step="0.01"
-                  min="0"
-                  value={goalForm.current_amount}
-                  onValueChange={(v) => setGoalForm({ ...goalForm, current_amount: v })}
-                  className={`${inputCls} tabular-nums`}
-                />
-                <span id={`${uid}-current-hint`} className="mt-1 block text-sm text-sub">
-                  {formIsDebt
-                    ? "A linked loan or card sets this: the debt to clear, less what is still owed"
-                    : "A linked account overrides this"}
-                </span>
-              </div>
+            {goalForm.type === "NET_WORTH" ? (
+              <p className="text-base md:text-sm text-sub">{GOAL_TYPE_META.NET_WORTH.description}.</p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label htmlFor={`${uid}-current`} className={labelCls}>
+                    {formIsDebt ? "Paid off so far (CAD)" : "Current amount (CAD)"}
+                  </label>
+                  <NumberField
+                    id={`${uid}-current`}
+                    aria-describedby={`${uid}-current-hint`}
+                    step="0.01"
+                    min="0"
+                    value={goalForm.current_amount}
+                    onValueChange={(v) => setGoalForm({ ...goalForm, current_amount: v })}
+                    className={`${inputCls} tabular-nums`}
+                  />
+                  <span id={`${uid}-current-hint`} className="mt-1 block text-sm text-sub">
+                    {formIsDebt
+                      ? "A linked loan or card sets this: the debt to clear, less what is still owed"
+                      : "A linked account overrides this"}
+                  </span>
+                </div>
 
-              <div>
-                <label htmlFor={`${uid}-account`} className={labelCls}>Linked account (optional)</label>
-                <select
-                  id={`${uid}-account`}
-                  value={goalForm.linked_account_id}
-                  onChange={(e) =>
-                    setGoalForm({ ...goalForm, linked_account_id: e.target.value })
-                  }
-                  className={inputCls}
-                >
-                  <option value="">None (manual balance)</option>
-                  {accounts.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name} ({formatMoney(a.current_balance, { currency: a.currency })})
-                    </option>
-                  ))}
-                </select>
+                <div>
+                  <label htmlFor={`${uid}-account`} className={labelCls}>Linked account (optional)</label>
+                  <select
+                    id={`${uid}-account`}
+                    value={goalForm.linked_account_id}
+                    onChange={(e) =>
+                      setGoalForm({ ...goalForm, linked_account_id: e.target.value })
+                    }
+                    className={inputCls}
+                  >
+                    <option value="">None (manual balance)</option>
+                    {accounts.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name} ({formatMoney(a.current_balance, { currency: a.currency })})
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
-            </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
