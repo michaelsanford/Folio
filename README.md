@@ -249,14 +249,16 @@ Folio provides statutory tracking for Canadian tax-advantaged accounts:
   - **Add holding** looks up the symbol as you type (`XEQT` → `XEQT.TO`). It fills in the security's name and today's price, and shows the market value (quantity × price). You can type over either one. The price is saved with the holding, so the holding and the account's balance are valued straight away. A looked-up price keeps its source, so a later quote refresh updates it. A price you typed counts as entered by hand: refreshes leave it alone for that day.
 - **Import Holdings from a Broker Export**:
   - On **Import** (or **Investments → Import holdings**), drop a broker holdings export, such as an RBC Direct Investing *Holdings* CSV. Folio recognises it as a snapshot of one account, not a list of transactions.
+  - **Several files at once:** they are reviewed one after another, in name order. The screen says which one you are on and what comes next ("File 1 of 3 · 2 more after this"), and names any file it couldn't read. **Skip this file** leaves one out and keeps the rest; **Cancel** asks first while others are waiting. Accounts already imported stay.
   - **Matching the account:** the account is matched to an existing investment or registered account by the last four digits of its number. If none matches, the preview proposes a new account with the type taken from the file (TFSA, RRSP, RESP, and so on). Only investment and registered accounts can be chosen.
   - **The preview shows:**
     - each position as **New**, **Changed** (with the quantity before), or **Unchanged**;
     - the uninvested cash, with other currencies converted at the file's own exchange rate;
-    - the total Folio will value the account at, next to the file's own total. Positions in another currency are listed in it and converted in the total at the file's rate.
+    - the total Folio will value the account at, next to the file's own total. A cent of rounding per line still counts as a match. Positions in another currency are listed in it and converted in the total at the file's rate.
   - **What the import does:**
     - It sets each position to the file's quantity and book cost. An unchanged position keeps its lots and their purchase dates. A changed one gets a single lot dated the export day. A position in another currency has its book cost converted once, at the file's exchange rate (or the stored one); without either, the import is refused.
     - The file's last prices are recorded for that day. A price you typed in, or one already fetched for the day, is kept. Later quote refreshes take over from the imported prices.
+    - The file names a ticker without its exchange, and one ticker can be listed in two countries. A refresh therefore compares each listing with the imported price, converted to the same currency, and passes over one that is more than twice or less than half of it. If none fits, the imported price stays and the refresh says why.
     - Cash becomes a **Cash** position valued at face value. It is never quoted.
   - Positions Folio holds that the file doesn't list (for example ones you sold) are shown separately. They are removed only if you tick them.
 - **Dual Performance Analytics**:

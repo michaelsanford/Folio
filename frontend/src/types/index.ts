@@ -472,6 +472,8 @@ export interface IngestionPreviewResponse {
   file_id?: string | null;
   /** Set in the browser: identifies this upload, even of a file seen before. */
   client_key?: string;
+  /** Set in the browser: the account it goes into changed since it was read. */
+  needs_compare?: boolean;
   filename: string;
   file_type: string;
   account_id?: string | null;

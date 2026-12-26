@@ -13,6 +13,7 @@ import { api, errorMessage } from "../../services/api";
 import { formatDate, formatMoney, formatNumber } from "../../utils/format";
 import { Money } from "../common/Money";
 import { isInvestmentAccount } from "../../constants/canadianAccountTypes";
+import type { UploadedFileSummary } from "./mergePreviews";
 import { type AccountResolutionDraft, DestinationSelect, DiscardPrompt, NewAccountFields, newClientId } from "./AccountDraftFields";
 import {
   checkboxClass,
@@ -32,8 +33,17 @@ interface HoldingsImportReviewProps {
   filename: string;
   fileId?: string | null;
   accounts: Account[];
+  /** Files of the same upload still to review after this one, by name. */
+  upNext?: string[];
+  /** How many holdings files the upload had. */
+  fileCount?: number;
+  /** Files of the same upload that couldn't be read. */
+  failedFiles?: UploadedFileSummary[];
+  /** The destination changed since the file was read: line the file up again. */
+  needsCompare?: boolean;
   onCancel: () => void;
-  onCommitted: (message: string) => void;
+  onSkip: () => void;
+  onCommitted: (message: string, result: HoldingsCommitResponse) => void;
   onError: (message: string) => void;
 }
 
@@ -79,7 +89,12 @@ export const HoldingsImportReview: React.FC<HoldingsImportReviewProps> = ({
   filename,
   fileId,
   accounts,
+  upNext = [],
+  fileCount = 1,
+  failedFiles = [],
+  needsCompare = false,
   onCancel,
+  onSkip,
   onCommitted,
   onError,
 }) => {
@@ -108,7 +123,7 @@ export const HoldingsImportReview: React.FC<HoldingsImportReviewProps> = ({
   // Line the file up again whenever the destination (or a new account's currency) changes.
   const destinationKey =
     draft.mode === "existing" ? `existing:${draft.existing_account_id}` : `create:${draft.currency.toUpperCase()}`;
-  const firstKey = useRef(destinationKey);
+  const firstKey = useRef(needsCompare ? null : destinationKey);
   useEffect(() => {
     if (destinationKey === firstKey.current) {
       setComparison(holdings);
@@ -146,6 +161,9 @@ export const HoldingsImportReview: React.FC<HoldingsImportReviewProps> = ({
   );
   const difference =
     comparison.file_total != null ? Math.round((comparison.import_total - comparison.file_total) * 100) / 100 : null;
+  // Brokers round each converted price, so every line can be a cent off.
+  const matchesFile =
+    difference !== null && Math.abs(difference) <= (comparison.positions.length + comparison.cash.length) / 100;
   const missingRates = comparison.missing_rates ?? [];
   const accountLabel =
     draft.mode === "existing"
@@ -201,7 +219,8 @@ export const HoldingsImportReview: React.FC<HoldingsImportReviewProps> = ({
       if (res.cash_total) parts.push(`cash ${money(res.cash_total)}`);
       onCommitted(
         `${res.account_name}${res.created ? " (new account)" : ""} updated: ${parts.join(", ")}. ` +
-          `Balance ${money(res.new_account_balance)}`
+          `Balance ${money(res.new_account_balance)}`,
+        res
       );
     } catch (err: any) {
       onError(`Couldn't import the holdings. ${errorMessage(err)}`);
@@ -212,6 +231,23 @@ export const HoldingsImportReview: React.FC<HoldingsImportReviewProps> = ({
 
   return (
     <div className={`${pageStack} animate-in fade-in`}>
+      {(fileCount > 1 || failedFiles.length > 0) && (
+        <div className="space-y-1 text-base md:text-sm">
+          {fileCount > 1 && (
+            <p className="font-medium text-main tabular-nums">
+              File {fileCount - upNext.length} of {fileCount}
+              {upNext.length > 0 && ` · ${upNext.length} more after this`}
+            </p>
+          )}
+          {upNext.length > 0 && <p className="text-sub break-words">Next: {upNext.join(", ")}</p>}
+          {failedFiles.map((f, idx) => (
+            <p key={`${f.filename}-${idx}`} className="text-negative break-words">
+              {f.filename}: {f.error_message || "Couldn't read this file."}
+            </p>
+          ))}
+        </div>
+      )}
+
       {/* Summary strip */}
       <div className="flex flex-col sm:flex-row flex-wrap items-start sm:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-4">
@@ -228,14 +264,25 @@ export const HoldingsImportReview: React.FC<HoldingsImportReviewProps> = ({
             </span>
           </div>
         </div>
-        <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
           <button
             type="button"
-            onClick={() => (isEdited ? setAskDiscard(true) : onCancel())}
+            onClick={() => (isEdited || upNext.length > 0 ? setAskDiscard(true) : onCancel())}
+            disabled={isCommitting}
             className={`flex-1 sm:flex-none ${secondaryButton}`}
           >
             Cancel
           </button>
+          {fileCount > 1 && (
+            <button
+              type="button"
+              onClick={onSkip}
+              disabled={isCommitting}
+              className={`flex-1 sm:flex-none ${secondaryButton}`}
+            >
+              Skip this file
+            </button>
+          )}
           <button
             type="button"
             onClick={handleCommit}
@@ -248,14 +295,25 @@ export const HoldingsImportReview: React.FC<HoldingsImportReviewProps> = ({
               </>
             ) : (
               <>
-                Import holdings <ArrowRight className="w-4 h-4" strokeWidth={1.5} />
+                {upNext.length > 0 ? "Import and review next" : "Import holdings"} <ArrowRight className="w-4 h-4" strokeWidth={1.5} />
               </>
             )}
           </button>
         </div>
       </div>
 
-      {askDiscard && <DiscardPrompt onDiscard={onCancel} onKeep={() => setAskDiscard(false)} />}
+      {askDiscard && (
+        <DiscardPrompt
+          onDiscard={onCancel}
+          onKeep={() => setAskDiscard(false)}
+          {...(upNext.length > 0 && {
+            message:
+              `Discard the ${upNext.length + 1} files still to import?` +
+              (upNext.length + 1 < fileCount ? " Accounts you already imported stay." : ""),
+            keepLabel: "Keep reviewing",
+          })}
+        />
+      )}
 
       {/* Destination */}
       <section className={`${section} space-y-4`}>
@@ -392,7 +450,7 @@ export const HoldingsImportReview: React.FC<HoldingsImportReviewProps> = ({
         <div className="md:px-4 py-3 border-t border-subtle flex flex-wrap items-center justify-between gap-2 text-base md:text-sm">
           <span className="font-medium text-main">Total</span>
           <span className="flex flex-wrap items-center gap-2">
-            {difference === null ? null : difference === 0 ? (
+            {difference === null ? null : matchesFile ? (
               <span className="inline-flex items-center gap-1 text-sm text-positive">
                 <CheckCircle2 className="w-3.5 h-3.5" strokeWidth={1.5} /> Matches the file
               </span>
