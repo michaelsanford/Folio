@@ -203,7 +203,7 @@ describe("Holdings review cancel", () => {
       target: { files: [new File(["x"], "h.csv"), new File(["y"], "h.csv")] },
     });
     await screen.findByText("Positions");
-    fireEvent.click(screen.getByRole("button", { name: /Import holdings/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Import and review next/ }));
 
     await screen.findByText("New account");
     fireEvent.click(screen.getByRole("button", { name: /Import holdings/ }));
@@ -211,5 +211,106 @@ describe("Holdings review cancel", () => {
     const [one, two] = vi.mocked(api.commitHoldingsImport).mock.calls.map(([req]) => req);
     expect([one.account.existing_account_id, one.cash_total]).toEqual(["acc-tfsa", 114]);
     expect([two.account.existing_account_id, two.account.name, two.cash_total]).toEqual([undefined, "Example RRSP", 7]);
+  });
+});
+
+describe("Several holdings files in one upload", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  const newAccount = (name: string, key: string) => ({
+    ...detected, source_account_key: key, suggested_name: name, matched_account_id: null, matched_account_name: null,
+  });
+  const file = (filename: string, name: string, key: string): IngestionPreviewResponse => {
+    const account = newAccount(name, key);
+    return {
+      ...preview, file_id: null, filename, account_id: null, detected_accounts: [account],
+      holdings: { ...preview.holdings!, account, account_id: null, missing: [] },
+    };
+  };
+  const committed = {
+    account_id: "acc-new", account_name: "Example A", account_type: "TFSA" as const, created: true,
+    added_count: 2, updated_count: 0, unchanged_count: 0, removed_count: 0, cash_total: 114, new_account_balance: 894,
+  };
+  const start = async (results: Array<IngestionPreviewResponse | Error>) => {
+    for (const r of results) {
+      if (r instanceof Error) vi.mocked(api.uploadStatementPreview).mockRejectedValueOnce(r);
+      else vi.mocked(api.uploadStatementPreview).mockResolvedValueOnce(r);
+    }
+    const { container } = render(
+      <IngestionWorkspace accounts={[tfsa]} categories={[]} onCommitSuccess={vi.fn()} />
+    );
+    fireEvent.change(container.querySelector('input[type="file"]') as HTMLInputElement, {
+      target: { files: results.map((r, i) => new File(["x"], r instanceof Error ? "broken.csv" : `f${i}.csv`)) },
+    });
+    await screen.findByText("Positions");
+  };
+  const a = file("a.csv", "Example A", "key-a");
+  const b = file("b.csv", "Example B", "key-b");
+  const c = file("c.csv", "Example C", "key-c");
+
+  it("counts the files, in name order, and names the unreadable one", async () => {
+    await start([b, c, new Error("Bad file."), a]);
+    expect(screen.getByText("File 1 of 3 · 2 more after this")).toBeDefined();
+    expect(screen.getByText("Next: b.csv, c.csv")).toBeDefined();
+    expect(screen.getByText(/^broken\.csv: Couldn't read/)).toBeDefined();
+  });
+
+  it("skips one file and keeps the rest", async () => {
+    vi.mocked(api.commitHoldingsImport).mockResolvedValue(committed);
+    await start([a, b]);
+    fireEvent.click(screen.getByRole("button", { name: "Skip this file" }));
+    expect(screen.getByText("File 2 of 2")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: /Import holdings/ }));
+    await waitFor(() => expect(screen.queryByText("Positions")).toBeNull());
+    expect(vi.mocked(api.commitHoldingsImport).mock.calls.map(([r]) => r.account.name)).toEqual(["Example B"]);
+  });
+
+  it("asks before cancelling while files are waiting", async () => {
+    vi.mocked(api.commitHoldingsImport).mockResolvedValue(committed);
+    await start([a, b, c]);
+    fireEvent.click(screen.getByRole("button", { name: /Import and review next/ }));
+    await screen.findByText("File 2 of 3 · 1 more after this");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(
+      screen.getByText("Discard the 2 files still to import? Accounts you already imported stay.")
+    ).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    expect(screen.queryByText("Positions")).toBeNull();
+  });
+
+  it("stays on a file that failed and retries it with the same new account", async () => {
+    vi.mocked(api.commitHoldingsImport).mockRejectedValueOnce(new Error("Try again.")).mockResolvedValue(committed);
+    await start([a, b]);
+    fireEvent.click(screen.getByRole("button", { name: /Import and review next/ }));
+    await screen.findByText(/Couldn't import the holdings/);
+    expect(screen.getByText("File 1 of 2 · 1 more after this")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: /Import and review next/ }));
+    await screen.findByText("File 2 of 2");
+    expect(screen.queryByText(/Couldn't import the holdings/)).toBeNull();
+    const ids = vi.mocked(api.commitHoldingsImport).mock.calls.map(([r]) => r.account.client_account_id);
+    expect(ids[0]).toBeTruthy();
+    expect(ids[1]).toBe(ids[0]);
+  });
+
+  it("puts a second file for the same account into the account just created", async () => {
+    vi.mocked(api.commitHoldingsImport).mockResolvedValue(committed);
+    vi.mocked(api.compareHoldingsImport).mockResolvedValue({ ...preview.holdings!, account_id: "acc-new" });
+    await start([a, file("a2.csv", "Example A", "key-a")]);
+    fireEvent.click(screen.getByRole("button", { name: /Import and review next/ }));
+    await waitFor(() =>
+      expect(api.compareHoldingsImport).toHaveBeenCalledWith(expect.objectContaining({ account_id: "acc-new" }))
+    );
+    await waitFor(() =>
+      expect((screen.getByRole("button", { name: /Import holdings/ }) as HTMLButtonElement).disabled).toBe(false)
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Import holdings/ }));
+    await waitFor(() => expect(api.commitHoldingsImport).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(api.commitHoldingsImport).mock.calls[1][0].account.existing_account_id).toBe("acc-new");
+  });
+
+  it.each([[893.96, true], [893.9, false]])("treats a file total of %s as rounding: %s", async (total, matches) => {
+    await start([{ ...a, holdings: { ...a.holdings!, file_total: total } }]);
+    expect(screen.queryByText("Matches the file") !== null).toBe(matches);
+    expect(screen.queryByText(/^File \d/)).toBeNull();
   });
 });

@@ -21,6 +21,7 @@ import type {
 import { api, ApiError, errorMessage } from "../../services/api";
 import { Money } from "../common/Money";
 import { HoldingsImportReview } from "./HoldingsImportReview";
+import { byFilename, withImportedAccount } from "./holdingsQueue";
 import { Picker, type PickerOption } from "../common/Picker";
 import { formatDate, formatMoney } from "../../utils/format";
 import {
@@ -289,6 +290,16 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
     setIsEdited(false);
     setAskDiscard(false);
   };
+  const showNextHoldings = (queue: IngestionPreviewResponse[]) => {
+    if (queue.length === 0) {
+      closeReview();
+      return;
+    }
+    const [next, ...rest] = queue;
+    setError(null);
+    setPreview(next);
+    setHoldingsQueue(rest);
+  };
   const requestCancel = () => (isEdited ? setAskDiscard(true) : closeReview());
 
   const activeAccount = accounts.find((a) => a.id === selectedAccountId);
@@ -489,9 +500,7 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
       const nextFiles = append
         ? [...uploadedFiles, ...merged.files.slice(1)]
         : merged.files;
-      const nextHoldings = append
-        ? [...holdingsQueue, ...merged.holdingsQueue]
-        : merged.holdingsQueue;
+      const nextHoldings = [...(append ? holdingsQueue : []), ...merged.holdingsQueue].sort(byFilename);
 
       if (!merged.preview) {
         if (nextHoldings.length > 0) {
@@ -1145,19 +1154,21 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
           filename={preview.filename}
           fileId={preview.file_id}
           accounts={accounts}
+          upNext={holdingsQueue.map((p) => p.filename)}
+          fileCount={uploadedFiles.filter((f) => f.status === "holdings").length}
+          failedFiles={uploadedFiles.filter((f) => f.status === "error")}
+          needsCompare={preview.needs_compare}
           onCancel={closeReview}
+          onSkip={() => {
+            setSuccessMessage(null);
+            showNextHoldings(holdingsQueue);
+          }}
           onError={setError}
-          onCommitted={(message) => {
-            setError(null);
+          onCommitted={(message, result) => {
             setSuccessMessage(message);
-            if (holdingsQueue.length > 0) {
-              const [next, ...rest] = holdingsQueue;
-              setPreview(next);
-              setHoldingsQueue(rest);
-            } else {
-              setPreview(null);
-              setUploadedFiles([]);
-            }
+            showNextHoldings(
+              withImportedAccount(holdingsQueue, preview.holdings!.account.source_account_key, result)
+            );
             onCommitSuccess();
           }}
         />

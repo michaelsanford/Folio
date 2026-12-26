@@ -20,6 +20,7 @@ import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from urllib.parse import quote as url_quote
 
 import httpx
@@ -31,6 +32,7 @@ from app.core.log_safety import safe
 from app.core.period_lock import PeriodClosedError, closed_through_year
 from app.models.account import INVESTMENT_ACCOUNT_TYPES, Account
 from app.models.investment import AssetClass, Holding, PriceQuote, QuoteSource, Security
+from app.services.fx import load_rates, record_rate
 from app.services.investments.market_hours import (
     default_timezone,
     has_extended_hours,
@@ -43,6 +45,7 @@ from app.services.investments.performance import (
     quote_currency,
     value_holdings,
 )
+from app.services.investments.price_check import PriceCheck, imported_price_checks
 from app.services.investments.securities import hidden_security_ids
 from app.services.investments.symbols import is_canadian_listing, quote_candidates, tmx_symbol
 from app.services.ledger.transactions import recalculate_account_balances
@@ -406,22 +409,56 @@ def fetch_security_quote(
     candidates: list[str],
     timeout: float = PER_REQUEST_TIMEOUT_SECONDS,
     client: httpx.Client | None = None,
+    check: PriceCheck | None = None,
 ) -> QuoteResult:
-    """Try each candidate listing on Yahoo, then TMX for Canadian ones."""
+    """Try each candidate listing on Yahoo, then TMX for Canadian ones.
+
+    With a ``check``, a listing whose price is nowhere near the imported one is
+    another security that shares the ticker: the next one is tried. The first
+    close match wins, else the nearest that is still plausible.
+    """
     result = QuoteResult()
+    plausible: list[tuple[float, QuoteResult]] = []
+    misfits: set[str] = set()
+
+    def consider(symbol: str, quote: Quote) -> QuoteResult | None:
+        answer = QuoteResult(quote=quote, resolved_symbol=symbol)
+        if check is None:
+            return answer
+        ratio = check.ratio(symbol, quote.price, quote.currency)
+        if ratio is not None and check.is_close(ratio):
+            return answer
+        if ratio is not None and check.is_plausible(ratio):
+            plausible.append((ratio, answer))
+        else:
+            misfits.add(symbol)
+            result.reasons.append(check.explain(symbol, quote.price, quote.currency, ratio))
+        return None
+
     for symbol in candidates:
         # Module-level lookups at call time, so tests can patch the providers.
         quote, reason = fetch_yahoo_quote(symbol, timeout, client)
-        if quote is not None:
-            return QuoteResult(quote=quote, resolved_symbol=symbol)
-        result.reasons.append(f"{symbol}: {reason}")
+        if quote is None:
+            result.reasons.append(f"{symbol}: {reason}")
+        elif answer := consider(symbol, quote):
+            return answer
+        if check is not None and symbol == check.remembered and symbol not in misfits:
+            # The listing already in use is only given up for a price that
+            # doesn't fit, not because a provider didn't answer this once.
+            candidates = [symbol]
+            break
+    if plausible:
+        return min(plausible, key=lambda p: p[0])[1]
     for symbol in candidates:
-        if not is_canadian_listing(symbol):
+        if not is_canadian_listing(symbol) or symbol in misfits:
             continue
         quote, reason = fetch_tmx_quote(symbol, timeout, client)
-        if quote is not None:
-            return QuoteResult(quote=quote, resolved_symbol=symbol)
-        result.reasons.append(f"{symbol} (TMX): {reason}")
+        if quote is None:
+            result.reasons.append(f"{symbol} (TMX): {reason}")
+        elif answer := consider(symbol, quote):
+            return answer
+    if plausible:
+        return min(plausible, key=lambda p: p[0])[1]
     logger.warning("No quote for %s: %s", safe(candidates[0] if candidates else "?"), safe(result.reason))
     return result
 
@@ -430,16 +467,19 @@ def fetch_quotes_concurrently(
     requests: dict[str, list[str]],
     deadline_seconds: float = QUOTE_DEADLINE_SECONDS,
     include_fx: bool = True,
+    checks: dict[str, PriceCheck] | None = None,
 ) -> tuple[dict[str, QuoteResult], float | None, bool]:
     """Fetch quotes (and the BoC FX rate) in parallel under one overall deadline.
 
-    ``requests`` maps a caller's key (a security id) to the listings to try.
+    ``requests`` maps a caller's key (a security id) to the listings to try;
+    ``checks`` holds the imported price some of them have to fit.
     Returns ``(results_by_key, fx_rate, timed_out)``; keys still pending at the
     deadline are absent.
     """
     started = time.monotonic()
     per_call = min(PER_REQUEST_TIMEOUT_SECONDS, deadline_seconds)
     client = get_http_client()
+    checks = checks or {}
     results: dict[str, QuoteResult] = {}
     fx_rate: float | None = None
     timed_out = False
@@ -451,7 +491,7 @@ def fetch_quotes_concurrently(
     pool = ThreadPoolExecutor(max_workers=min(MAX_QUOTE_WORKERS, work), thread_name_prefix="quotes")
     try:
         futures = {
-            pool.submit(fetch_security_quote, candidates, per_call, client): key
+            pool.submit(fetch_security_quote, candidates, per_call, client, checks.get(key)): key
             for key, candidates in requests.items()
         }
         fx_future = pool.submit(fetch_boc_usdcad_rate, per_call, client) if include_fx else None
@@ -575,12 +615,28 @@ def update_quotes_for_securities(
             continue
         to_fetch[sec.id] = candidates
 
-    results, fx_rate, timed_out = fetch_quotes_concurrently(to_fetch, deadline_seconds=deadline_seconds)
+    rates = load_rates(db)
+    checks = imported_price_checks(db, [s for s in securities if s.id in to_fetch], now.date(), rates)
+    fx_rate = None
+    started = time.monotonic()
+    if checks and "USD" not in rates and (fx_rate := fetch_boc_usdcad_rate()):
+        # Needed up front, to compare a US listing with an imported CAD price.
+        rates["USD"] = Decimal(str(fx_rate))
+    for sec in securities:
+        if sec.id in checks:
+            others = quote_candidates(sec.symbol, sec.currency)
+            to_fetch[sec.id] = list(dict.fromkeys([*to_fetch[sec.id], *others]))
+
+    results, fetched_rate, timed_out = fetch_quotes_concurrently(
+        to_fetch,
+        deadline_seconds=max(deadline_seconds - (time.monotonic() - started), 0),
+        include_fx=fx_rate is None,
+        checks=checks,
+    )
+    fx_rate = fx_rate or fetched_rate
 
     if fx_rate:
         # Household totals convert USD accounts with the latest stored rate.
-        from app.services.fx import record_rate
-
         record_rate(db, "USD", fx_rate)
 
     by_id = {s.id: s for s in securities}

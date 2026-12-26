@@ -38,15 +38,20 @@ export function newClientId(): string {
 }
 
 /** Asks, inline, before an edited import review is thrown away. */
-export const DiscardPrompt: React.FC<{ onDiscard: () => void; onKeep: () => void }> = ({ onDiscard, onKeep }) => (
+export const DiscardPrompt: React.FC<{
+  onDiscard: () => void;
+  onKeep: () => void;
+  message?: string;
+  keepLabel?: string;
+}> = ({ onDiscard, onKeep, message = "Discard your changes to this import?", keepLabel = "Keep editing" }) => (
   <div
     role="alert"
     className="px-4 py-3 rounded-lg bg-warning-subtle flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-base md:text-sm"
   >
-    <span className="text-main">Discard your changes to this import?</span>
+    <span className="text-main">{message}</span>
     <div className="flex items-center gap-2 justify-end">
       <button type="button" onClick={onKeep} className={`flex-1 sm:flex-none ${secondaryButton}`}>
-        Keep editing
+        {keepLabel}
       </button>
       <button type="button" onClick={onDiscard} className={`flex-1 sm:flex-none ${primaryButton}`}>
         Discard
