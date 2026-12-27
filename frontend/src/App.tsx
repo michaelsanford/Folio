@@ -4,6 +4,7 @@ import { AppLayout } from "./components/layout/AppLayout";
 import type { NavTab } from "./components/layout/AppLayout";
 import { ErrorBoundary } from "./components/common/ErrorBoundary";
 import { NotificationRegion } from "./components/common/NotificationRegion";
+import { ServerNotice } from "./components/common/ServerNotice";
 import type { LedgerRefreshScope } from "./components/ledger/LedgerWorkspace";
 import type {
   Account,
@@ -19,6 +20,7 @@ import { api, ApiError, errorMessage, reportError, setOnUnauthorized } from "./s
 import { onWriteConflict } from "./services/notifications";
 import { ArrowRight } from "lucide-react";
 import { usePwaUpdate } from "./hooks/usePwaUpdate";
+import { useWakeOnReturn } from "./hooks/useWakeOnReturn";
 import { usePreferencesSync } from "./hooks/usePreferencesSync";
 import { useHiddenAccounts } from "./hooks/useHiddenAccounts";
 import { setHiddenAccounts } from "./utils/dashboardFilter";
@@ -405,6 +407,8 @@ function AppContent() {
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- mount-only startup auth check; checkAuth is re-run explicitly via retry/unlock
   }, []);
 
+  useWakeOnReturn();
+
   // A save lost a race with another session; bring every dataset up to date.
   useEffect(() => onWriteConflict(() => void loadAllData()), [loadAllData]);
 
@@ -702,7 +706,8 @@ function AppContent() {
             </Suspense>
           )}
 
-          <NotificationRegion />
+          {/* While the first data loads, the splash and ShellLoading already say so. */}
+          <NotificationRegion>{!isLoading && !showStartupSplash && <ServerNotice />}</NotificationRegion>
         </AppLayout>
       );
     }

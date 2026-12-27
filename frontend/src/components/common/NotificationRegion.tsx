@@ -35,9 +35,10 @@ const Notice: React.FC<{ notification: AppNotification; onDismiss: (id: number) 
  * dismissed: they usually need acting on. Information and warnings are
  * announced politely and dismiss themselves after a while, but not while the
  * pointer or keyboard focus is on them. Both live regions are always mounted so
- * screen readers announce notices as they are added.
+ * screen readers announce notices as they are added. `children` are announced
+ * politely below the notices, and decide for themselves when to show.
  */
-export const NotificationRegion: React.FC = () => {
+export const NotificationRegion: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const timers = useRef(new Map<number, number>());
   const paused = useRef(false);
@@ -110,6 +111,7 @@ export const NotificationRegion: React.FC = () => {
         {others.map((n) => (
           <Notice key={n.id} notification={n} onDismiss={dismiss} />
         ))}
+        {children}
       </div>
     </div>
   );

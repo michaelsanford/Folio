@@ -70,6 +70,7 @@ import type {
   McpTokenCreateResponse,
 } from "../types";
 import { emitWriteConflict, notify } from "./notifications";
+import { recordServerAnswer, trackRequest } from "./serverActivity";
 import { sessionEpoch } from "../utils/session";
 
 /** What a loan's payment would be, as the schedule computes it. */
@@ -322,6 +323,15 @@ function assertSameSession(epoch: number): void {
  * Response; throws ApiError for any other non-2xx status.
  */
 async function send(path: string, init: RequestInit = {}): Promise<Response> {
+  const finished = trackRequest();
+  try {
+    return await sendTracked(path, init);
+  } finally {
+    finished();
+  }
+}
+
+async function sendTracked(path: string, init: RequestInit): Promise<Response> {
   const method = (init.method ?? "GET").toUpperCase();
   const epoch = sessionEpoch();
 
@@ -340,6 +350,7 @@ async function send(path: string, init: RequestInit = {}): Promise<Response> {
         method,
         headers,
       });
+      if (!TRANSIENT_STATUSES.has(r.status)) recordServerAnswer();
       assertSameSession(epoch);
       if (attempt >= retryPolicy.maxAttempts || !isRetryable(r.status, method)) break;
       await sleep(retryDelayMs(attempt, r.headers.get("Retry-After")), init.signal);
@@ -416,6 +427,11 @@ export const api = {
   /** Accounts, categories, dashboard analytics, household members and server limits in one request. */
   getBootstrap: (excludeAccountIds: readonly string[] = []) =>
     request<BootstrapResponse>(`/bootstrap${excludeQuery(excludeAccountIds)}`),
+
+  /** Asks for nothing: it only gets the server and its database running. */
+  wake: async (): Promise<void> => {
+    await send("/health", { cache: "no-store" });
+  },
 
   /** Appearance settings stored with the signed-in user's profile. */
   preferences: {
