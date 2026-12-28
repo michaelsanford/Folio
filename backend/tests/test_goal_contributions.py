@@ -6,7 +6,6 @@ import pytest
 from app.core import clock
 from app.models.account import Account, AccountType, AccountVisibility
 from app.models.app_user import AppUser
-from app.models.household import HouseholdMember
 from app.models.investment import InvestmentActivity, InvestmentActivityType
 from app.services.goals.cra_rules import rrsp_contribution_year, rrsp_deadline, rrsp_limit_for, rrsp_window
 from tests.b_query_counter import count_queries

@@ -361,7 +361,7 @@ def analyze_spending(
         filters = filter_conditions(db, account_id, category_id, member_id, tag_id)
         rates = load_rates(db)
         current = tally(db, start_date, end_date, group_by, kind, filters, rates)
-        earlier = None
+        earlier = previous_start = previous_end = None
         if compare_to:
             previous_start, previous_end = compared_range(start_date, end_date, compare_to)
             earlier = tally(db, previous_start, previous_end, group_by, kind, filters, rates)

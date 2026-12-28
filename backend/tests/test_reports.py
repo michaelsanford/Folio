@@ -19,7 +19,7 @@ from app.services.analytics.spending import analyze_spending, compared_range
 from app.services.fx import record_rate
 from tests.b_query_counter import count_queries
 from tests.test_account_visibility import household  # noqa: F401 - fixture
-from tests.test_people_and_roles import as_person, invited  # noqa: F401 - fixture
+from tests.test_people_and_roles import as_person  # noqa: F401 - fixture
 
 GROUPINGS = ["category", "payee", "member", "account", "tag"]
 

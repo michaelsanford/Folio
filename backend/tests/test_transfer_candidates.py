@@ -1,7 +1,6 @@
 """Finding the other side of a transfer to link by hand."""
 from datetime import date, datetime, timedelta
 
-import pytest
 
 from app.models.account import Account, AccountType
 from app.models.period_closure import PeriodClosure
