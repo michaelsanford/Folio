@@ -54,6 +54,9 @@ class BudgetResponse(BudgetBase):
     items: list[BudgetItemResponse] = []
     total_actual_income: float = 0.0
     total_actual_expense: float = 0.0
+    # Set when the month is unsaved and shows an earlier saved month's targets.
+    carried_from_year: int | None = None
+    carried_from_month: int | None = None
     # Currencies with no stored exchange rate: their amounts are left out of the actuals.
     unconverted_currencies: list[str] = []
 

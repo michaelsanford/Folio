@@ -214,6 +214,10 @@ Folio provides statutory tracking for Canadian tax-advantaged accounts:
   - Surplus savings roll forward into next month's envelope to cushion upcoming expenses.
   - Deficits (overspending) strictly reduce next month's available cushion, preventing budget leakage.
 
+- **Targets carry forward**: a month you have never changed shows the targets (and income target) of the latest earlier saved month, and says which. Looking at it saves nothing. The first change to it (setting, adding or removing a target) saves the whole month, which is then shown exactly as saved. Rollover runs through months that were never saved. Notes are not carried.
+- **Planned** is the sum of the category targets.
+- **Status of each category**: *Over limit* past its target, *On target* when spending matches it to the cent, *Near limit* from 80% used only while spending is ahead of the share of the month gone, *No target* for spending without one, *Unspent*, and otherwise *On track*.
+
 - **30/60/90-Day Cash Flow Trajectory Simulation**:
   - Dynamic forward-looking trajectory modeling Canadian 26-pay-period bi-weekly, semi-monthly, and monthly payroll cycles alongside debt and mortgage amortization schedules.
   - Everyday spending is the average of up to the last three complete months. Loan payments come from their schedules and are not counted twice; a loan whose payments can't be worked out is named instead of silently left out.

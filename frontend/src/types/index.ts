@@ -329,6 +329,9 @@ export interface Budget {
   total_actual_expense: number;
   notes?: string | null;
   items: BudgetItem[];
+  /** Set when the month is unsaved and shows an earlier month's targets. */
+  carried_from_year?: number | null;
+  carried_from_month?: number | null;
   /** Currencies left out of the actuals because no exchange rate is known yet. */
   unconverted_currencies?: string[];
 }

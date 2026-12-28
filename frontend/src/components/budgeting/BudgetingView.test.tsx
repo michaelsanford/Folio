@@ -5,6 +5,7 @@ import { BudgetingView } from "./BudgetingView";
 import { ThemeProvider } from "../../context/ThemeContext";
 import { api } from "../../services/api";
 import { mockViewport } from "../../test/viewport";
+import { clearSession, setSession } from "../../utils/session";
 import type { Budget, Category, Transaction } from "../../types";
 
 vi.mock("../common/LazyChart", () => ({
@@ -259,5 +260,49 @@ describe("Budget month and category details", () => {
     const dialog = await screen.findByRole("dialog", { name: /transactions/ });
     expect(await within(dialog).findByText("SHOP spent", { selector: ".text-main" })).toBeDefined();
     expect(within(dialog).queryByText("SHOP moved", { selector: ".text-main" })).toBeNull();
+  });
+});
+
+describe("A month that carries its targets", () => {
+  beforeEach(() => {
+    mockViewport("desktop");
+    vi.useFakeTimers({ now: new Date(2026, 11, 15), toFake: ["Date"] });
+    vi.spyOn(api, "getBudget").mockResolvedValue({ ...budget, carried_from_year: 2026, carried_from_month: 10 });
+  });
+  afterEach(() => {
+    clearSession();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("tells an editor where the targets came from and that a change saves them", async () => {
+    renderView();
+    expect(await screen.findByText("Carried from October 2026. Changing a target saves this month.")).toBeDefined();
+  });
+
+  it("tells a viewer only where they came from", async () => {
+    setSession({ user_key: "k", role: "VIEWER", can_edit: false, is_owner: false, can_manage_people: false }, []);
+    renderView();
+    expect(await screen.findByText("Carried from October 2026.")).toBeDefined();
+    expect(screen.queryByText(/saves this month/)).toBeNull();
+  });
+
+  it("says nothing for a saved month", async () => {
+    vi.mocked(api.getBudget).mockResolvedValue(budget);
+    renderView();
+    await waitFor(() => expect(document.querySelector("table")).not.toBeNull());
+    expect(screen.queryByText(/Carried from/)).toBeNull();
+  });
+
+  it("shows how far through the month it is, past, current and future", async () => {
+    renderView();
+    await waitFor(() => expect(document.querySelector("table")).not.toBeNull());
+    expect(screen.getByText("Day 15 of 31 · 48%")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Next month" }));
+    expect(screen.getByText("Not started · 0%")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Previous month" }));
+    fireEvent.click(screen.getByRole("button", { name: "Previous month" }));
+    expect(screen.getByText("Day 30 of 30 · 100%")).toBeDefined();
   });
 });

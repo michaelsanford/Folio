@@ -6,7 +6,7 @@ from functools import lru_cache
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, joinedload, selectinload
+from sqlalchemy.orm import Session, joinedload
 from app.core import clock
 from app.core.database import get_db
 from app.core.visibility import detail_scope
@@ -16,6 +16,14 @@ from app.models.budget import Budget, BudgetItem
 from app.models.category import Category, CategoryType
 from app.models.transaction import Transaction, TransactionSplit
 from app.services.analytics.classification import split_kind_case
+from app.services.budgeting.months import (
+    BUDGET_NAMESPACE,
+    budget_id_for,
+    edit_month,
+    is_duplicate_budget,
+    saved_months,
+    targets_source,
+)
 from app.services.budgeting.rollover_engine import calculate_rollovers_cents
 from app.services.fx import household_amount_cents, load_rates, unconverted
 from app.schemas.budget import (
@@ -30,9 +38,6 @@ from app.schemas.budget import (
 router = APIRouter(prefix="/budgets", tags=["Budgets"])
 
 
-_BUDGET_NAMESPACE = uuid.UUID("6f1d8a52-3c47-4e0b-9b8e-2d5a7c9e4f13")
-
-
 def check_month(year: int, month: int) -> None:
     """Refuse a month no budget can be for. Rows from before this check may
     still hold one, so it also guards budgets looked up by id."""
@@ -40,18 +45,8 @@ def check_month(year: int, month: int) -> None:
         raise HTTPException(status_code=422, detail="Year must be 2000-2100 and month 1-12.")
 
 
-def budget_id_for(year: int, month: int) -> str:
-    """Deterministic id for a month's budget.
-
-    A month that has never been edited is shown without being written (GET
-    must not commit); it still needs an id the client can send back, and that
-    id must stay the same once the budget is actually created.
-    """
-    return str(uuid.uuid5(_BUDGET_NAMESPACE, f"{year:04d}-{month:02d}"))
-
-
 def _virtual_item_id(budget_id: str, category_id: str) -> str:
-    return str(uuid.uuid5(_BUDGET_NAMESPACE, f"{budget_id}:{category_id}"))
+    return str(uuid.uuid5(BUDGET_NAMESPACE, f"{budget_id}:{category_id}"))
 
 
 @lru_cache(maxsize=1)
@@ -64,30 +59,25 @@ def _virtual_budget_months() -> dict[str, tuple[int, int]]:
     }
 
 
-def _find_budget(db: Session, budget_id: str, *, create: bool) -> Budget | None:
-    """Look a budget up by id, materializing a not-yet-saved month on writes."""
+def _month_of(db: Session, budget_id: str) -> tuple[int, int]:
+    """The month a budget id names, saved or not."""
     budget = db.query(Budget).filter(Budget.id == budget_id).first()
     if budget:
         check_month(budget.year, budget.month)
-    if budget or not create:
-        return budget
+        return budget.year, budget.month
     ym = _virtual_budget_months().get(budget_id)
     if ym is None:
-        return None
-    budget = db.query(Budget).filter(Budget.year == ym[0], Budget.month == ym[1]).first()
-    if budget is None:
-        budget = Budget(id=budget_id, year=ym[0], month=ym[1])
-        db.add(budget)
-        db.flush()
-    return budget
+        raise HTTPException(status_code=404, detail="Budget not found")
+    return ym
 
 
-def _budget_response(db: Session, year: int, month: int, budget: Budget | None) -> BudgetResponse:
+def _budget_response(db: Session, year: int, month: int) -> BudgetResponse:
     """Actuals, rollovers and targets for a month. Read-only: never writes.
 
+    An unsaved month shows the targets of the latest earlier saved one.
     Budgeted expense categories (and expense categories with spending) that
-    have no saved item are shown as zero-target rows, computed on the fly
-    instead of being inserted on every view.
+    have no item are shown as zero-target rows, computed on the fly instead of
+    being inserted on every view.
     """
     start_of_month = datetime(year, month, 1)
     end_of_month = datetime(year + 1, 1, 1) if month == 12 else datetime(year, month + 1, 1)
@@ -132,21 +122,33 @@ def _budget_response(db: Session, year: int, month: int, budget: Budget | None) 
         if row.category_id:
             actuals_by_cat[row.category_id] = actuals_by_cat.get(row.category_id, 0) + spent
 
-    saved_items: list[BudgetItem] = []
-    if budget is not None and budget.id is not None:
-        saved_items = (
+    saved = saved_months(db)
+    source = targets_source(db, year, month, saved)
+    # ``budget`` is the month's own row; without one, ``source`` is only carried.
+    budget = source if source is not None and (source.year, source.month) == (year, month) else None
+    source_items: list[BudgetItem] = []
+    if source is not None:
+        source_items = (
             db.query(BudgetItem)
             .options(joinedload(BudgetItem.category))
-            .filter(BudgetItem.budget_id == budget.id)
+            .filter(BudgetItem.budget_id == source.id)
             .all()
         )
-    budget_id = budget.id if budget is not None and budget.id else budget_id_for(year, month)
+    budget_id = budget.id if budget is not None else budget_id_for(year, month)
+    income_target = source.total_income_target if source is not None else 0.0
+    carried = source if budget is None and (source_items or income_target) else None
 
     # (item_id, category_id, planned_cents, category)
     lines: list[tuple[str, str, int, Category | None]] = [
-        (it.id, it.category_id, it.planned_amount_cents or 0, it.category) for it in saved_items
+        (
+            it.id if budget is not None else _virtual_item_id(budget_id, it.category_id),
+            it.category_id,
+            it.planned_amount_cents or 0,
+            it.category,
+        )
+        for it in source_items
     ]
-    present = {it.category_id for it in saved_items}
+    present = {it.category_id for it in source_items}
 
     budgeted_categories = (
         db.query(Category)
@@ -167,7 +169,7 @@ def _budget_response(db: Session, year: int, month: int, budget: Budget | None) 
                 present.add(cat.id)
 
     rollover_ids = [cid for _, cid, _, cat in lines if cat is not None and cat.is_rollover]
-    rollovers = calculate_rollovers_cents(db, rollover_ids, year, month, rates)
+    rollovers = calculate_rollovers_cents(db, rollover_ids, year, month, rates, saved)
 
     items_resp: list[BudgetItemResponse] = []
     for item_id, category_id, planned_cents, category in lines:
@@ -197,8 +199,11 @@ def _budget_response(db: Session, year: int, month: int, budget: Budget | None) 
         id=budget_id,
         year=year,
         month=month,
-        total_income_target=budget.total_income_target if budget is not None else 0.0,
-        total_expense_target=budget.total_expense_target if budget is not None else 0.0,
+        total_income_target=income_target,
+        # What the lines add up to; the stored column is maintained by no screen.
+        total_expense_target=float(from_cents(sum(planned for _, _, planned, _ in lines))),
+        carried_from_year=carried.year if carried else None,
+        carried_from_month=carried.month if carried else None,
         notes=budget.notes if budget is not None else None,
         created_at=(budget.created_at if budget is not None and budget.created_at else now),
         updated_at=(budget.updated_at if budget is not None and budget.updated_at else now),
@@ -207,11 +212,6 @@ def _budget_response(db: Session, year: int, month: int, budget: Budget | None) 
         total_actual_expense=float(from_cents(expense_cents)),
         unconverted_currencies=unconverted((row.currency for row in rows if row.kind != "TRANSFER"), rates),
     )
-
-
-def populate_budget_actuals(db: Session, budget: Budget) -> BudgetResponse:
-    """Calculates actual spending/income for each category in the budget month."""
-    return _budget_response(db, budget.year, budget.month, budget)
 
 
 @router.get("/forecast/cash-flow", response_model=CashFlowForecastResponse)
@@ -246,19 +246,10 @@ def get_current_budget(db: Session = Depends(get_db)):
 def get_budget_by_month(year: int, month: int, db: Session = Depends(get_db)):
     """A month's budget. Read-only: an unsaved month is computed, not created."""
     check_month(year, month)
-    budget = db.query(Budget).filter(Budget.year == year, Budget.month == month).first()
-    return _budget_response(db, year, month, budget)
+    return _budget_response(db, year, month)
 
 
 DUPLICATE_BUDGET_MESSAGE = "A budget for that month already exists."
-
-
-def _is_duplicate_budget(exc: IntegrityError) -> bool:
-    """The month already has a budget: its unique (year, month) or, since a
-    month's budget id is derived from the month, its primary key."""
-    diag = getattr(exc.orig, "diag", None)
-    name = getattr(diag, "constraint_name", None) or str(exc.orig)
-    return "uq_budget_year_month" in name or "budgets_pkey" in name
 
 
 def _require_categories(db: Session, items: Iterable[BudgetItemCreate]) -> None:
@@ -292,11 +283,11 @@ def create_budget(budget_in: BudgetCreate, db: Session = Depends(get_db)):
     except IntegrityError as exc:
         # Another request created the month between the check and the insert.
         db.rollback()
-        if _is_duplicate_budget(exc):
+        if is_duplicate_budget(exc):
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=DUPLICATE_BUDGET_MESSAGE) from exc
         raise
     db.refresh(budget)
-    return populate_budget_actuals(db, budget)
+    return _budget_response(db, budget.year, budget.month)
 
 
 @router.post("/{year}/{month}/items", response_model=BudgetResponse)
@@ -308,77 +299,62 @@ def upsert_budget_item(
 ):
     """Adds or updates a category budget target for a specific month and marks the category as budgeted."""
     check_month(year, month)
-    budget = (
-        db.query(Budget)
-        .options(selectinload(Budget.items))
-        .filter(Budget.year == year, Budget.month == month)
-        .first()
-    )
-    if not budget:
-        budget = Budget(id=budget_id_for(year, month), year=year, month=month)
-        db.add(budget)
-        db.flush()
 
-    cat = db.query(Category).filter(Category.id == item_in.category_id).first()
-    if not cat:
-        raise HTTPException(status_code=404, detail="Category not found")
-    if not cat.is_budgeted:
-        cat.is_budgeted = True
+    def upsert(budget: Budget) -> None:
+        cat = db.query(Category).filter(Category.id == item_in.category_id).first()
+        if not cat:
+            raise HTTPException(status_code=404, detail="Category not found")
+        if not cat.is_budgeted:
+            cat.is_budgeted = True
 
-    existing_item = next((it for it in budget.items if it.category_id == item_in.category_id), None)
-    if existing_item:
-        existing_item.planned_amount = item_in.planned_amount
-    else:
-        budget.items.append(BudgetItem(category_id=item_in.category_id, planned_amount=item_in.planned_amount))
+        existing_item = next((it for it in budget.items if it.category_id == item_in.category_id), None)
+        if existing_item:
+            existing_item.planned_amount = item_in.planned_amount
+        else:
+            budget.items.append(BudgetItem(category_id=item_in.category_id, planned_amount=item_in.planned_amount))
 
-    db.commit()
-    db.refresh(budget)
-    return populate_budget_actuals(db, budget)
+    edit_month(db, year, month, upsert)
+    return _budget_response(db, year, month)
 
 
 @router.delete("/{budget_id}/items/{category_id}", response_model=BudgetResponse)
 def delete_budget_item(budget_id: str, category_id: str, db: Session = Depends(get_db)):
     """Removes a category from the budget."""
-    budget = db.query(Budget).filter(Budget.id == budget_id).first()
-    if not budget:
-        ym = _virtual_budget_months().get(budget_id)
-        if ym is None:
-            raise HTTPException(status_code=404, detail="Budget not found")
-        # A month that was never saved has no stored items to remove.
-        return _budget_response(db, ym[0], ym[1], None)
-    check_month(budget.year, budget.month)
+    year, month = _month_of(db, budget_id)
 
-    item = db.query(BudgetItem).filter(BudgetItem.budget_id == budget_id, BudgetItem.category_id == category_id).first()
-    if item:
-        db.delete(item)
-        db.commit()
-        db.refresh(budget)
+    def remove(budget: Budget) -> None:
+        for item in [it for it in budget.items if it.category_id == category_id]:
+            budget.items.remove(item)
 
-    return populate_budget_actuals(db, budget)
+    # Nothing to remove must not save an unsaved month.
+    shown = targets_source(db, year, month)
+    if shown is not None and any(it.category_id == category_id for it in shown.items):
+        edit_month(db, year, month, remove)
+    return _budget_response(db, year, month)
 
 
 @router.put("/{budget_id}", response_model=BudgetResponse)
 def update_budget(budget_id: str, budget_in: BudgetUpdate, db: Session = Depends(get_db)):
-    budget = _find_budget(db, budget_id, create=True)
-    if not budget:
-        raise HTTPException(status_code=404, detail="Budget not found")
+    year, month = _month_of(db, budget_id)
 
-    if budget_in.total_income_target is not None:
-        budget.total_income_target = budget_in.total_income_target
-    if budget_in.total_expense_target is not None:
-        budget.total_expense_target = budget_in.total_expense_target
-    if budget_in.notes is not None:
-        budget.notes = budget_in.notes
+    def update(budget: Budget) -> None:
+        if budget_in.total_income_target is not None:
+            budget.total_income_target = budget_in.total_income_target
+        if budget_in.total_expense_target is not None:
+            budget.total_expense_target = budget_in.total_expense_target
+        if budget_in.notes is not None:
+            budget.notes = budget_in.notes
 
-    if budget_in.items is not None:
-        existing_items = {it.category_id: it for it in budget.items}
-        _require_categories(db, [it for it in budget_in.items if it.category_id not in existing_items])
-        for item_in in budget_in.items:
-            if item_in.category_id in existing_items:
-                existing_items[item_in.category_id].planned_amount = item_in.planned_amount
-            else:
-                budget.items.append(BudgetItem(category_id=item_in.category_id, planned_amount=item_in.planned_amount))
+        if budget_in.items is not None:
+            existing_items = {it.category_id: it for it in budget.items}
+            _require_categories(db, [it for it in budget_in.items if it.category_id not in existing_items])
+            for item_in in budget_in.items:
+                if item_in.category_id in existing_items:
+                    existing_items[item_in.category_id].planned_amount = item_in.planned_amount
+                else:
+                    budget.items.append(
+                        BudgetItem(category_id=item_in.category_id, planned_amount=item_in.planned_amount)
+                    )
 
-    db.commit()
-    db.refresh(budget)
-    return populate_budget_actuals(db, budget)
+    edit_month(db, year, month, update)
+    return _budget_response(db, year, month)

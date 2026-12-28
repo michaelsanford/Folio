@@ -23,7 +23,8 @@ def test_budget_creation_and_actuals(client, sample_checking_account):
     )
     assert update_res.status_code == 200
     updated_data = update_res.json()
-    assert updated_data["total_expense_target"] == 3500.0
+    # The reported total is the lines' sum, whatever total was sent.
+    assert updated_data["total_expense_target"] == 500.0
 
 
 def test_dashboard_analytics_endpoint(client, sample_checking_account):

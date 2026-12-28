@@ -354,7 +354,7 @@ def test_copy_budget(mcp, db_session):
     assert (result["items_copied"], result["items_kept"], result["items_overwritten"]) == (1, 1, 0)
     budget = result["budget"]
     assert (budget["total_income_target"], budget["total_expense_target"], budget["notes"]) == (
-        6000, 4000, "November",
+        6000, 109.01, "November",
     )
     assert _planned(db_session, 2026, 12) == {first_id: 1001, second_id: 9900}
     db_session.expire_all()
@@ -398,3 +398,21 @@ def test_a_renamed_categorys_old_name_is_free_again(mcp, db_session):
 @pytest.mark.parametrize("given", [{"year": 2027}, {"month": 3}])
 def test_get_budget_with_half_a_month_says_so_instead_of_showing_this_month(mcp, given):
     assert "both year and month" in mcp.fail("get_budget", **given)
+
+
+def test_budget_tools_on_a_month_that_carries_its_targets(mcp, db_session):
+    first = _category(db_session, "Aa", "aa")
+    second = _category(db_session, "Bb", "bb")
+    first_id, second_id = first.id, second.id
+    _budget(db_session, 2026, 11, [(first, 10.01), (second, 20)])
+
+    budget = mcp.call("get_budget", year=2027, month=2)
+    assert (budget["carried_from_year"], budget["carried_from_month"], budget["total_expense_target"]) == (
+        2026, 11, 30.01,
+    )
+    assert db_session.query(Budget).count() == 1
+
+    mcp.call("remove_budget_item", year=2027, month=2, category_id=first_id)
+    assert _planned(db_session, 2027, 2) == {second_id: 2000}
+    mcp.call("set_budget_item", year=2027, month=4, category_id=first_id, planned_amount=5)
+    assert _planned(db_session, 2027, 4) == {first_id: 500, second_id: 2000}

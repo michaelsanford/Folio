@@ -8,6 +8,7 @@ from app.models.budget import Budget, BudgetItem
 from app.models.category import Category
 from app.models.transaction import Transaction, TransactionSplit
 from app.services.analytics.classification import split_kind_case
+from app.services.budgeting.months import REAL_MONTH, Month, source_month
 from app.services.fx import household_amount_cents
 
 
@@ -25,16 +26,18 @@ def calculate_rollovers_cents(
     year: int,
     month: int,
     rates: Mapping[str, Decimal],
+    saved: list[Month],
 ) -> dict[str, int]:
     """Rollover (cents) into ``year``/``month`` for each rollover category.
 
-    rollover(M) = planned(M-1) + rollover(M-1) - actual(M-1), as long as the
-    previous month's budget has an item for the category; the chain stops at
-    the first month without one. Computed in three queries for all categories
-    and all prior months, instead of three queries per category per view --
-    and derived rather than read back from the stored column, so a month that
-    was never opened cannot leave a stale value in the chain. Foreign spending
-    is converted with ``rates``, as in the month's own actuals.
+    rollover(M) = planned(M-1) + rollover(M-1) - actual(M-1). An unsaved month
+    has the targets it shows (``saved`` is from ``saved_months``), so the chain
+    runs through it; it stops at a saved month with no item for the category,
+    and before the first saved month. Computed in a constant number of queries
+    for all categories and all prior months -- and derived rather than read
+    back from the stored column, so a month that was never opened cannot leave
+    a stale value in the chain. Foreign spending is converted with ``rates``,
+    as in the month's own actuals.
     """
     ids = list(dict.fromkeys(category_ids))
     if not ids:
@@ -46,9 +49,7 @@ def calculate_rollovers_cents(
         .join(BudgetItem, BudgetItem.budget_id == Budget.id)
         .filter(
             BudgetItem.category_id.in_(ids),
-            # Rows saved before months were checked can hold month 0 or 13.
-            Budget.month.between(1, 12),
-            Budget.year.between(2000, 2100),
+            *REAL_MONTH,
             (Budget.year < year) | ((Budget.year == year) & (Budget.month < month)),
         )
         .all()
@@ -92,13 +93,13 @@ def calculate_rollovers_cents(
     result: dict[str, int] = {}
     for cid in ids:
         # Walk back to the start of this category's unbroken chain of months.
-        chain: list[tuple[int, int]] = []
+        chain: list[tuple[Month, int]] = []
         y, m = _prev_month(year, month)
-        while (cid, y, m) in planned:
-            chain.append((y, m))
+        while (source := source_month(saved, (y, m))) is not None and (cid, *source) in planned:
+            chain.append(((y, m), planned[(cid, *source)]))
             y, m = _prev_month(y, m)
         rollover = 0
-        for y, m in reversed(chain):
-            rollover = planned[(cid, y, m)] + rollover - actual.get((cid, f"{y:04d}-{m:02d}"), 0)
+        for (y, m), cents in reversed(chain):
+            rollover = cents + rollover - actual.get((cid, f"{y:04d}-{m:02d}"), 0)
         result[cid] = rollover
     return result

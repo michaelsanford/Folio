@@ -27,7 +27,7 @@ import { api, errorMessage, reportError } from "../../services/api";
 import { Dialog } from "../common/Dialog";
 import { useCanEdit } from "../../hooks/useSession";
 import { useIsPhone } from "../../hooks/useMediaQuery";
-import { budgetLineState } from "./budgetLine";
+import { BUDGET_STATUS_LABEL, budgetLineState, monthProgress, type BudgetLineStatus } from "./budgetLine";
 import { ActionSheet, DetailList } from "../common/ActionSheet";
 import { CategoryChip } from "../common/CategoryChip";
 import { CategoryStylePicker } from "../common/CategoryStylePicker";
@@ -65,13 +65,45 @@ interface BudgetingViewProps {
   onCategoriesModified?: () => void;
 }
 
-type FilterStatus = "ALL" | "OVER" | "WARNING" | "ON_TRACK" | "UNSPENT";
+type FilterStatus = "ALL" | BudgetLineStatus;
 type SortField = "NAME" | "PLANNED" | "ACTUAL" | "REMAINING" | "PERCENT";
 type SortDirection = "ASC" | "DESC";
 
 /** What a transaction puts in one category: its splits there, not the whole amount. */
 const categoryShare = (t: Transaction, categoryId: string): number =>
   t.splits.reduce((cents, s) => (s.category_id === categoryId ? cents + Math.round(s.amount * 100) : cents), 0) / 100;
+
+/** Status chip and meter tones. */
+type Tone = "negative" | "warning" | "positive" | "neutral";
+const STATUS_TONE: Record<BudgetLineStatus, Tone> = {
+  OVER: "negative",
+  WARNING: "warning",
+  ON_TRACK: "positive",
+  ON_TARGET: "positive",
+  NO_TARGET: "neutral",
+  UNSPENT: "neutral",
+};
+const chipClass: Record<Tone, string> = {
+  negative: "bg-negative-subtle text-negative",
+  warning: "bg-warning-subtle text-warning",
+  positive: "bg-positive-subtle text-positive",
+  neutral: "bg-surface-subtle text-sub",
+};
+const meterClass: Record<Tone, string> = {
+  negative: "bg-negative",
+  warning: "bg-warning",
+  positive: "bg-positive",
+  neutral: "bg-[var(--text-muted)]",
+};
+/** With no target there is no share to draw. */
+const meterWidth = (item: { status: BudgetLineStatus; percentUsed: number }) =>
+  item.status === "NO_TARGET" ? "0%" : `${Math.min(100, item.percentUsed)}%`;
+
+const StatusChip: React.FC<{ status: BudgetLineStatus; className?: string }> = ({ status, className }) => (
+  <span className={`rounded-md px-1.5 py-0.5 text-sm ${chipClass[STATUS_TONE[status]]} ${className ?? ""}`}>
+    {BUDGET_STATUS_LABEL[status]}
+  </span>
+);
 
 const DRILLDOWN_PAGE_SIZE = 200; // the most the server returns at once
 
@@ -175,15 +207,8 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
     setStatusFilter("ALL");
   };
 
-  // Compute month progress
-  const daysInMonth = new Date(year, month, 0).getDate();
-  const currentDay = Math.min(
-    daysInMonth,
-    new Date().getFullYear() === year && new Date().getMonth() + 1 === month
-      ? new Date().getDate()
-      : daysInMonth
-  );
-  const monthElapsedPercent = Math.round((currentDay / daysInMonth) * 100);
+  const { phase, day: currentDay, daysInMonth, share: elapsed } = monthProgress(year, month, new Date());
+  const monthElapsedPercent = Math.round(elapsed * 100);
 
   // Only the newest request may fill the page, and only for the month shown: a
   // save that finishes after moving on must not bring its month back.
@@ -411,7 +436,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
 
     let list = budget.items.map((item) => {
       const cat = categories.find((c) => c.id === item.category_id);
-      const { status, isOver, percentUsed, usedLabel } = budgetLineState(item.planned_amount, item.actual_amount);
+      const { status, isOver, percentUsed, usedLabel } = budgetLineState(item.planned_amount, item.actual_amount, elapsed);
 
       return {
         ...item,
@@ -419,7 +444,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
         percentUsed,
         usedLabel,
         isOver,
-        status: status as FilterStatus,
+        status,
       };
     });
 
@@ -456,7 +481,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
     });
 
     return list;
-  }, [budget?.items, categories, searchQuery, statusFilter, sortField, sortDirection]);
+  }, [budget?.items, categories, searchQuery, statusFilter, sortField, sortDirection, elapsed]);
 
   // The chart theme has no warning slot; read the CSS token once the theme attribute has applied.
   const [warningColor, setWarningColor] = useState(() => readCssVar("--fin-warning", "#e5a83b"));
@@ -638,7 +663,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
             color: (params: any) => {
               const idx = displayItems.length - 1 - params.dataIndex;
               const it = displayItems[idx];
-              if (it && budgetLineState(it.planned, it.actual).isOver) {
+              if (it && budgetLineState(it.planned, it.actual, elapsed).isOver) {
                 return chartTheme.negativeColor;
               }
               return it ? resolveCategoryColor(it.color) : chartTheme.accentColor;
@@ -649,7 +674,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
         },
       ],
     };
-  }, [chartRows, chartMode, chartTheme, tooltipBase, isPhone]);
+  }, [chartRows, chartMode, chartTheme, tooltipBase, isPhone, elapsed]);
 
   // Unbudgeted expense categories available to add
   const unbudgetedCategories = useMemo(() => {
@@ -660,44 +685,28 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
   }, [categories, budget?.items]);
 
   const statusCounts = useMemo(() => {
-    const list = budget?.items || [];
-    let over = 0;
-    let warning = 0;
-    let onTrack = 0;
-    let unspent = 0;
+    const counts: Record<BudgetLineStatus, number> = {
+      OVER: 0,
+      WARNING: 0,
+      ON_TRACK: 0,
+      ON_TARGET: 0,
+      NO_TARGET: 0,
+      UNSPENT: 0,
+    };
+    for (const it of budget?.items || []) {
+      counts[budgetLineState(it.planned_amount, it.actual_amount, elapsed).status]++;
+    }
+    return counts;
+  }, [budget?.items, elapsed]);
 
-    list.forEach((it) => {
-      const { status } = budgetLineState(it.planned_amount, it.actual_amount);
-      if (status === "OVER") over++;
-      else if (status === "WARNING") warning++;
-      else if (status === "UNSPENT") unspent++;
-      else onTrack++;
-    });
-
-    return { total: list.length, over, warning, onTrack, unspent };
-  }, [budget?.items]);
-
-  /** Status chip and meter tones: over → negative, near limit → warning, under → positive. */
-  const statusTone = (isOver: boolean, percentUsed: number) =>
-    isOver ? "negative" : percentUsed >= 80 ? "warning" : "positive";
-  const chipClass = {
-    negative: "bg-negative-subtle text-negative",
-    warning: "bg-warning-subtle text-warning",
-    positive: "bg-positive-subtle text-positive",
-  } as const;
-  const meterClass = {
-    negative: "bg-negative",
-    warning: "bg-warning",
-    positive: "bg-positive",
-  } as const;
-  const statusLabel = (item: { isOver: boolean; percentUsed: number; actual_amount: number }) =>
-    item.isOver
-      ? "Over limit"
-      : item.percentUsed >= 80
-      ? "Near limit"
-      : item.actual_amount === 0
-      ? "Unspent"
-      : "On track";
+  // Named only when it is the shown month that is borrowing its targets.
+  const carriedFrom =
+    budget?.carried_from_year && budget.carried_from_month
+      ? new Date(budget.carried_from_year, budget.carried_from_month - 1, 1).toLocaleString(getDateLocale(), {
+          month: "long",
+          year: "numeric",
+        })
+      : null;
 
   const hasItems = (budget?.items.length ?? 0) > 0;
 
@@ -796,6 +805,11 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
           <p className="text-sm text-sub mt-1">
             Spending ceilings, burn pace and live category actuals
           </p>
+          {carriedFrom && (
+            <p className="text-sm text-sub mt-1 break-words">
+              Carried from {carriedFrom}.{canEdit && " Changing a target saves this month."}
+            </p>
+          )}
         </div>
 
         <div className="flex items-center flex-wrap gap-2">
@@ -855,7 +869,8 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-x-3">
               <span className="text-sub">Month timeline</span>
               <span className="text-main tabular-nums">
-                Day {currentDay} of {daysInMonth} · {formatPercent(monthElapsedPercent)}
+                {phase === "future" ? "Not started" : `Day ${currentDay} of ${daysInMonth}`} ·{" "}
+                {formatPercent(monthElapsedPercent)}
               </span>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-x-3">
@@ -938,12 +953,16 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
         <div className="pb-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
           {/* Status filters */}
           <div role="group" aria-label="Filter by status" className="flex items-center flex-wrap gap-1">
-            {filterButton("ALL", "All", statusCounts.total)}
-            {statusCounts.over > 0 && filterButton("OVER", "Over", statusCounts.over, "bg-negative")}
-            {statusCounts.warning > 0 &&
-              filterButton("WARNING", "Near limit", statusCounts.warning, "bg-warning")}
-            {filterButton("ON_TRACK", "On track", statusCounts.onTrack, "bg-positive")}
-            {filterButton("UNSPENT", "Unspent", statusCounts.unspent, "bg-[var(--text-muted)]")}
+            {filterButton("ALL", "All", budget?.items.length ?? 0)}
+            {statusCounts.OVER > 0 && filterButton("OVER", "Over", statusCounts.OVER, "bg-negative")}
+            {statusCounts.WARNING > 0 &&
+              filterButton("WARNING", "Near limit", statusCounts.WARNING, "bg-warning")}
+            {filterButton("ON_TRACK", "On track", statusCounts.ON_TRACK, "bg-positive")}
+            {statusCounts.ON_TARGET > 0 &&
+              filterButton("ON_TARGET", "On target", statusCounts.ON_TARGET, "bg-positive")}
+            {statusCounts.NO_TARGET > 0 &&
+              filterButton("NO_TARGET", "No target", statusCounts.NO_TARGET, "bg-[var(--text-muted)]")}
+            {filterButton("UNSPENT", "Unspent", statusCounts.UNSPENT, "bg-[var(--text-muted)]")}
           </div>
 
           {/* Search and layout switcher */}
@@ -1052,7 +1071,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
             {filteredAndSortedItems.map((item) => {
               const cat = item.category;
               if (!cat) return null;
-              const tone = statusTone(item.isOver, item.percentUsed);
+              const tone = STATUS_TONE[item.status];
               return (
                 <li key={item.category_id}>
                   <button
@@ -1065,9 +1084,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                         <CategoryChip category={cat} className="text-base" />
                         <span className="sr-only">, details and actions</span>
                       </div>
-                      <span className={`shrink-0 rounded-md px-2 py-0.5 text-sm ${chipClass[tone]}`}>
-                        {statusLabel(item)}
-                      </span>
+                      <StatusChip status={item.status} className="shrink-0" />
                     </div>
                     <dl className="grid grid-cols-3 gap-2 text-sm w-full text-right">
                       <div>
@@ -1109,7 +1126,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                     <div className="w-full h-1.5 rounded-full bg-surface-subtle overflow-hidden">
                       <div
                         className={`h-full rounded-full transition-[width] duration-300 ${meterClass[tone]}`}
-                        style={{ width: `${Math.min(100, item.percentUsed)}%` }}
+                        style={{ width: meterWidth(item) }}
                       ></div>
                     </div>
                   </button>
@@ -1119,17 +1136,18 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
           </ul>
         ) : viewMode === "table" ? (
           /* Tabular ledger for tablet and desktop */
-          <div className="border-b border-subtle">
+          <div className="@container border-b border-subtle">
             <table className="money-stack w-full table-fixed text-left text-sm border-collapse">
               <thead>
                 <tr className="border-y border-subtle text-sm text-sub">
                   {sortHeader("NAME", "Category", "ASC")}
-                  <th className="hidden md:table-cell h-10 px-2 sm:px-3 w-24 font-normal">Status</th>
-                  {sortHeader("PLANNED", "Target", "DESC", "right", "w-24 sm:w-28")}
-                  {sortHeader("ACTUAL", "Spent", "DESC", "right", "w-20 sm:w-24")}
-                  {sortHeader("REMAINING", "Remaining", "ASC", "right", "hidden sm:table-cell w-24")}
-                  {sortHeader("PERCENT", "Used", "DESC", "left", "hidden xl:table-cell w-32")}
-                  <th className="h-10 px-2 sm:px-3 w-[120px] pointer-coarse:w-[152px] font-normal">
+                  <th className="hidden @2xl:table-cell h-10 px-2 sm:px-3 w-28 font-normal">Status</th>
+                  {sortHeader("PLANNED", "Target", "DESC", "right", "w-28")}
+                  {sortHeader("ACTUAL", "Spent", "DESC", "right", "w-24")}
+                  {sortHeader("REMAINING", "Remaining", "ASC", "right", "hidden @lg:table-cell w-28")}
+                  {sortHeader("PERCENT", "Used", "DESC", "left", "hidden @4xl:table-cell w-28")}
+                  {/* Two buttons to a line until there is room for all four. */}
+                  <th className="h-10 px-2 w-24 pointer-coarse:w-28 @5xl:w-44 @5xl:pointer-coarse:w-48 font-normal">
                     <span className="sr-only">Actions</span>
                   </th>
                 </tr>
@@ -1139,7 +1157,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                   const cat = item.category;
                   if (!cat) return null;
                   const isEditing = editingTargetId === item.category_id;
-                  const tone = statusTone(item.isOver, item.percentUsed);
+                  const tone = STATUS_TONE[item.status];
 
                   return (
                     <tr key={item.category_id} className="bg-surface-hover transition-colors group">
@@ -1152,45 +1170,36 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                               Rollover
                             </span>
                           )}
+                          {/* Stands in for the Status column when it is folded away. */}
+                          <StatusChip status={item.status} className="@2xl:hidden" />
                         </div>
                       </td>
 
                       {/* Status chip */}
-                      <td className="hidden md:table-cell py-3 px-2 sm:px-3">
-                        <span
-                          className={`rounded-md px-1.5 py-0.5 text-sm ${
-                            !item.isOver && item.percentUsed < 80 && item.actual_amount === 0
-                              ? "bg-surface-subtle text-sub"
-                              : chipClass[tone]
-                          }`}
-                        >
-                          {item.isOver
-                            ? "Over limit"
-                            : item.percentUsed >= 80
-                            ? "Near limit"
-                            : item.actual_amount === 0
-                            ? "Unspent"
-                            : "On track"}
-                        </span>
+                      <td className="hidden @2xl:table-cell py-3 px-2 sm:px-3">
+                        <StatusChip status={item.status} />
                       </td>
 
                       {/* Target (inline editable) */}
                       <td className="py-3 px-2 sm:px-3 text-right">
                         {isEditing ? (
-                          <div className="flex items-center justify-end gap-1">
-                            <span className="text-sub tabular-nums" aria-hidden="true">$</span>
-                            <NumberField
-                              step="0.01"
-                              value={targetInput}
-                              onValueChange={setTargetInput}
-                              aria-label={`Monthly target for ${cat.name}`}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter") handleSavePlannedAmount(item.category_id, targetInput);
-                                if (e.key === "Escape") stopEditingTarget();
-                              }}
-                              autoFocus
-                              className="w-20 h-8 px-2 rounded-lg border border-[var(--accent-primary)] bg-input text-sm text-main tabular-nums text-right focus:outline-none"
-                            />
+                          <div className="flex flex-wrap items-center justify-end gap-1">
+                            {/* The sign stays on the line with its field. */}
+                            <span className="inline-flex items-center gap-1">
+                              <span className="text-sub tabular-nums" aria-hidden="true">$</span>
+                              <NumberField
+                                step="0.01"
+                                value={targetInput}
+                                onValueChange={setTargetInput}
+                                aria-label={`Monthly target for ${cat.name}`}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") handleSavePlannedAmount(item.category_id, targetInput);
+                                  if (e.key === "Escape") stopEditingTarget();
+                                }}
+                                autoFocus
+                                className="w-20 h-8 px-2 rounded-lg border border-[var(--accent-primary)] bg-input text-sm text-main tabular-nums text-right focus:outline-none"
+                              />
+                            </span>
                             <button
                               type="button"
                               onClick={() => handleSavePlannedAmount(item.category_id, targetInput)}
@@ -1248,34 +1257,32 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                       </td>
 
                       {/* Remaining */}
-                      <td className="hidden sm:table-cell py-3 px-2 sm:px-3 text-right text-main">
+                      <td className="hidden @lg:table-cell py-3 px-2 sm:px-3 text-right text-main">
                         <Money value={item.remaining_amount} />
                       </td>
 
                       {/* Progress meter */}
-                      <td className="hidden xl:table-cell py-3 px-2 sm:px-3">
-                        <span className="sr-only">{Math.round(item.percentUsed)}% of target used</span>
+                      <td className="hidden @4xl:table-cell py-3 px-2 sm:px-3">
+                        <span className="sr-only">
+                          {item.status === "NO_TARGET" ? "No target" : `${item.percentUsed}% of target used`}
+                        </span>
                         <div className="w-full h-1.5 rounded-full bg-surface-subtle overflow-hidden">
                           <div
                             className={`h-full rounded-full transition-[width] duration-300 ${meterClass[tone]}`}
-                            style={{ width: `${Math.min(100, item.percentUsed)}%` }}
+                            style={{ width: meterWidth(item) }}
                           ></div>
                         </div>
                       </td>
 
                       {/* Actions */}
-                      <td className="py-3 px-2 sm:px-3">
-                        <div className="flex items-center justify-end gap-1">
+                      <td className="py-3 px-2">
+                        <div className="flex flex-wrap items-center justify-end gap-1">
                           <button
                             type="button"
                             onClick={() => handleToggleCategoryRollover(cat)}
                             aria-pressed={cat.is_rollover}
                             aria-label={`Roll over unspent ${cat.name} budget`}
-                            className={
-                              cat.is_rollover
-                                ? "h-8 w-8 flex items-center justify-center rounded-lg bg-accent-subtle text-accent-subtle transition-colors cursor-pointer"
-                                : iconButton
-                            }
+                            className={`${iconButton} ${cat.is_rollover ? "bg-accent-subtle text-accent-subtle" : ""}`}
                             title={cat.is_rollover ? "Rollover on (click to turn off)" : "Rollover off (click to turn on)"}
                           >
                             <RefreshCw className="w-4 h-4" strokeWidth={1.5} />
@@ -1324,21 +1331,30 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
               const cat = item.category;
               if (!cat) return null;
               const isEditing = editingTargetId === item.category_id;
-              const tone = statusTone(item.isOver, item.percentUsed);
+              const tone = STATUS_TONE[item.status];
+              const spent = `${formatPercent(item.percentUsed)} spent`;
+              const cardLabel = {
+                OVER: "Over budget",
+                WARNING: `Near limit · ${spent}`,
+                ON_TRACK: spent,
+                ON_TARGET: BUDGET_STATUS_LABEL.ON_TARGET,
+                NO_TARGET: BUDGET_STATUS_LABEL.NO_TARGET,
+                UNSPENT: spent,
+              }[item.status];
 
               return (
                 <div
                   key={item.category_id}
                   className={`min-w-0 pt-4 ${hairline} space-y-3 flex flex-col justify-between`}
                 >
-                  <div className="flex items-start justify-between gap-2">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="flex items-start gap-2 min-w-0">
                       <div className="min-w-0 flex flex-col items-start gap-1">
                         <CategoryChip category={cat} className="text-base" />
                         <span
                           className={`mt-1 inline-block rounded-md px-1.5 py-0.5 text-sm ${chipClass[tone]}`}
                         >
-                          {item.isOver ? "Over budget" : `${formatPercent(item.percentUsed)} spent`}
+                          {cardLabel}
                         </span>
                       </div>
                     </div>
@@ -1445,7 +1461,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                   <div className="w-full h-1.5 rounded-full bg-surface-subtle overflow-hidden">
                     <div
                       className={`h-full rounded-full transition-[width] duration-300 ${meterClass[tone]}`}
-                      style={{ width: `${Math.min(100, item.percentUsed)}%` }}
+                      style={{ width: meterWidth(item) }}
                     ></div>
                   </div>
                 </div>
@@ -1465,7 +1481,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
           open
           onClose={closeSheet}
           title={sheetItem.category.name}
-          subtitle={`${statusLabel(sheetItem)} · ${monthName}`}
+          subtitle={`${BUDGET_STATUS_LABEL[sheetItem.status]} · ${monthName}`}
           actions={[
             ...(canEdit
               ? [

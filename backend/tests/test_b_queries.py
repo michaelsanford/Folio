@@ -233,11 +233,11 @@ def test_virtual_budget_id_is_stable_and_writable(client, db_session):
     assert resp.status_code == 200
     saved = resp.json()
     assert saved["id"] == view["id"]
-    assert saved["total_expense_target"] == 1200.0
+    assert saved["total_expense_target"] == 300.0
     assert client.get("/api/budgets/2026/6").json()["id"] == view["id"]
 
-    # Deleting from a never-saved month is a no-op, not a 404.
-    other = client.get("/api/budgets/2026/7").json()
+    # Deleting what an unsaved month has no target for is a no-op, not a 404.
+    other = client.get("/api/budgets/2026/5").json()
     deleted_item = client.delete(f"/api/budgets/{other['id']}/items/{cat_id}")
     assert deleted_item.status_code == 200
     missing_budget = client.put("/api/budgets/not-a-budget", json={})
