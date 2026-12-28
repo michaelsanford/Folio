@@ -247,7 +247,11 @@ def test_about_me_reaches_nobody_else_and_no_log(client, caplog):
             seen = client.get(f"{settings.API_V1_STR}/{path}")
             assert seen.status_code == 200, path
             assert "1931" not in seen.text and "X0A" not in seen.text, path
-    logged = " ".join(f"{r.getMessage()} {r.__dict__}" for r in caplog.records)
+    # Clock and process fields hold those digits by chance now and then.
+    chance = {"created", "msecs", "relativeCreated", "thread", "process"}
+    logged = " ".join(
+        f"{r.getMessage()} { {k: v for k, v in r.__dict__.items() if k not in chance} }" for r in caplog.records
+    )
     assert "1931" not in logged and "X0A" not in logged
 
 
