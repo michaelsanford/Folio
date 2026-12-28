@@ -10,8 +10,11 @@ import { chipTab, primaryButton, secondaryButton } from "../common/ui";
 import { AboutYouPanel } from "./AboutYouPanel";
 import { draftFrom, type AboutDraft } from "./aboutYou";
 import { AvatarPickerBody } from "./AvatarPickerModal";
+import { BackupPanel } from "./BackupPanel";
 import { McpAccessPanel } from "./McpAccessPanel";
 import { PasskeysPanel } from "./PasskeysPanel";
+
+type Tab = ProfileTab | "backup";
 
 interface ProfileModalProps {
   isOpen: boolean;
@@ -20,19 +23,21 @@ interface ProfileModalProps {
   initialTab?: ProfileTab;
 }
 
-/** "Your profile": Avatar customization, About you, Passkeys (Cognito), and AI & MCP (when enabled). */
+/** "Your profile": Avatar customization, About you, Passkeys (Cognito), and AI & MCP (when enabled), and Backup (owners). */
 export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose, initialTab = "avatar" }) => {
   const { me, mcpEnabled } = useSession();
   const showPasskeys = !!me?.shared_household;
   const showMcp = !!mcpEnabled;
-  const visibleTabs: ReadonlyArray<readonly [ProfileTab, string]> = [
+  const showBackup = !!me?.is_owner;
+  const visibleTabs: ReadonlyArray<readonly [Tab, string]> = [
     ["avatar", "Avatar"],
     ["about", "About you"],
     ...(showPasskeys ? ([["passkeys", "Passkeys"]] as const) : []),
     ...(showMcp ? ([["mcp", "AI & MCP"]] as const) : []),
+    ...(showBackup ? ([["backup", "Backup"]] as const) : []),
   ];
   const saved = useMyAvatar();
-  const [tab, setTab] = useState<ProfileTab>(initialTab);
+  const [tab, setTab] = useState<Tab>(initialTab);
   const [draft, setDraft] = useState<AvatarChoice>(saved);
   const [aboutDraft, setAboutDraft] = useState<AboutDraft>(() => draftFrom(getAboutMe()));
 
@@ -46,11 +51,12 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose, ini
   }, [isOpen]);
 
   const baseId = useId();
-  const tabRefs = useRef<Record<ProfileTab, HTMLButtonElement | null>>({
+  const tabRefs = useRef<Record<Tab, HTMLButtonElement | null>>({
     avatar: null,
     about: null,
     passkeys: null,
     mcp: null,
+    backup: null,
   });
 
   if (!isOpen) return null;
@@ -68,7 +74,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose, ini
   const onTabKey = (e: React.KeyboardEvent) => {
     const order = visibleTabs.map(([t]) => t);
     const i = order.indexOf(tab);
-    let next: ProfileTab | null = null;
+    let next: Tab | null = null;
     if (e.key === "ArrowRight") next = order[(i + 1) % order.length];
     else if (e.key === "ArrowLeft") next = order[(i - 1 + order.length) % order.length];
     else if (e.key === "Home") next = order[0];
@@ -82,8 +88,9 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose, ini
   const onPasskeys = tab === "passkeys" && showPasskeys;
   const onAbout = tab === "about";
   const onMcp = tab === "mcp" && showMcp;
-  const tabId = (t: ProfileTab) => `${baseId}-tab-${t}`;
-  const panelId = (t: ProfileTab) => `${baseId}-panel-${t}`;
+  const onBackup = tab === "backup" && showBackup;
+  const tabId = (t: Tab) => `${baseId}-tab-${t}`;
+  const panelId = (t: Tab) => `${baseId}-panel-${t}`;
 
   const aboutFormId = `${baseId}-about`;
 
@@ -93,7 +100,9 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose, ini
       ? "Passkeys let you unlock Folio in one step with your device."
       : onMcp
         ? "Connect Claude, Codex, Antigravity, or desktop apps to Folio and manage access."
-        : "Shown beside your name across Folio, on every device.";
+        : onBackup
+          ? "Keep your own copy of this household's records."
+          : "Shown beside your name across Folio, on every device.";
 
   return (
     <Dialog
@@ -103,7 +112,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose, ini
       onClose={onClose}
       dismissOnBackdrop={false}
       footer={
-        onPasskeys || onMcp ? (
+        onPasskeys || onMcp || onBackup ? (
           <button type="button" onClick={onClose} className={primaryButton}>
             Done
           </button>
@@ -158,6 +167,8 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose, ini
           <PasskeysPanel />
         ) : onMcp ? (
           <McpAccessPanel />
+        ) : onBackup ? (
+          <BackupPanel />
         ) : (
           <AvatarPickerBody draft={draft} setDraft={setDraft} />
         )}

@@ -26,7 +26,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, date, datetime, time, timedelta
 
-from sqlalchemy import case, delete, func, literal, or_, select, update
+from sqlalchemy import and_, case, delete, func, literal, or_, select, update
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.orm.attributes import set_committed_value
 
@@ -40,12 +40,13 @@ from app.models.category import Category
 from app.models.household import HouseholdMember
 from app.models.receipt import Receipt
 from app.models.tag import TransactionTag
-from app.models.transaction import Transaction, TransactionSplit
+from app.models.transaction import Transaction, TransactionSplit, TransactionStatus
 from app.schemas.transaction import TransactionCreate, TransactionSplitCreate, TransactionUpdate
 from app.services import receipts, tags
 
 NOT_FOUND = 404
 BAD_REQUEST = 400
+CONFLICT = 409
 UNPROCESSABLE = 422
 
 # Columns that cannot be NULL: an explicit ``null`` in an update leaves them as they are.
@@ -55,9 +56,10 @@ _REQUIRED_FIELDS = frozenset({"account_id", "transaction_date", "raw_payee", "am
 class LedgerError(Exception):
     """A request the ledger refuses; the router turns it into an HTTP error."""
 
-    def __init__(self, status_code: int, message: str):
+    def __init__(self, status_code: int, message: str, code: str | None = None):
         self.status_code = status_code
         self.message = message
+        self.code = code
         super().__init__(message)
 
 
@@ -182,6 +184,27 @@ def ledger_contribution(account: Account, amount_cents: int, transaction_date: d
     if cutoff is not None and _as_stored(transaction_date) < cutoff:
         return 0
     return amount_cents
+
+
+def ledger_balance_at(db: Session, account: Account, day: date) -> int:
+    """The ledger sum, in cash-flow sign, at the end of ``day``.
+
+    With an anchor on a later day, what came between is taken back off it.
+    Agrees with ``recalculate_account_balances``.
+    """
+    end = datetime.combine(day + timedelta(days=1), time.min)
+    when = Transaction.transaction_date
+    start = _counted_from(account)
+    if start is None:
+        counted = case((when < end, Transaction.amount_cents), else_=0)
+    else:
+        counted = case(
+            (and_(when >= start, when < end), Transaction.amount_cents),
+            (and_(when >= end, when < start), -Transaction.amount_cents),
+            else_=0,
+        )
+    total = db.scalar(select(func.sum(counted)).where(Transaction.account_id == account.id))
+    return (account.balance_anchor_cents or 0) + int(total or 0)
 
 
 def apply_balance_deltas(db: Session, deltas: Mapping[Account, int]) -> dict[str, float]:
@@ -351,6 +374,23 @@ def create_transaction(db: Session, data: TransactionCreate) -> Transaction:
     return txn
 
 
+def moves_reconciled_money(db: Session, txn: Transaction, changes: Mapping) -> bool:
+    """Whether ``changes`` would alter what a statement was agreed on: the
+    amount, the day or the account of a reconciled transaction. In a closed
+    year the lock refuses the change, so there is nothing to confirm."""
+    if txn.status != TransactionStatus.RECONCILED:
+        return False
+    boundary = locked_before(db)
+    if boundary is not None and txn.transaction_date < boundary:
+        return False
+    amount, when, account_id = (changes.get(k) for k in ("amount", "transaction_date", "account_id"))
+    return (
+        (amount is not None and to_cents(amount) != txn.amount_cents)
+        or (when is not None and _as_stored(when).date() != txn.transaction_date.date())
+        or (account_id is not None and account_id != txn.account_id)
+    )
+
+
 def update_transaction(db: Session, transaction_id: str, data: TransactionUpdate) -> Transaction:
     txn = _visible_transaction(db, transaction_id)
     if txn is None:
@@ -358,9 +398,20 @@ def update_transaction(db: Session, transaction_id: str, data: TransactionUpdate
 
     changes = {
         field: value
-        for field, value in data.model_dump(exclude={"splits", "tag_ids"}, exclude_unset=True).items()
+        for field, value in data.model_dump(
+            exclude={"splits", "tag_ids", "confirm_reconciled"}, exclude_unset=True
+        ).items()
         if value is not None or field not in _REQUIRED_FIELDS
     }
+    if moves_reconciled_money(db, txn, changes):
+        if not data.confirm_reconciled:
+            raise LedgerError(
+                CONFLICT,
+                "This transaction has been reconciled with a statement. Changing its amount, date or "
+                "account means it is no longer reconciled. Confirm to change it anyway.",
+                code="reconciled",
+            )
+        changes["status"] = TransactionStatus.CLEARED
     old_account = _account_of(db, txn)
     old_contribution = ledger_contribution(old_account, txn.amount_cents, txn.transaction_date)
     new_account = old_account
@@ -403,7 +454,7 @@ def update_transaction(db: Session, transaction_id: str, data: TransactionUpdate
     db.flush()
 
     # Tagging alone says nothing about the payee's category.
-    if data.model_fields_set != {"tag_ids"}:
+    if data.model_fields_set - {"confirm_reconciled"} != {"tag_ids"}:
         _learn_from(db, txn)
     deltas: dict[Account, int] = {}
     _add_delta(deltas, old_account, -old_contribution)

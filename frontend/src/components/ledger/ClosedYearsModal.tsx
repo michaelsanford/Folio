@@ -4,6 +4,7 @@ import type { PeriodsResponse, YearClosure } from '../../types'
 import { api, ApiError, errorMessage } from '../../services/api'
 import { useSession } from '../../hooks/useSession'
 import { formatDate } from '../../utils/format'
+import { saveBlob } from '../../utils/download'
 import { Dialog } from '../common/Dialog'
 import { loneText, primaryButton, secondaryButton } from '../common/ui'
 
@@ -96,12 +97,7 @@ export const ClosedYearsModal: React.FC<ClosedYearsModalProps> = ({ onClose, onC
     setError(null)
     try {
       const blob = await api.periods.downloadArchive(c.year)
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = `folio-${c.year}.db.zst`
-      a.click()
-      URL.revokeObjectURL(url)
+      saveBlob(blob, `folio-${c.year}.db.zst`)
     } catch (err) {
       setError(failureText(`Couldn't download the ${c.year} archive.`, err))
     } finally {

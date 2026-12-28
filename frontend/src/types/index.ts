@@ -1630,3 +1630,55 @@ export interface AttentionResponse {
   items: AttentionItem[];
   currency: string;
 }
+
+// ---------------------------------------------------------------- Reconciling
+
+/** A transaction that may be on the statement. */
+export interface ReconcileRow {
+  id: string;
+  /** YYYY-MM-DD */
+  date: string;
+  payee: string;
+  raw_payee: string;
+  /** Money in is positive, money out negative, on cards too. */
+  amount: number;
+  /** In a closed year: it counts when ticked, but isn't changed. */
+  locked: boolean;
+}
+
+export interface ReconcileSummary {
+  id: string;
+  statement_date: string;
+  statement_balance: number;
+  transaction_count: number;
+}
+
+export interface ReconcileSheet {
+  account_id: string;
+  statement_date: string;
+  /** Transactions before this day are taken as already checked. */
+  since: string;
+  /** True when unchecked transactions before `since` exist, so a longer look back shows more. */
+  has_earlier: boolean;
+  /** The ledger's balance at the end of the statement date, the way the account shows it: owed is positive on a card. */
+  ledger_balance: number;
+  /** +1 when money in raises the balance as shown, -1 on a card or line of credit. */
+  direction: 1 | -1;
+  currency: string;
+  /** Oldest first; those already reconciled are left out. */
+  rows: ReconcileRow[];
+  /** The most recent statement agreed for this account. */
+  last: ReconcileSummary | null;
+}
+
+/**
+ * Difference = statement balance - (ledger balance - direction * sum of the rows not ticked).
+ * Finishing needs exactly zero, which the server works out again.
+ */
+export interface ReconcileInput {
+  statement_date: string;
+  statement_balance: number;
+  since: string;
+  /** The rows on the statement. */
+  transaction_ids: string[];
+}

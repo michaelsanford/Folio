@@ -812,3 +812,37 @@ describe("AccountsManagerView payment due day", () => {
     expect(sent().payment_due_day).toBeUndefined();
   });
 });
+
+describe("AccountsManagerView reconciling", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    clearSession();
+    window.history.replaceState(null, "", "/");
+  });
+
+  const card: Account = { ...mockAccounts[1], id: "acc-3", name: "Visa", type: "CREDIT_CARD" };
+  const view = () => render(<AccountsManagerView accounts={[...mockAccounts, card]} onAccountsModified={vi.fn()} />);
+
+  it("offers Reconcile on eligible accounts only, as a link to the screen", () => {
+    view();
+    expect(screen.getByRole("link", { name: "Reconcile Joint Chequing" }).getAttribute("href")).toBe(
+      "/?view=ledger&account=acc-2&section=reconcile",
+    );
+    expect(screen.getByRole("link", { name: "Reconcile Visa" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Reconcile Michael TFSA" })).toBeNull();
+  });
+
+  it("offers nothing to a viewer", () => {
+    setSession({ can_edit: false } as never, []);
+    view();
+    expect(screen.queryByRole("link", { name: /^Reconcile/ })).toBeNull();
+  });
+
+  it("is in the sheet on a phone", () => {
+    mockViewport("phone");
+    view();
+    fireEvent.click(screen.getByRole("button", { name: "Joint Chequing: details and actions" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reconcile" }));
+    expect(window.location.search).toBe("?view=ledger&account=acc-2&section=reconcile");
+  });
+});

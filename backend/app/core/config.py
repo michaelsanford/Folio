@@ -185,6 +185,13 @@ class Settings(BaseSettings):
     MAX_UPLOAD_MB: int = _max_upload_mb()
     MAX_UPLOAD_SIZE_BYTES: int = _max_upload_mb() * 1024 * 1024
     
+    # Largest file a download builds. A Lambda Function URL response is capped
+    # at 6 MB and binary bodies are base64-encoded in it, which adds a third,
+    # so 4 MiB on AWS. Elsewhere it only keeps memory bounded.
+    MAX_DOWNLOAD_BYTES: int = (4 if is_lambda_runtime() else 100) * 1024 * 1024
+    # Transactions in one CSV export, which keeps it within a request's time.
+    EXPORT_MAX_ROWS: int = 100_000
+
     # Bucket for closed-year archives. Honoured only on Lambda; see archives_in_s3.
     S3_BUCKET_NAME: str = os.getenv("S3_BUCKET_NAME", "")
     AWS_REGION: str = os.getenv("AWS_REGION", os.getenv("AWS_DEFAULT_REGION", "ca-central-1"))

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import importlib
 import tempfile
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -27,9 +28,12 @@ from sqlalchemy import (
     MetaData,
     String,
     Table,
+    and_,
     create_engine,
+    false,
     func,
     inspect,
+    or_,
     select,
     update,
 )
@@ -37,6 +41,10 @@ from sqlalchemy.orm import Session
 
 from app.core.archive_store import compress_file, decompress_file
 from app.core.database import Base
+from app.core.visibility import unrestricted
+from app.models.contribution_room import ContributionRoom
+from app.models.statement_file import StatementFile
+from app.models.user_preference import UserPreference
 from app.services.archive.yearly import _copy
 
 IMPORT_BATCH = 1000
@@ -50,8 +58,39 @@ def _tables() -> list[Table]:
     return [t for t in Base.metadata.sorted_tables if t.name not in _EXCLUDED_EXPORT_TABLES]
 
 
-def export_database(db: Session, dest: Path) -> dict[str, int]:
-    """Write every table to ``dest`` (``.db.zst``); returns row counts."""
+@dataclass(frozen=True)
+class ExportFor:
+    """The sign-in an export is made for, when it isn't the operator's."""
+
+    user_key: str
+    member_id: str | None
+
+
+def _others_left_out(person: ExportFor) -> dict[str, object]:
+    """Conditions keeping what is private to other people out, by table."""
+    room = ContributionRoom.__table__.c
+    statement = StatementFile.__table__.c
+    own_room = (
+        and_(room.member_id == person.member_id, room.created_by == person.user_key)
+        if person.member_id
+        else false()
+    )
+    return {
+        ContributionRoom.__tablename__: own_room,
+        UserPreference.__tablename__: UserPreference.__table__.c.user_key == person.user_key,
+        # A file tied to no account is its uploader's alone (core/visibility.py).
+        StatementFile.__tablename__: or_(statement.account_id.is_not(None), statement.created_by == person.user_key),
+    }
+
+
+def export_database(db: Session, dest: Path, private_to: ExportFor | None = None) -> dict[str, int]:
+    """Write every table to ``dest`` (``.db.zst``); returns row counts.
+
+    With ``private_to`` the file leaves out what is private to other people.
+    Accounts aren't filtered: the caller must first make sure that person can
+    see every one of them.
+    """
+    only = _others_left_out(private_to) if private_to else {}
     info = Table(
         "export_info",
         MetaData(),
@@ -70,7 +109,9 @@ def export_database(db: Session, dest: Path) -> dict[str, int]:
                 for table in _tables():
                     table.create(conn)
                 info.create(conn)
-                counts = {table.name: _copy(db, conn, table) for table in _tables()}
+                # What is left out is decided here alone, never by the request's filter.
+                with unrestricted():
+                    counts = {table.name: _copy(db, conn, table, only.get(table.name)) for table in _tables()}
                 conn.execute(
                     info.insert(),
                     {"id": 1, "created_at": datetime.now(timezone.utc).isoformat(), "schema_revision": revision},

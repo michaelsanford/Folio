@@ -12,17 +12,78 @@ Both also need a household OWNER. detect-transfers stays available: it only link
 transactions, never deletes or overwrites data, and is the supported way to
 repair transfer pairing on an existing vault.
 """
+import logging
+import tempfile
+from pathlib import Path
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import Response
 from pydantic import BaseModel
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.actor import require_owner
+from app.core import clock
+from app.core.actor import Actor, require_owner
 from app.core.config import settings
 from app.core.database import get_db
+from app.core.log_safety import safe
+from app.core.visibility import unrestricted, visible_account_ids
+from app.models.account import Account
 from app.services.categorization.transfer_matcher import link_offsetting_transfers
 from app.services.snapshots.balance_history import backfill_all
 
+logger = logging.getLogger("folio.maintenance")
+
 router = APIRouter(prefix="/maintenance", tags=["Maintenance"])
+
+
+def _refuse_hidden_accounts(db: Session) -> None:
+    visible = visible_account_ids(db)
+    with unrestricted():
+        existing = set(db.scalars(select(Account.id)))
+    if existing - visible:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "backup_has_hidden_accounts",
+                "message": "A backup holds every account, and some accounts aren’t visible to you.",
+            },
+        )
+
+
+@router.get("/backup")
+def download_backup(actor: Actor = Depends(require_owner), db: Session = Depends(get_db)):
+    """The household's records as the command-line export writes them
+    (``.db.zst``), without receipt files and what is private to other people."""
+    # Loads the migration library, which would slow every cold start.
+    from app.services.archive.export import ExportFor, export_database
+
+    _refuse_hidden_accounts(db)
+    # The single passphrase owner is the operator: theirs is complete.
+    private_to = None if actor.local else ExportFor(user_key=actor.user_key, member_id=actor.member_id)
+    with tempfile.TemporaryDirectory(prefix="folio-backup-") as tmp:
+        path = Path(tmp) / "folio.db.zst"
+        export_database(db, path, private_to)
+        size = path.stat().st_size
+        if size > settings.MAX_DOWNLOAD_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail={
+                    "code": "backup_too_large",
+                    "message": "This backup is too large to download here. "
+                    "Use the command-line export described in the README.",
+                },
+            )
+        data = path.read_bytes()
+    logger.info("Backup of %d bytes downloaded by %s", size, safe(actor.user_key))
+    return Response(
+        content=data,
+        media_type="application/zstd",
+        headers={
+            "Content-Disposition": f'attachment; filename="folio-backup-{clock.today().isoformat()}.db.zst"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 def forbid_in_production() -> None:

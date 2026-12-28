@@ -76,6 +76,9 @@ const AccountsManagerView = lazy(() =>
 const ReportsView = lazy(() =>
   import("./components/reports/ReportsView").then((m) => ({ default: m.ReportsView }))
 );
+const ReconcileView = lazy(() =>
+  import("./components/reconcile/ReconcileView").then((m) => ({ default: m.ReconcileView }))
+);
 const HouseholdModal = lazy(() =>
   import("./components/household/HouseholdModal").then((m) => ({ default: m.HouseholdModal }))
 );
@@ -206,6 +209,8 @@ function AppContent() {
   const canEdit = useCanEdit();
   // A link can still ask for a view that only editors have.
   const activeTab: NavTab = canEdit || !EDITOR_TABS.has(chosenTab) ? chosenTab : "dashboard";
+  // Checking an account against a statement, which only editors can do.
+  const reconciling = activeTab === "ledger" && routeParams.section === "reconcile" && canEdit;
   // The past month the dashboard is asked to show, if any.
   const month = activeTab === "dashboard" ? pastMonth(routeParams.month) : undefined;
   // Appearance settings follow the signed-in user (stored in their profile).
@@ -618,7 +623,9 @@ function AppContent() {
                 />
               )}
 
-              {!isLoading && activeTab === "ledger" && (
+              {!isLoading && reconciling && <ReconcileView accounts={openAccounts} onDataModified={refreshAfterLedgerEdit} />}
+
+              {!isLoading && activeTab === "ledger" && !reconciling && (
                 <LedgerWorkspace
                   accounts={openAccounts}
                   closedAccounts={closedAccounts}

@@ -59,6 +59,9 @@ import type {
   RoomPlanName,
   CashFlowForecastResponse,
   ReportParams,
+  ReconcileInput,
+  ReconcileSheet,
+  ReconcileSummary,
   AttentionResponse,
   ForecastPreferences,
   ReportResponse,
@@ -803,11 +806,34 @@ export const api = {
       method: "POST",
       body: JSON.stringify(txn),
     }),
-  updateTransaction: (id: string, update: Partial<Transaction> & { tag_ids?: string[] }) =>
+  /**
+   * Changing the amount, date or account of a reconciled transaction answers 409
+   * `reconciled` unless `confirm_reconciled` is sent; it is then no longer reconciled.
+   */
+  updateTransaction: (
+    id: string,
+    update: Partial<Transaction> & { tag_ids?: string[]; confirm_reconciled?: boolean },
+  ) =>
     request<Transaction>(`/transactions/${id}`, {
       method: "PUT",
       body: JSON.stringify(update),
     }),
+  /** Every transaction the filters match, as a spreadsheet file. Takes the list's filters and order. */
+  exportTransactions: async (params: Record<string, string | number | boolean | undefined> = {}): Promise<Blob> => {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) if (value !== undefined && value !== "") query.set(key, String(value));
+    return (await send(`/transactions/export?${query}`)).blob();
+  },
+  /** The whole household's records in one file; owners only. */
+  downloadBackup: async (): Promise<Blob> => (await send("/maintenance/backup")).blob(),
+
+  getReconcileSheet: (accountId: string, statementDate: string, since?: string) => {
+    const query = new URLSearchParams({ statement_date: statementDate });
+    if (since) query.set("since", since);
+    return request<ReconcileSheet>(`/accounts/${accountId}/reconciliation?${query}`);
+  },
+  finishReconcile: (accountId: string, body: ReconcileInput) =>
+    request<ReconcileSummary>(`/accounts/${accountId}/reconciliation`, { method: "POST", body: JSON.stringify(body) }),
   deleteTransaction: (id: string) =>
     request<void>(`/transactions/${id}`, { method: "DELETE" }),
   updateSplits: (
@@ -840,13 +866,6 @@ export const api = {
     request<Transaction>(`/transactions/${id}/transfer-link`, { method: "DELETE" }),
   getTransferCandidates: (id: string, signal?: AbortSignal) =>
     request<Transaction[]>(`/transactions/${id}/transfer-candidates`, { signal }),
-  bulkDeleteTransactions: (transactionIds: string[]) =>
-    request<{ deleted: number }>("/transactions/bulk-delete", {
-      method: "POST",
-      body: JSON.stringify({
-        transaction_ids: transactionIds,
-      }),
-    }),
 
   // Tags
   getTags: () => request<Tag[]>("/tags"),

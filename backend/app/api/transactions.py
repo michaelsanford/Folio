@@ -3,9 +3,12 @@ from contextlib import contextmanager
 from datetime import datetime, time
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import Response
 from sqlalchemy import asc, desc, func, or_, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
+from app.core import clock
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.household import current_household_id
 from app.core.money import to_cents
@@ -22,6 +25,7 @@ from app.schemas.transaction import (
     TransferLinkRequest,
 )
 from app.services import tags
+from app.services.ledger import export
 from app.services.ledger import transactions as ledger
 from app.services.ledger.search import MAX_CENTS, like_pattern, parse_amount_search
 from app.services.ledger.transactions import LedgerError
@@ -51,7 +55,8 @@ def _ledger_errors() -> Iterator[None]:
     try:
         yield
     except LedgerError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+        detail = {"code": exc.code, "message": exc.message} if exc.code else exc.message
+        raise HTTPException(status_code=exc.status_code, detail=detail) from exc
 
 
 def _labelled(db: Session, txn: Transaction) -> Transaction:
@@ -59,8 +64,7 @@ def _labelled(db: Session, txn: Transaction) -> Transaction:
     return txn
 
 
-@router.get("", response_model=TransactionListResponse)
-def list_transactions(
+def ledger_filters(
     account_id: str | None = None,
     category_id: str | None = None,
     assigned_member_id: str | None = None,
@@ -74,31 +78,28 @@ def list_transactions(
     min_size: float | None = Query(None, ge=0, allow_inf_nan=False),
     max_size: float | None = Query(None, ge=0, allow_inf_nan=False),
     tag_id: str | None = None,
-    page: int = Query(1, ge=1),
-    page_size: int = Query(50, ge=1, le=200),
+) -> dict:
+    """The ledger's filters, shared by the list and the export."""
+    return locals()
+
+
+def ledger_order(
     sort_by: str = Query("transaction_date", pattern="^(transaction_date|amount|normalized_payee|raw_payee)$"),
     sort_order: str = Query("desc", pattern="^(asc|desc)$"),
+) -> dict:
+    return locals()
+
+
+@router.get("", response_model=TransactionListResponse)
+def list_transactions(
+    filters: dict = Depends(ledger_filters),
+    order: dict = Depends(ledger_order),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=200),
     db: Session = Depends(get_db),
 ):
     items, total_count = query_transactions(
-        db,
-        account_id=account_id,
-        category_id=category_id,
-        assigned_member_id=assigned_member_id,
-        start_date=start_date,
-        end_date=end_date,
-        status=status,
-        search=search,
-        is_uncategorized=is_uncategorized,
-        min_amount=min_amount,
-        max_amount=max_amount,
-        min_size=min_size,
-        max_size=max_size,
-        tag_id=tag_id,
-        sort_by=sort_by,
-        sort_order=sort_order,
-        offset=(page - 1) * page_size,
-        limit=page_size,
+        db, **filters, **order, offset=(page - 1) * page_size, limit=page_size
     )
     tags.attach_labels(db, items)
 
@@ -107,6 +108,46 @@ def list_transactions(
         total=total_count,
         page=page,
         page_size=page_size,
+    )
+
+
+def _too_large() -> HTTPException:
+    return HTTPException(
+        status_code=413,
+        detail={
+            "code": "export_too_large",
+            "message": "That is too much to export at once. Choose a shorter date range and try again.",
+        },
+    )
+
+
+# Declared before the /{transaction_id} routes so "export" is never read as an id.
+@router.get("/export")
+def export_transactions(
+    filters: dict = Depends(ledger_filters),
+    order: dict = Depends(ledger_order),
+    db: Session = Depends(get_db),
+):
+    """Every transaction the filters match, as CSV with one row per split.
+
+    A category filter chooses transactions, as in the list: a split one is
+    exported with all its parts, including those in other categories.
+    """
+    query = _ordered(_filtered(db, **filters), **order).enable_eagerloads(False).with_entities(Transaction.id)
+    ids = [row.id for row in query.limit(settings.EXPORT_MAX_ROWS + 1)]
+    if len(ids) > settings.EXPORT_MAX_ROWS:
+        raise _too_large()
+    try:
+        data = export.csv_file(db, ids, settings.MAX_DOWNLOAD_BYTES)
+    except export.ExportTooLargeError:
+        raise _too_large() from None
+    return Response(
+        content=data,
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="folio-transactions-{clock.today().isoformat()}.csv"',
+            "Cache-Control": "no-store",
+        },
     )
 
 
@@ -144,6 +185,26 @@ def tag_condition(db: Session, tag_id: str):
 
 
 def query_transactions(
+    db: Session, *, sort_by: str, sort_order: str, offset: int, limit: int, **filters
+) -> tuple[list[Transaction], int]:
+    """One slice of the filtered, sorted ledger and the total number of matches."""
+    query = _filtered(db, **filters)
+    total_count = (
+        query.enable_eagerloads(False).with_entities(func.count(Transaction.id)).order_by(None).scalar() or 0
+    )
+    return _ordered(query, sort_by, sort_order).offset(offset).limit(limit).all(), total_count
+
+
+def _ordered(query, sort_by: str, sort_order: str):
+    order_col = _SORT_COLUMNS[sort_by]
+    # id breaks ties so consecutive slices neither repeat nor skip rows.
+    direction = desc if sort_order == "desc" else asc
+    return query.order_by(
+        direction(order_col), direction(Transaction.created_at), direction(Transaction.id)
+    )
+
+
+def _filtered(
     db: Session,
     *,
     account_id: str | None,
@@ -156,15 +217,11 @@ def query_transactions(
     is_uncategorized: bool | None,
     min_amount: float | None,
     max_amount: float | None,
-    sort_by: str,
-    sort_order: str,
-    offset: int,
-    limit: int,
     min_size: float | None = None,
     max_size: float | None = None,
     tag_id: str | None = None,
-) -> tuple[list[Transaction], int]:
-    """One slice of the filtered, sorted ledger and the total number of matches."""
+):
+    """The visible transactions matching the ledger's filters."""
     query = (
         db.query(Transaction)
         .options(joinedload(Transaction.splits).joinedload(TransactionSplit.category))
@@ -232,17 +289,7 @@ def query_transactions(
     if search:
         query = query.filter(search_condition(search))
 
-    total_count = (
-        query.enable_eagerloads(False).with_entities(func.count(Transaction.id)).order_by(None).scalar() or 0
-    )
-
-    # Dynamic sorting
-    order_col = _SORT_COLUMNS[sort_by]
-    # id breaks ties so consecutive slices neither repeat nor skip rows.
-    direction = desc if sort_order == "desc" else asc
-    query = query.order_by(direction(order_col), direction(Transaction.created_at), direction(Transaction.id))
-
-    return query.offset(offset).limit(limit).all(), total_count
+    return query
 
 
 @router.post("", response_model=TransactionResponse, status_code=status.HTTP_201_CREATED)

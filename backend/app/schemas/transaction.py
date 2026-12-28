@@ -62,6 +62,9 @@ class TransactionUpdate(BaseModel):
     splits: list[TransactionSplitCreate] | None = None
     # Replaces every tag; [] removes them. Left out (or null), they stay.
     tag_ids: list[str] | None = Field(None, max_length=MAX_TAGS)
+    # Needed to change the amount, date or account of a reconciled transaction,
+    # which then stops being reconciled.
+    confirm_reconciled: bool = False
 
 
 class TransactionResponse(TransactionBase):

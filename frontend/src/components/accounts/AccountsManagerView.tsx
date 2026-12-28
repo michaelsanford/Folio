@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Plus, Edit2, Trash2, Info, Users, Check, Lock, Eye, EyeOff, MoreHorizontal, Palette, Archive, type LucideIcon } from "lucide-react";
+import { Plus, Edit2, Trash2, Info, Users, Check, Lock, Eye, EyeOff, MoreHorizontal, Palette, Archive, ListChecks, type LucideIcon } from "lucide-react";
 import type {
   Account,
   AccountType,
@@ -41,6 +41,9 @@ import { Stat, Stats } from "../common/Stat";
 import { NumberField } from "../common/NumberField";
 import { MemberAvatar, MemberName, type MemberLike } from "../common/MemberName";
 import { CreditUsage } from "./CreditUsage";
+import { canReconcile } from "../reconcile/eligibility";
+import { RouteLink } from "../common/RouteLink";
+import { navigate } from "../../utils/route";
 import { useCanEdit, useSession } from "../../hooks/useSession";
 import { useIsPhone } from "../../hooks/useMediaQuery";
 import { ActionSheet, type SheetAction } from "../common/ActionSheet";
@@ -888,6 +891,19 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
                     />
                   </div>
 
+                  {canEdit && !isPhone && canReconcile(acc) && (
+                    <div className="flex justify-end">
+                      <RouteLink
+                        view="ledger"
+                        params={{ section: "reconcile", account: acc.id }}
+                        aria-label={`Reconcile ${acc.name}`}
+                        className={`${secondaryButton} -mr-4`}
+                      >
+                        Reconcile
+                      </RouteLink>
+                    </div>
+                  )}
+
                   {acc.type === "CREDIT_CARD" && !acc.credit_limit && (
                     <button
                       type="button"
@@ -1577,6 +1593,15 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
             .join(" ")}
           actions={[
             { label: "Canadian rules", icon: Info, onSelect: () => setRuleModalType(sheetAccount.type) },
+            ...(canEdit && canReconcile(sheetAccount)
+              ? ([
+                  {
+                    label: "Reconcile",
+                    icon: ListChecks,
+                    onSelect: () => navigate("ledger", { section: "reconcile", account: sheetAccount.id }),
+                  },
+                ] satisfies SheetAction[])
+              : []),
             ...(canEdit
               ? ([
                   { label: "Change icon and colour", icon: Palette, onSelect: () => setDirectCustomizingAccount(sheetAccount) },

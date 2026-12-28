@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useId, useMemo, useRef } from "react";
 import { Plus, Split, Trash2, Layers, Sparkles, Pencil, CheckCircle2, Lock, Link2, Unlink, Paperclip } from "lucide-react";
 import type { Account, Category, HouseholdMember, Transaction } from "../../types";
-import { api, reportError } from "../../services/api";
+import { api, ApiError, reportError } from "../../services/api";
 import { onWriteConflict } from "../../services/notifications";
 import { useIsPhone } from "../../hooks/useMediaQuery";
 import {
@@ -43,6 +43,10 @@ import { TagField } from "../tags/TagField";
 import { useTags } from "../tags/useTags";
 import { ReceiptsSection } from "../receipts/ReceiptsSection";
 import { useLedgerRoute } from "./useLedgerRoute";
+import { LedgerTools } from "./LedgerTools";
+import { ReconciledConfirm } from "./ReconciledConfirm";
+import { ReconciledMark } from "./ReconciledMark";
+import { changesStatement } from "./reconciled";
 import {
   JOINT,
   NO_FILTERS,
@@ -254,6 +258,16 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
   const [editingTxn, setEditingTxn] = useState<Transaction | null>(null);
   const [txnError, setTxnError] = useState<string | null>(null);
   const [isSavingTxn, setIsSavingTxn] = useState(false);
+  // Waiting on "Change anyway" for a reconciled transaction.
+  const [askReconciled, setAskReconciled] = useState(false);
+  // The question came from the Save button, which gets focus back after it.
+  const saveButtonRef = useRef<HTMLButtonElement>(null);
+  const refocusSave = useRef(false);
+  useEffect(() => {
+    if (!refocusSave.current || askReconciled || isSavingTxn) return;
+    refocusSave.current = false;
+    saveButtonRef.current?.focus();
+  }, [askReconciled, isSavingTxn]);
 
   // One save at a time: state updates land after a fast second click.
   const savingRef = useRef(false);
@@ -535,9 +549,28 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
     });
   };
 
+  const askAboutStatement = () => {
+    refocusSave.current = true;
+    setAskReconciled(true);
+  };
+
   const handleSaveTransaction = (e: React.FormEvent) => {
     e.preventDefault();
-    return runOnce(setIsSavingTxn, saveTransaction);
+    const knownReconciled =
+      editingTxn &&
+      !moneyLocked &&
+      changesStatement(editingTxn, {
+        account_id: txnFormData.account_id,
+        transaction_date: txnFormData.transaction_date,
+        amount: signedAmount(txnFormData.amount, txnFormData.direction),
+      });
+    if (knownReconciled) return askAboutStatement();
+    return runOnce(setIsSavingTxn, () => saveTransaction(false));
+  };
+
+  const confirmStatementChange = () => {
+    setAskReconciled(false);
+    return runOnce(setIsSavingTxn, () => saveTransaction(true));
   };
 
   // A closed account stays at zero, so its transactions keep their money as is.
@@ -545,7 +578,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
   const moneyLocked = closedTxnAccount !== undefined;
   const closedHintId = useId();
 
-  const saveTransaction = async () => {
+  const saveTransaction = async (confirmed: boolean) => {
     setTxnError(null);
     const amount = signedAmount(txnFormData.amount, txnFormData.direction);
     try {
@@ -564,6 +597,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
         const updated = await api.updateTransaction(editingTxn.id, {
           // Left out when untouched, so someone else's tagging isn't undone.
           ...(tagsChanged ? { tag_ids: txnFormData.tag_ids } : {}),
+          ...(confirmed ? { confirm_reconciled: true } : {}),
           ...(moneyLocked
             ? {}
             : { account_id: txnFormData.account_id, transaction_date: txnFormData.transaction_date, amount }),
@@ -599,6 +633,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
       setIsTxnModalOpen(false);
       onDataModified();
     } catch (err) {
+      if (!confirmed && err instanceof ApiError && err.code === "reconciled") return askAboutStatement();
       setTxnError(failureText("Couldn't save the transaction.", err));
     }
   };
@@ -674,7 +709,15 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
         const bank = shown.bank ? bankTextOf(txn) : null;
         return (
           <span className="flex flex-col">
-            <span className="text-main break-words">{payeeOf(txn)}</span>
+            <span className="text-main break-words">
+              {payeeOf(txn)}
+              {txn.status === "RECONCILED" ? (
+                <>
+                  {" "}
+                  <ReconciledMark />
+                </>
+              ) : null}
+            </span>
             {bank ? <span className="font-mono text-sm text-muted break-words">{bank}</span> : null}
             <RowMarks txn={txn} className="mt-1" />
           </span>
@@ -891,6 +934,13 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
         </div>
       </div>
 
+      <LedgerTools
+        route={route}
+        total={totalCount}
+        isLoading={isLoading}
+        canReconcile={canEdit}
+        accountId={accounts.find((a) => a.id === filters.accountId)?.id}
+      />
       </div>
 
       {/* Transactions */}
@@ -937,6 +987,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
                         <>
                           {isSplitTxn(txn) ? <span>{txn.splits.length} splits</span> : null}
                           {isRowLocked(txn) ? <LockMark /> : null}
+                          {txn.status === "RECONCILED" ? <ReconciledMark /> : null}
                           <RowMarks txn={txn} />
                         </>
                       }
@@ -999,6 +1050,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
                   <>
                     {shown.category && isSplitTxn(txn) ? <span>{txn.splits.length} splits</span> : null}
                     {isRowLocked(txn) ? <LockMark /> : null}
+                    {txn.status === "RECONCILED" ? <ReconciledMark /> : null}
                     <RowMarks txn={txn} />
                   </>
                 ),
@@ -1141,6 +1193,10 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
         </Dialog>
       )}
 
+      {isTxnModalOpen && askReconciled && (
+        <ReconciledConfirm onKeep={() => setAskReconciled(false)} onChange={confirmStatementChange} />
+      )}
+
       {/* Transaction create / edit dialog */}
       {isTxnModalOpen && (
         <Dialog
@@ -1153,7 +1209,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
               <button type="button" onClick={() => setIsTxnModalOpen(false)} className={secondaryButton}>
                 Cancel
               </button>
-              <button type="submit" form={ids.txnForm} disabled={isSavingTxn || isMakingTag} className={primaryButton}>
+              <button ref={saveButtonRef} type="submit" form={ids.txnForm} disabled={isSavingTxn || isMakingTag} className={primaryButton}>
                 {isSavingTxn ? "Saving…" : editingTxn ? "Save changes" : "Save transaction"}
               </button>
             </>
@@ -1373,6 +1429,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
                 </span>,
               ],
               !!sheetTxn.transfer_transaction_id && ["Transfer", "Linked to another account"],
+              sheetTxn.status === "RECONCILED" && ["Statement", "Reconciled"],
               isRowLocked(sheetTxn) && ["Status", "In a closed year"],
             ]}
           />

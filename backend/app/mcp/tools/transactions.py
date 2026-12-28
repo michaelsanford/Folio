@@ -35,6 +35,7 @@ from app.schemas.transaction import (
 )
 from app.services import receipts, tags as tag_service
 from app.services.categorization.transfer_matcher import link_offsetting_transfers
+from app.services.ledger.transactions import moves_reconciled_money
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 WRITE_SAFE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
@@ -228,7 +229,7 @@ def register_transaction_tools(mcp: MCPServer) -> None:
 
     @mcp.tool(
         name="update_transaction",
-        description="Update fields, splits or tags on an existing transaction. Blocked in closed years. tags (names or ids) replaces every tag, [] removes them; unknown names are refused unless create_missing_tags=true. Requires mcp:write.",
+        description="Update fields, splits or tags on an existing transaction. Blocked in closed years. tags (names or ids) replaces every tag, [] removes them; unknown names are refused unless create_missing_tags=true. Changing the amount, date or account of a reconciled transaction only previews unless confirm=True: show the user the preview and set it once they agree; the transaction then stops being reconciled. Requires mcp:write.",
         annotations=WRITE_OVERWRITES,
     )
     def update_transaction(
@@ -244,6 +245,7 @@ def register_transaction_tools(mcp: MCPServer) -> None:
         splits: list[dict[str, Any]] | None = None,
         tags: list[str] | None = None,
         create_missing_tags: bool = False,
+        confirm: bool = False,
     ) -> dict[str, Any]:
         def work():
             with mcp_db_session(write=True) as (db, _principal):
@@ -266,6 +268,20 @@ def register_transaction_tools(mcp: MCPServer) -> None:
                     fields["assigned_member_id"] = assigned_member_id
                 if splits is not None:
                     fields["splits"] = [TransactionSplitCreate(**s) for s in splits]
+                if not confirm:
+                    # Asked before anything, such as a new tag, is saved.
+                    current = api_get_transaction(transaction_id=transaction_id, db=db)
+                    if moves_reconciled_money(db, current, fields):
+                        return {
+                            "updated": False,
+                            "preview": serialize_value(current, schema=TransactionResponse),
+                            "message": (
+                                "This transaction has been reconciled with a statement. Changing its amount, "
+                                "date or account means it is no longer reconciled. Call again with "
+                                "confirm=True once the user agrees."
+                            ),
+                        }
+                fields["confirm_reconciled"] = confirm
                 if tags is not None:
                     fields["tag_ids"] = resolve_tags(db, tags, create_missing=create_missing_tags)
                 return serialize_value(
@@ -297,7 +313,10 @@ def register_transaction_tools(mcp: MCPServer) -> None:
                     raise PeriodClosedError(boundary.year - 1)
                 summary = serialize_value(txn, schema=TransactionResponse)
                 if not confirm:
-                    return {"deleted": False, "preview": summary}
+                    preview = {"deleted": False, "preview": summary}
+                    if txn.status == TransactionStatus.RECONCILED:
+                        preview["message"] = "This transaction has been reconciled with a statement."
+                    return preview
                 api_delete_transaction(transaction_id=transaction_id, db=db)
                 return {"deleted": True, "transaction": summary}
 

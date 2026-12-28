@@ -36,7 +36,7 @@ describe("ProfileModal", () => {
     setSession({ ...baseMe, user_key: "owner", shared_household: false }, [], null);
     render(<ProfileModal isOpen onClose={() => {}} />);
 
-    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Avatar", "About you"]);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Avatar", "About you", "Backup"]);
     expect(screen.queryByRole("tab", { name: "Passkeys" })).toBeNull();
   });
 
@@ -178,14 +178,17 @@ describe("ProfileModal", () => {
     expect(passkeys.getAttribute("tabindex")).toBe("0");
     await waitFor(() => expect(screen.getByText("No passkeys added yet.")).toBeDefined());
 
+    const backup = screen.getByRole("tab", { name: "Backup" });
     fireEvent.keyDown(passkeys, { key: "ArrowRight" });
+    expect(backup.getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(backup, { key: "ArrowRight" });
     expect(avatar.getAttribute("aria-selected")).toBe("true");
     fireEvent.keyDown(avatar, { key: "End" });
-    expect(passkeys.getAttribute("aria-selected")).toBe("true");
-    fireEvent.keyDown(passkeys, { key: "Home" });
+    expect(backup.getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(backup, { key: "Home" });
     expect(avatar.getAttribute("aria-selected")).toBe("true");
     fireEvent.keyDown(avatar, { key: "ArrowLeft" });
-    expect(passkeys.getAttribute("aria-selected")).toBe("true");
+    expect(backup.getAttribute("aria-selected")).toBe("true");
   });
 
   it("shows a failed passkey removal inline and never calls alert", async () => {

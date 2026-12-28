@@ -39,6 +39,7 @@ import app.models  # noqa: F401,E402 - registers SQLAlchemy models with Base met
 
 from app.api.auth import router as auth_router  # noqa: E402
 from app.api.accounts import router as accounts_router  # noqa: E402
+from app.api.reconciliation import router as reconciliation_router  # noqa: E402
 from app.api.bootstrap import router as bootstrap_router  # noqa: E402
 from app.api.categories import router as categories_router, seed_default_categories  # noqa: E402
 from app.api.contribution_room import router as contribution_room_router  # noqa: E402
@@ -413,6 +414,7 @@ app.include_router(auth_router, prefix=settings.API_V1_STR)
 # Budgets, analytics and goals return sums: they also count accounts others
 # share as "totals only" (core/visibility.py).
 app.include_router(accounts_router, prefix=settings.API_V1_STR, dependencies=[Depends(authorize)])
+app.include_router(reconciliation_router, prefix=settings.API_V1_STR, dependencies=[Depends(authorize)])
 app.include_router(categories_router, prefix=settings.API_V1_STR, dependencies=[Depends(authorize)])
 app.include_router(transactions_router, prefix=settings.API_V1_STR, dependencies=[Depends(authorize)])
 app.include_router(rules_router, prefix=settings.API_V1_STR, dependencies=[Depends(authorize)])
