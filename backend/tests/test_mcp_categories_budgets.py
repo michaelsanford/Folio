@@ -370,6 +370,13 @@ def test_copy_budget(mcp, db_session):
     mcp.call("copy_budget", from_year=2026, from_month=11, to_year=2027, to_month=1)
     assert _planned(db_session, 2027, 1) == {first_id: 1001, second_id: 2000}
 
+    # It keeps what it was showing for categories the copied month lacks.
+    third = _category(db_session, "Cc", "cc")
+    third_id = third.id
+    _budget(db_session, 2027, 2, [(third, 30)])
+    mcp.call("copy_budget", from_year=2026, from_month=11, to_year=2027, to_month=3)
+    assert _planned(db_session, 2027, 3) == {first_id: 1001, second_id: 2000, third_id: 3000}
+
     assert "same month" in mcp.fail("copy_budget", from_year=2026, from_month=11, to_year=2026, to_month=11)
     assert "month 1-12" in mcp.fail("copy_budget", from_year=2026, from_month=11, to_year=2026, to_month=0)
     count = db_session.query(Budget).count()

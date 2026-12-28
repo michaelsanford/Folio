@@ -125,6 +125,17 @@ describe("dashboard links", () => {
     expect(screen.queryByText(NOTE)).toBeNull();
   });
 
+  it("count a closed account in the months before it closed", () => {
+    const closedAccounts = [{ ...account("old"), is_active: false, closed_on: "2026-03-10" }];
+    const { rerender } = show({ hiddenAccountIds: ["b"], closedAccounts, figuresMonth: "2026-02" });
+    expect(href(TILES.savings)).not.toContain("account=");
+    expect(screen.getByText(NOTE)).toBeDefined();
+    rerender(view({ hiddenAccountIds: ["b", "old"], closedAccounts, figuresMonth: "2026-02" }));
+    expect(href(TILES.savings)).toContain("account=a");
+    rerender(view({ hiddenAccountIds: ["b"], closedAccounts }));
+    expect(href(TILES.savings)).toContain("account=a");
+  });
+
   it("say they cover every account when several are shown and some are not", () => {
     show({ accounts: [account("a"), account("b"), account("c")], hiddenAccountIds: ["c"] });
     expect(href(TILES.savings)).not.toContain("account=");

@@ -72,6 +72,20 @@ describe("AccountFilterBar", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
+  it("offers closed accounts one by one, named as closed", () => {
+    const onChange = vi.fn();
+    const closed = [{ ...acc("old", "CREDIT_CARD", "Old card"), is_active: false }];
+    const bar = (hidden: string[]) => (
+      <AccountFilterBar accounts={accounts} closedAccounts={closed} hiddenAccountIds={hidden} onHiddenAccountsChange={onChange} />
+    );
+    const { rerender } = render(bar([]));
+    fireEvent.click(screen.getByRole("button", { name: "Accounts" }));
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /Old card.*Closed/ }));
+    expect(onChange).toHaveBeenCalledWith(["old"]);
+    rerender(bar(["old"]));
+    expect(screen.getByRole("button", { name: "All accounts" }).getAttribute("aria-pressed")).toBe("false");
+  });
+
   it("drops ids of accounts that no longer exist", () => {
     const onChange = renderBar(["gone"]);
     fireEvent.click(screen.getByRole("button", { name: /Credit cards/ }));

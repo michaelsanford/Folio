@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useCanEdit } from "../../hooks/useSession";
+import { todayIsoDate } from "../../utils/format";
 import type { Account, DashboardAnalyticsResponse, FxRates } from "../../types";
 import { loneText, pageStack, primaryButton, secondaryButton, sectionTitle } from "../common/ui";
 import { AccountFilterBar } from "./AccountFilterBar";
@@ -69,8 +70,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const hiddenCount = accounts.filter((a) => hidden.has(a.id)).length;
   // Links from the figures carry the account along when the filter leaves only one.
   const shownAccounts = accounts.filter((a) => !hidden.has(a.id));
+  // A closed account still counts in the months before it closed.
+  const countedMonth = figuresMonth || todayIsoDate().slice(0, 7);
+  const closedCounted = closedAccounts.some(
+    (a) => !hidden.has(a.id) && (!a.closed_on || a.closed_on.slice(0, 7) >= countedMonth),
+  );
   const onlyAccount =
-    hiddenCount > 0 && shownAccounts.length === 1 && !shownAccounts[0].redacted ? shownAccounts[0].id : undefined;
+    hiddenCount > 0 && !closedCounted && shownAccounts.length === 1 && !shownAccounts[0].redacted ? shownAccounts[0].id : undefined;
 
   // New figures for the same month and accounts mean the data changed; a change
   // of month or filter doesn't, and what needs attention depends on neither.

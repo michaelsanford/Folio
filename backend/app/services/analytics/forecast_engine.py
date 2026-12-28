@@ -166,6 +166,7 @@ def project_cash_flow(
     scheduled_account_ids: set[str] = set()
     scheduled_slugs: set[str] = set()
     loan_ledgers: set[str] = set()
+    revolving_ledgers: set[str] = set()
     # What a bill is compared with: every upcoming payment, in the loan's currency.
     loan_payments: list[tuple[date, int, str]] = []
     for loan in loans:
@@ -194,7 +195,7 @@ def project_cash_flow(
         scheduled_slugs.update(LOAN_PAYMENT_SLUGS.get(loan.type, ()))
         if any(row.escrow for _, row in upcoming):
             scheduled_slugs.add(ESCROW_SLUG)
-        loan_ledgers.add(loan.id)
+        (revolving_ledgers if revolving else loan_ledgers).add(loan.id)
         loan_payments.extend((day, to_cents(row.total_payment), loan.currency) for day, row in upcoming)
         if not revolving:
             # Payments received and interest charged on the loan's own ledger
@@ -215,6 +216,11 @@ def project_cash_flow(
     for bill in forecast_bills(db, today):
         bill_currencies.add(bill.currency)
         if unconverted([bill.currency], rates):
+            continue
+        # What a line of credit is charged can be interest its schedule already
+        # holds, or a purchase: leave both to the everyday average, which
+        # excludes the interest by category.
+        if bill.account_id in revolving_ledgers:
             continue
         billed_ids |= bill.transaction_ids
         if (

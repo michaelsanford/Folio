@@ -109,7 +109,13 @@ export const BillDialog: React.FC<SaveProps & { bill: Bill | null; categories: C
       if (!bill) {
         await api.createBill({ ...shared, account_id: accountId, amount: amount!, next_date: nextDate });
       } else {
-        await api.updateBill(bill.id!, byHand ? { ...shared, amount: amount!, next_date: nextDate } : shared);
+        // The date shown may be moved by a short month or a late payment: sent
+        // back untouched, it would become the bill's own due day.
+        const moved = nextDate !== (bill.next_date ?? "").slice(0, 10);
+        await api.updateBill(
+          bill.id!,
+          byHand ? { ...shared, amount: amount!, ...(moved ? { next_date: nextDate } : {}) } : shared,
+        );
       }
       if (alive.current) onSaved(bill ? `Saved ${trimmed}.` : `Added ${trimmed}.`);
       else onLateSave();

@@ -239,3 +239,47 @@ def test_nobody_sees_the_bills_or_cards_of_accounts_kept_from_them(as_person, ho
     assert {e["account_name"] for e in blair["events"]} == {"Joint", "Joint card"}
     assert blair["cards_without_due_day"] == ["Joint card"]
     assert "Alex" not in str(blair)
+
+
+def _by_hand(client, account, due, cadence="MONTHLY", amount=2000):
+    created = client.post(
+        "/api/bills",
+        json={"account_id": account.id, "name": "Insurance", "amount": amount, "cadence": cadence,
+              "next_date": due, "category_id": None},
+    )
+    assert created.status_code == 201, created.text
+
+
+def _anchor(db, day):
+    db.query(RecurringItem).one().anchor_date = day
+    db.commit()
+
+
+def test_a_late_bill_entered_by_hand_is_still_expected(client, db_session, chequing, mid_june):  # noqa: F811
+    today = date.fromisoformat(_forecast(client)["points"][0]["date"])
+    _by_hand(client, chequing, today.isoformat())
+    _anchor(db_session, date.fromordinal(today.toordinal() - 2))
+    assert [e[0] for e in _events(_forecast(client, days=20), "BILL")] == [today.isoformat()]
+    # Paid, or long overdue: on to the next date.
+    paid = _charge(db_session, chequing, datetime(today.year, today.month, today.day), -2000, "Insurance")
+    assert _events(_forecast(client, days=20), "BILL") == []
+    db_session.delete(paid)
+    _anchor(db_session, date.fromordinal(today.toordinal() - 9))
+    assert _events(_forecast(client, days=20), "BILL") == []
+
+
+def test_a_bill_paid_early_is_not_expected_again(client, db_session, chequing, mid_june):  # noqa: F811
+    today = date.fromisoformat(_forecast(client)["points"][0]["date"])
+    _by_hand(client, chequing, date.fromordinal(today.toordinal() + 14).isoformat(), "ANNUAL")
+    assert len(_events(_forecast(client), "BILL")) == 1
+    _charge(db_session, chequing, datetime(today.year, today.month, today.day), -2000, "Insurance")
+    assert _events(_forecast(client), "BILL") == []
+
+
+def test_purchases_on_a_line_of_credit_stay_in_everyday_spending(client, db_session, chequing, mid_june):  # noqa: F811
+    line = Account(name="Line", type=AccountType.LINE_OF_CREDIT, currency="CAD", current_balance_cents=500000, interest_rate=6)
+    db_session.add(line)
+    db_session.commit()
+    _monthly(db_session, line, -60)
+    body = _forecast(client)
+    assert _events(body, "BILL") == [] and body["daily_spending"] == 2.0

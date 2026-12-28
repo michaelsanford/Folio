@@ -9,7 +9,7 @@ import { raised } from "../common/ui";
 
 interface AccountFilterBarProps {
   accounts: Account[];
-  /** Not offered, but their past stays in or out along with their group. */
+  /** They count in past months: in or out with their group, or one by one in the menu. */
   closedAccounts?: Account[];
   hiddenAccountIds: readonly string[];
   onHiddenAccountsChange: (ids: string[]) => void;
@@ -71,6 +71,7 @@ export const AccountFilterBar: React.FC<AccountFilterBarProps> = ({
   };
 
   const hiddenCount = accounts.filter((a) => hidden.has(a.id)).length;
+  const allShown = hiddenCount === 0 && !closedAccounts.some((a) => hidden.has(a.id));
 
   // "Mine": accounts you own, alone or jointly, once you are linked to a
   // member and some accounts belong only to others. (An account with no owner
@@ -129,9 +130,9 @@ export const AccountFilterBar: React.FC<AccountFilterBarProps> = ({
     <div role="group" aria-label="Accounts on the dashboard" className="flex flex-wrap items-center gap-2">
       <button
         type="button"
-        aria-pressed={hiddenCount === 0}
+        aria-pressed={allShown}
         onClick={() => commit(new Set())}
-        className={`${pill} ${hiddenCount === 0 ? pillOn : pillOff}`}
+        className={`${pill} ${allShown ? pillOn : pillOff}`}
       >
         All accounts
       </button>
@@ -187,7 +188,8 @@ export const AccountFilterBar: React.FC<AccountFilterBarProps> = ({
               style={{ position: "fixed", top: menuPos.top, left: menuPos.left, maxHeight: menuPos.maxHeight }}
               className={`z-[101] w-72 overflow-y-auto rounded-lg ${raised} p-1 animate-in fade-in zoom-in-95`}
             >
-              {accounts.map((a) => {
+              {[...accounts, ...closedAccounts].map((a, i) => {
+                const isClosed = i >= accounts.length;
                 const shown = !hidden.has(a.id);
                 return (
                   <button
@@ -208,7 +210,11 @@ export const AccountFilterBar: React.FC<AccountFilterBarProps> = ({
                     <AccountIcon type={a.type} icon={a.icon} color={a.color} size="sm" />
                     <span className="min-w-0">
                       <span className={`block text-base md:text-sm break-words ${shown ? "text-main" : "text-sub"}`}>{a.name}</span>
-                      {a.institution && <span className="block text-sm text-sub break-words">{a.institution}</span>}
+                      {(a.institution || isClosed) && (
+                        <span className="block text-sm text-sub break-words">
+                          {[a.institution, isClosed && "Closed"].filter(Boolean).join(", ")}
+                        </span>
+                      )}
                     </span>
                   </button>
                 );

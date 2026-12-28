@@ -103,9 +103,16 @@ def edit_month(db: Session, year: int, month: int, change: Callable[[Budget], No
 
 
 def copy_month(db: Session, source: Budget, year: int, month: int, overwrite: bool) -> dict[str, int]:
-    """Copy ``source``'s targets into ``year``/``month``, in one commit."""
+    """Copy ``source``'s targets into ``year``/``month``, in one commit.
+
+    A month never edited takes them all and is saved whole: it keeps the
+    targets it was showing for categories ``source`` doesn't have.
+    """
     target = month_budget(db, year, month)
+    carried: list[BudgetItem] = []
     if target is None:
+        shown = targets_source(db, year, month)
+        carried = list(shown.items) if shown is not None else []
         target = Budget(id=budget_id_for(year, month), year=year, month=month)
         db.add(target)
 
@@ -131,6 +138,12 @@ def copy_month(db: Session, source: Budget, year: int, month: int, overwrite: bo
             current.planned_amount_cents = item.planned_amount_cents
             counts["items_overwritten"] += 1
         copied_categories.append(item.category_id)
+    copied = {item.category_id for item in source.items}
+    target.items.extend(
+        BudgetItem(category_id=item.category_id, planned_amount_cents=item.planned_amount_cents)
+        for item in carried
+        if item.category_id not in copied
+    )
 
     # As set_budget_item does: a category given a target counts as budgeted.
     for category in db.query(Category).filter(Category.id.in_(copied_categories)).all():

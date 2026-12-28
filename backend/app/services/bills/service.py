@@ -22,6 +22,7 @@ from app.core import clock
 from app.core.closed_accounts import AccountClosedError
 from app.core.config import settings
 from app.core.household import current_household_id
+from app.core.log_safety import safe
 from app.core.money import from_cents, to_cents
 from app.core.visibility import detail_scope
 from app.models.account import TERM_LOAN_TYPES, Account
@@ -209,37 +210,36 @@ def _charges(db: Session, account_ids: list[str], today: date) -> dict[Group, li
 
 def _claims(
     rows: list[RecurringItem], groups: dict[Group, list[detect.Charge]], today: date
-) -> dict[str, list[detect.Charge]]:
-    """The charges each hand-entered bill stands for, at most one per date: one of
+) -> dict[str, dict[date, detect.Charge]]:
+    """The charges each hand-entered bill stands for, by the due date each pays: one of
     the payee it is named after at about its price, else one of its exact amount
     from anyone. The payee alone isn't enough: a warehouse membership is not the
     groceries bought there. None is claimed twice."""
     manual = [r for r in rows if r.status == MANUAL]
-    claimed: dict[str, list[detect.Charge]] = {r.id: [] for r in manual}
+    claimed: dict[str, dict[date, detect.Charge]] = {r.id: {} for r in manual}
     if not manual:
         return claimed
     taken: set[str] = set()
     start = today - timedelta(days=detect.RECENT_DAYS)
-    end = today + timedelta(days=_CLAIM_DAYS)
 
-    def claim(row: RecurringItem, candidates: list[detect.Charge], window: int, paid: set[date]) -> None:
+    def claim(row: RecurringItem, candidates: list[detect.Charge], window: int) -> None:
         if not candidates:
             return
-        for due in dates_between(row.anchor_date, Cadence(row.cadence), start, end):
+        paid = claimed[row.id]
+        # A charge may come early, so dates just ahead can be paid already.
+        for due in dates_between(row.anchor_date, Cadence(row.cadence), start, today + timedelta(days=window)):
             close = [c for c in candidates if c.id not in taken and abs((c.day - due).days) <= window]
             if due in paid or not close:
                 continue
             charge = min(close, key=lambda c: (abs((c.day - due).days), c.day, c.id))
             taken.add(charge.id)
-            paid.add(due)
-            claimed[row.id].append(charge)
+            paid[due] = charge
 
     by_amount: dict[tuple[str, int], list[detect.Charge]] = defaultdict(list)
     for (account_id, _), charges in groups.items():
         for charge in charges:
             by_amount[(account_id, charge.amount_cents)].append(charge)
 
-    paid: dict[str, set[date]] = {r.id: set() for r in manual}
     for row in manual:
         price = max(1, abs(row.amount_cents))
         same_payee = [
@@ -248,22 +248,26 @@ def _claims(
             for c in groups.get((row.account_id, key), ())
             if price / _SAME_PRICE_RATIO <= c.amount_cents <= price * _SAME_PRICE_RATIO
         ]
-        claim(row, same_payee, detect.TOLERANCE[Cadence(row.cadence)], paid[row.id])
+        claim(row, same_payee, detect.TOLERANCE[Cadence(row.cadence)])
     for row in manual:
         price = abs(row.amount_cents)
         near = [c for a in (price - 1, price, price + 1) for c in by_amount.get((row.account_id, a), ())]
-        claim(row, near, _CLAIM_DAYS, paid[row.id])
+        claim(row, near, _CLAIM_DAYS)
     return claimed
 
 
-def _manual_bill(row: RecurringItem, account, charges: list[detect.Charge], today: date) -> _Bill:
+def _manual_bill(row: RecurringItem, account, paid: dict[date, detect.Charge], today: date) -> _Bill:
     cadence = Cadence(row.cadence)
-    days = {c.day for c in charges}
-    window = 2 if detect.PERIOD_DAYS[cadence] < 28 else _CLAIM_DAYS
     next_date = next_on_or_after(row.anchor_date, cadence, max(today, row.anchor_date))
     # Already paid: on to the following date.
-    while any(abs((next_date - day).days) <= window for day in days):
+    while next_date in paid:
         next_date = next_on_or_after(row.anchor_date, cadence, next_date + timedelta(days=1))
+    # Late rather than skipped: expected today, for as long as a found bill is
+    # (detect.next_expected).
+    grace = today - timedelta(days=detect.TOLERANCE[cadence] + 2)
+    missed = dates_between(row.anchor_date, cadence, max(grace, row.anchor_date), today - timedelta(days=1))
+    if missed and missed[-1] not in paid and not any(due > missed[-1] for due in paid):
+        next_date = today
     return _Bill(
         account=account,
         id=row.id,
@@ -275,8 +279,8 @@ def _manual_bill(row: RecurringItem, account, charges: list[detect.Charge], toda
         status=MANUAL,
         anchor=row.anchor_date,
         next_date=next_date,
-        last_date=max(days, default=None),
-        ids=frozenset(c.id for c in charges),
+        last_date=max((c.day for c in paid.values()), default=None),
+        ids=frozenset(c.id for c in paid.values()),
     )
 
 
@@ -374,7 +378,7 @@ def _build(db: Session, today: date) -> list[_Bill]:
     rows = [r for r in _rows(db) if r.account_id in accounts]
     groups = _charges(db, list(accounts), today)
     claimed = _claims(rows, groups, today)
-    taken = {c.id for charges in claimed.values() for c in charges}
+    taken = {c.id for paid in claimed.values() for c in paid.values()}
 
     saved: dict[Group, list[RecurringItem]] = defaultdict(list)
     for row in rows:
@@ -547,7 +551,7 @@ def create_bill(db: Session, bill_in: BillCreate) -> BillResponse:
         db.add(row)
         bill_id = row.id
         db.commit()
-        logger.info("Bill %s added to account %s", bill_id, bill_in.account_id)
+        logger.info("Bill %s added to account %s", safe(bill_id), safe(bill_in.account_id))
         return _saved(db, bill_id, today)
 
 
@@ -593,14 +597,14 @@ def decide_bill(db: Session, decision: BillDecision) -> BillResponse:
                 if row is None:
                     raise
             else:
-                logger.info("Bill %s saved as %s", bill_id, decision.status)
+                logger.info("Bill %s saved as %s", safe(bill_id), safe(decision.status))
                 return _saved(db, bill_id, today)
         if row.status == MANUAL:
             raise BillError(422, "A bill entered by hand can't be confirmed or dismissed. Delete it instead.")
         row.status = decision.status
         bill_id = row.id
         db.commit()
-        logger.info("Bill %s saved as %s", bill_id, decision.status)
+        logger.info("Bill %s saved as %s", safe(bill_id), safe(decision.status))
         return _saved(db, bill_id, today)
 
 
@@ -634,7 +638,7 @@ def update_bill(db: Session, bill_id: str, changes_in: BillUpdate) -> BillRespon
             _check_date(changes["next_date"], today)
             row.anchor_date = changes["next_date"]
         db.commit()
-        logger.info("Bill %s updated", bill_id)
+        logger.info("Bill %s updated", safe(bill_id))
         return _saved(db, bill_id, today)
 
 
@@ -643,4 +647,4 @@ def delete_bill(db: Session, bill_id: str) -> None:
     with detail_scope():
         db.delete(_row(db, bill_id))
         db.commit()
-        logger.info("Bill %s deleted", bill_id)
+        logger.info("Bill %s deleted", safe(bill_id))

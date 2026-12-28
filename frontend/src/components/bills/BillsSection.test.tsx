@@ -281,6 +281,18 @@ describe("adding, editing and deleting", () => {
     );
   });
 
+  it("sends the date of a bill entered by hand only when it was changed", async () => {
+    serve(rent);
+    const update = vi.spyOn(api, "updateBill").mockResolvedValue(rent);
+    show();
+    await screen.findByRole("table");
+    fireEvent.click(button("Edit: Rent"));
+    const dialog = screen.getByRole("dialog", { name: "Edit bill" });
+    type(dialog, "Next date", "2027-01-15");
+    fireEvent.submit(dialog.querySelector("form")!);
+    await waitFor(() => expect(update.mock.calls[0]?.[1]).toMatchObject({ next_date: "2027-01-15" }));
+  });
+
   it("lets a bill entered by hand change amount and date too, and keeps server errors in the dialog", async () => {
     serve(rent);
     const update = vi.spyOn(api, "updateBill").mockRejectedValueOnce(new Error("boom")).mockResolvedValue(rent);
@@ -301,7 +313,6 @@ describe("adding, editing and deleting", () => {
       category_id: null,
       cadence: "MONTHLY",
       amount: 1850,
-      next_date: "2027-01-01",
     });
   });
 

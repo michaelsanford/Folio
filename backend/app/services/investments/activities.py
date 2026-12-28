@@ -119,7 +119,8 @@ def release_sales(db: Session, account_id: str, security_id: str, *, cash_confir
     records, so a later replay can't take their units out a second time.
 
     ``cash_confirmed``: the account's cash is as stated too (a holdings
-    import), so deleting such a sale must not take its proceeds out either.
+    import), so deleting such a sale must not take its proceeds out, nor
+    deleting a purchase put back what it cost.
     """
     sales = (
         db.query(InvestmentActivity)
@@ -133,8 +134,16 @@ def release_sales(db: Session, account_id: str, security_id: str, *, cash_confir
     for sale in sales:
         sale.reduces_holding = False
     if cash_confirmed:
-        for lot in _linked_lots(db, account_id, [sale.id for sale in sales]):
-            lot.activity_id = None
+        purchases = db.scalars(
+            select(InvestmentActivity.id).where(
+                InvestmentActivity.account_id == account_id,
+                InvestmentActivity.security_id == security_id,
+                InvestmentActivity.type == Kind.BUY,
+            )
+        ).all()
+        for lot in _linked_lots(db, account_id, [*(sale.id for sale in sales), *purchases]):
+            if _is_cash_lot(lot):
+                lot.activity_id = None
     db.flush()
 
 

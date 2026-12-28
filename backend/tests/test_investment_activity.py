@@ -339,6 +339,19 @@ def test_deleting_a_sale_leaves_cash_an_import_confirmed(client, db_session, acc
     assert cash(client, account) == 60 and positions(client, account)["ZZZ"] == (8, 90.0)
 
 
+def test_deleting_a_purchase_leaves_cash_an_import_confirmed(client, db_session, account):
+    ok(record(client, account, "CONTRIBUTION", 1000, JAN, affects_cash=True))
+    ok(buy(client, account, 10, 500, MAR, pay_from_cash=True))
+    bought = db_session.query(InvestmentActivity).filter(InvestmentActivity.type == "BUY").one().id
+    listed = [HoldingsCommitPosition(symbol="ZZZ", quantity=10, book_cost=501, currency="CAD")]
+    apply_holdings(db_session, account, clock.today(), listed, Decimal(500), [],
+                   [HoldingsCashLine(currency="CAD", amount=500)])
+    db_session.commit()
+
+    ok(client.delete(f"{BASE}/activities/{bought}"), 204)
+    assert cash(client, account) == 500 and positions(client, account)["ZZZ"] == (10, 501.0)
+
+
 def test_cash_never_replaces_a_balance_without_holdings(client, db_session, account):
     account.current_balance = 5000.0
     db_session.commit()
