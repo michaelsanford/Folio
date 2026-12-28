@@ -111,7 +111,7 @@ jobs:
       # pip then settles on releases months old. Bump these pins by hand.
       - name: Install Tooling
         run: |
-          for tool in aws-sam-cli==1.176.0 cfn-lint==1.64.0 checkov==3.4.17; do
+          for tool in aws-sam-cli==1.176.0 cfn-lint==1.64.0 checkov==3.4.18; do
             pipx install --python "$(command -v python)" "$tool"
           done
 

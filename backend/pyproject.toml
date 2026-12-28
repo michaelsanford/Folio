@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Folio personal finance tracking, statement ingestion, and household budgeting backend"
 requires-python = ">=3.15,<3.16"
 dependencies = [
-    "fastapi>=0.168.4",
+    "fastapi>=0.169.1",
     "uvicorn[standard]>=0.57.0",
     "sqlalchemy>=2.1.10",
     "alembic>=1.20.1",
@@ -14,7 +14,7 @@ dependencies = [
     "pdfplumber>=0.11.11",
     "pypdf>=7.4.0",
     "python-dateutil>=4.0.0",
-    "ofxtools>=1.2.1",
+    "ofxtools>=1.5.0",
     "httpx>=0.29.0",
     "pyjwt[crypto]>=2.15.1",
     "bcrypt>=5.1.0",
