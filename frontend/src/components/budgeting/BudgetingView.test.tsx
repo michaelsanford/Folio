@@ -288,6 +288,18 @@ describe("A month that carries its targets", () => {
     expect(screen.queryByText(/saves this month/)).toBeNull();
   });
 
+  it.each(["table", "cards"])("offers a viewer nothing to change in the %s", async (view) => {
+    setSession({ user_key: "k", role: "VIEWER", can_edit: false, is_owner: false, can_manage_people: false }, []);
+    renderView();
+    await waitFor(() => expect(document.querySelector("table")).not.toBeNull());
+    if (view === "cards") {
+      fireEvent.click(screen.getByRole("button", { name: /card/i }));
+      await waitFor(() => expect(document.querySelector("table")).toBeNull());
+    }
+    expect(screen.getAllByRole("button", { name: /^View .* transactions$/ }).length).toBeGreaterThan(0);
+    expect(screen.queryAllByRole("button", { name: /^(Edit the|Remove the|Roll over)/ })).toEqual([]);
+  });
+
   it("says nothing for a saved month", async () => {
     vi.mocked(api.getBudget).mockResolvedValue(budget);
     renderView();

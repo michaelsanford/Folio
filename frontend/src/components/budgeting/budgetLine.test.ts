@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { budgetLineState, monthProgress } from "./budgetLine";
 
 /** Halfway through the month unless the test says otherwise. */
-const state = (planned: number, actual: number, elapsed = 0.5) => budgetLineState(planned, actual, elapsed);
+const state = (planned: number, actual: number, elapsed = 0.5) => budgetLineState({ planned, actual }, elapsed);
 
 describe("budgetLineState", () => {
   it("says there is no target, rather than over, for spending against $0", () => {
@@ -35,6 +35,25 @@ describe("budgetLineState", () => {
 
   it("is on track below 80%", () => {
     expect(state(600, 450)).toMatchObject({ status: "ON_TRACK", usedLabel: "75%" });
+  });
+});
+
+describe("budgetLineState with rollover", () => {
+  const rolled = (planned: number, available: number, actual: number) =>
+    budgetLineState({ planned, available, actual }, 0.5);
+
+  it("is not over while money rolled over covers the spending", () => {
+    expect(rolled(100, 300, 150)).toMatchObject({ status: "ON_TRACK", isOver: false, usedLabel: "50%" });
+    expect(rolled(100, 300, 300.01).status).toBe("OVER");
+  });
+
+  it("counts a rolled-over balance as a limit even without a target", () => {
+    expect(rolled(0, 90, 45)).toMatchObject({ status: "ON_TRACK", usedLabel: "50%" });
+  });
+
+  it("is over sooner when earlier overspending reduced what is available", () => {
+    expect(rolled(100, 40, 60).status).toBe("OVER");
+    expect(rolled(100, -50, 10)).toMatchObject({ status: "OVER", percentUsed: 100, usedLabel: "None left" });
   });
 });
 

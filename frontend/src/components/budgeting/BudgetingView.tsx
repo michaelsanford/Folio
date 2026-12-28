@@ -22,7 +22,7 @@ import { NumberField } from "../common/NumberField";
 import { useChartTheme } from "../../hooks/useChartTheme";
 import { formatMoney, formatMoneyCompact, formatDate, formatPercent, getDateLocale, escapeHtml, joinNaturally } from "../../utils/format";
 import { CashFlowForecastView } from "./CashFlowForecastView";
-import type { Budget, Category, Transaction } from "../../types";
+import type { BudgetItem, Budget, Category, Transaction } from "../../types";
 import { api, errorMessage, reportError } from "../../services/api";
 import { Dialog } from "../common/Dialog";
 import { useCanEdit } from "../../hooks/useSession";
@@ -98,6 +98,12 @@ const meterClass: Record<Tone, string> = {
 /** With no target there is no share to draw. */
 const meterWidth = (item: { status: BudgetLineStatus; percentUsed: number }) =>
   item.status === "NO_TARGET" ? "0%" : `${Math.min(100, item.percentUsed)}%`;
+
+const lineAmounts = (item: BudgetItem) => ({
+  planned: item.planned_amount,
+  actual: item.actual_amount,
+  available: item.available_amount,
+});
 
 const StatusChip: React.FC<{ status: BudgetLineStatus; className?: string }> = ({ status, className }) => (
   <span className={`rounded-md px-1.5 py-0.5 text-sm ${chipClass[STATUS_TONE[status]]} ${className ?? ""}`}>
@@ -436,7 +442,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
 
     let list = budget.items.map((item) => {
       const cat = categories.find((c) => c.id === item.category_id);
-      const { status, isOver, percentUsed, usedLabel } = budgetLineState(item.planned_amount, item.actual_amount, elapsed);
+      const { status, isOver, percentUsed, usedLabel } = budgetLineState(lineAmounts(item), elapsed);
 
       return {
         ...item,
@@ -556,6 +562,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
           name: cat?.name || "Other",
           color: cat?.color,
           planned: it.planned_amount,
+          available: it.available_amount,
           actual: it.actual_amount,
           percent: it.planned_amount > 0 ? (it.actual_amount / it.planned_amount) * 100 : 0,
         };
@@ -663,7 +670,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
             color: (params: any) => {
               const idx = displayItems.length - 1 - params.dataIndex;
               const it = displayItems[idx];
-              if (it && budgetLineState(it.planned, it.actual, elapsed).isOver) {
+              if (it && budgetLineState(it, elapsed).isOver) {
                 return chartTheme.negativeColor;
               }
               return it ? resolveCategoryColor(it.color) : chartTheme.accentColor;
@@ -694,7 +701,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
       UNSPENT: 0,
     };
     for (const it of budget?.items || []) {
-      counts[budgetLineState(it.planned_amount, it.actual_amount, elapsed).status]++;
+      counts[budgetLineState(lineAmounts(it), elapsed).status]++;
     }
     return counts;
   }, [budget?.items, elapsed]);
@@ -1222,20 +1229,24 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                           </div>
                         ) : (
                           <>
-                            <button
-                              type="button"
-                              onClick={() => startEditingTarget(item.category_id, item.planned_amount)}
-                              className="cursor-pointer flex items-center justify-end gap-1 group/edit ml-auto"
-                              aria-label={`Edit the ${cat.name} target, now ${formatMoney(item.planned_amount)}`}
-                              title="Click to edit target"
-                            >
-                              <Edit2
-                                className="w-4 h-4 text-sub opacity-0 group-hover/edit:opacity-100 group-focus-visible/edit:opacity-100 pointer-coarse:opacity-100 transition-opacity shrink-0"
-                                strokeWidth={1.5}
-                                aria-hidden="true"
-                              />
+                            {canEdit ? (
+                              <button
+                                type="button"
+                                onClick={() => startEditingTarget(item.category_id, item.planned_amount)}
+                                className="cursor-pointer flex items-center justify-end gap-1 group/edit ml-auto"
+                                aria-label={`Edit the ${cat.name} target, now ${formatMoney(item.planned_amount)}`}
+                                title="Click to edit target"
+                              >
+                                <Edit2
+                                  className="w-4 h-4 text-sub opacity-0 group-hover/edit:opacity-100 group-focus-visible/edit:opacity-100 pointer-coarse:opacity-100 transition-opacity shrink-0"
+                                  strokeWidth={1.5}
+                                  aria-hidden="true"
+                                />
+                                <Money value={item.planned_amount} className="text-main" />
+                              </button>
+                            ) : (
                               <Money value={item.planned_amount} className="text-main" />
-                            </button>
+                            )}
                             {item.rollover_amount !== undefined && item.rollover_amount !== 0 && (
                               <div className="text-sm text-sub mt-0.5">
                                 <Money value={item.rollover_amount} signed /> rollover
@@ -1264,7 +1275,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                       {/* Progress meter */}
                       <td className="hidden @4xl:table-cell py-3 px-2 sm:px-3">
                         <span className="sr-only">
-                          {item.status === "NO_TARGET" ? "No target" : `${item.percentUsed}% of target used`}
+                          {item.status === "NO_TARGET" ? "No target" : `${item.percentUsed}% of ${item.rollover_amount ? "available" : "target"} used`}
                         </span>
                         <div className="w-full h-1.5 rounded-full bg-surface-subtle overflow-hidden">
                           <div
@@ -1277,16 +1288,18 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                       {/* Actions */}
                       <td className="py-3 px-2">
                         <div className="flex flex-wrap items-center justify-end gap-1">
-                          <button
-                            type="button"
-                            onClick={() => handleToggleCategoryRollover(cat)}
-                            aria-pressed={cat.is_rollover}
-                            aria-label={`Roll over unspent ${cat.name} budget`}
-                            className={`${iconButton} ${cat.is_rollover ? "bg-accent-subtle text-accent-subtle" : ""}`}
-                            title={cat.is_rollover ? "Rollover on (click to turn off)" : "Rollover off (click to turn on)"}
-                          >
-                            <RefreshCw className="w-4 h-4" strokeWidth={1.5} />
-                          </button>
+                          {canEdit && (
+                            <button
+                              type="button"
+                              onClick={() => handleToggleCategoryRollover(cat)}
+                              aria-pressed={cat.is_rollover}
+                              aria-label={`Roll over unspent ${cat.name} budget`}
+                              className={`${iconButton} ${cat.is_rollover ? "bg-accent-subtle text-accent-subtle" : ""}`}
+                              title={cat.is_rollover ? "Rollover on (click to turn off)" : "Rollover off (click to turn on)"}
+                            >
+                              <RefreshCw className="w-4 h-4" strokeWidth={1.5} />
+                            </button>
+                          )}
                           {canEdit && (
                             <button
                               type="button"
@@ -1307,15 +1320,17 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                           >
                             <ExternalLink className="w-4 h-4" strokeWidth={1.5} />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => askRemoveCategory(item.category_id, cat.name)}
-                            className={`${iconButton} hover:text-negative`}
-                            title="Remove category target from budget"
-                            aria-label={`Remove the ${cat.name} budget`}
-                          >
-                            <Trash2 className="w-4 h-4" strokeWidth={1.5} />
-                          </button>
+                          {canEdit && (
+                            <button
+                              type="button"
+                              onClick={() => askRemoveCategory(item.category_id, cat.name)}
+                              className={`${iconButton} hover:text-negative`}
+                              title="Remove category target from budget"
+                              aria-label={`Remove the ${cat.name} budget`}
+                            >
+                              <Trash2 className="w-4 h-4" strokeWidth={1.5} />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -1380,15 +1395,17 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                       >
                         <ExternalLink className="w-4 h-4" strokeWidth={1.5} />
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => askRemoveCategory(item.category_id, cat.name)}
-                        className={`${iconButton} hover:text-negative`}
-                        title="Remove category"
-                        aria-label={`Remove the ${cat.name} budget`}
-                      >
-                        <Trash2 className="w-4 h-4" strokeWidth={1.5} />
-                      </button>
+                      {canEdit && (
+                        <button
+                          type="button"
+                          onClick={() => askRemoveCategory(item.category_id, cat.name)}
+                          className={`${iconButton} hover:text-negative`}
+                          title="Remove category"
+                          aria-label={`Remove the ${cat.name} budget`}
+                        >
+                          <Trash2 className="w-4 h-4" strokeWidth={1.5} />
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -1426,7 +1443,7 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                             <Save className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
                           </button>
                         </div>
-                      ) : (
+                      ) : canEdit ? (
                         <button
                           type="button"
                           onClick={() => startEditingTarget(item.category_id, item.planned_amount)}
@@ -1436,6 +1453,8 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
                           <Edit2 className="w-4 h-4 text-sub" strokeWidth={1.5} />
                           <Money value={item.planned_amount} />
                         </button>
+                      ) : (
+                        <Money value={item.planned_amount} />
                       )}
                     </div>
 

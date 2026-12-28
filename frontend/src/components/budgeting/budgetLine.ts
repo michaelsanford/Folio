@@ -15,35 +15,53 @@ export interface BudgetLineState {
   status: BudgetLineStatus;
   /** Spending past a target. Spending with no target is not over one. */
   isOver: boolean;
-  /** Share of the target spent, for bars and sorting (capped by the caller); 100 when there is no target but some spending. */
+  /** Share of what is available spent, for bars and sorting (capped by the caller); 100 when there is no target but some spending. */
   percentUsed: number;
-  /** What to show for the share spent: a percentage, or "No target". */
+  /** What to show for the share spent: a percentage, "No target", or "None left" when overspending used it all up. */
   usedLabel: string;
 }
 
-/** Where one budget line stands. `elapsed` is the share of the month gone, 0 to 1. */
-export function budgetLineState(planned: number, actual: number, elapsed: number): BudgetLineState {
+export interface BudgetLineAmounts {
+  planned: number;
+  actual: number;
+  /** The target plus what rolled over (below zero after overspending); the target alone when absent. */
+  available?: number;
+}
+
+/**
+ * Where one budget line stands. `elapsed` is the share of the month gone, 0 to 1.
+ * The limit is what is available, so money rolled over counts before a line is over.
+ */
+export function budgetLineState({ planned, actual, available }: BudgetLineAmounts, elapsed: number): BudgetLineState {
   // Cents, so that float sums can't miss an exact match.
-  const plannedCents = Math.round(planned * 100);
+  const limitCents = Math.round((available ?? planned) * 100);
   const actualCents = Math.round(actual * 100);
-  const hasTarget = plannedCents > 0;
-  const percentUsed = hasTarget ? Math.round((actualCents / plannedCents) * 100) : actualCents > 0 ? 100 : 0;
-  const status = lineStatus(plannedCents, actualCents, percentUsed, elapsed);
+  const hasTarget = planned > 0 || limitCents !== 0;
+  const percentUsed = limitCents > 0 ? Math.round((actualCents / limitCents) * 100) : actualCents > 0 ? 100 : 0;
+  const status = lineStatus(hasTarget, limitCents, actualCents, percentUsed, elapsed);
   return {
     status,
     isOver: status === "OVER",
     percentUsed,
-    usedLabel: hasTarget ? formatPercent(percentUsed) : "No target",
+    usedLabel: !hasTarget ? "No target" : limitCents > 0 ? formatPercent(percentUsed) : "None left",
   };
 }
 
-function lineStatus(planned: number, actual: number, percentUsed: number, elapsed: number): BudgetLineStatus {
+function lineStatus(
+  hasTarget: boolean,
+  limit: number,
+  actual: number,
+  percentUsed: number,
+  elapsed: number
+): BudgetLineStatus {
   if (actual === 0) return "UNSPENT";
-  if (planned <= 0) return actual > 0 ? "NO_TARGET" : "ON_TRACK";
-  if (actual > planned) return "OVER";
-  if (actual === planned) return "ON_TARGET";
+  // Refunds outweighed spending: nothing was used.
+  if (actual < 0) return "ON_TRACK";
+  if (!hasTarget) return "NO_TARGET";
+  if (actual > limit) return "OVER";
+  if (actual === limit) return "ON_TARGET";
   // Near the limit only if spending is also running ahead of the month.
-  return percentUsed >= 80 && actual / planned > elapsed ? "WARNING" : "ON_TRACK";
+  return percentUsed >= 80 && actual / limit > elapsed ? "WARNING" : "ON_TRACK";
 }
 
 export interface MonthProgress {
