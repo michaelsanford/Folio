@@ -4,7 +4,8 @@ from datetime import date, datetime
 import pytest
 
 from app.core import clock
-from app.core.security import require_auth
+from app.core.config import settings
+from app.core.security import hash_password, require_auth
 from app.main import app
 from app.models.account import AccountType
 from app.models.app_user import AppUser
@@ -181,8 +182,10 @@ def test_the_figure_is_nowhere_else(mcp_env, db_session):
         assert NEEDLE not in response.text, (method, params)
 
 
-def test_an_mcp_token_cannot_call_the_endpoints(mcp_env):
+def test_an_mcp_token_cannot_call_the_endpoints(mcp_env, monkeypatch):
     client, token, _ = mcp_env
+    # Sign-in must be set up, or every token is refused before it is read.
+    monkeypatch.setattr(settings, "FOLIO_MASTER_PASSWORD_HASH", hash_password("room-test-only"))
     app.dependency_overrides.pop(require_auth)  # check the token for real
     headers = {"Authorization": f"Bearer {token}"}
     for method, path, extra in (
