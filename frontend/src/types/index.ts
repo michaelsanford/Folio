@@ -243,8 +243,30 @@ export interface TransactionSplit {
   category?: Category;
 }
 
+export interface TagRef {
+  id: string;
+  name: string;
+  color: string | null;
+}
+
+export interface Tag extends TagRef {
+  /** Only the transactions this person can see. */
+  transaction_count: number;
+}
+
+export interface Receipt {
+  id: string;
+  transaction_id: string;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  created_at: string;
+}
+
 export interface Transaction extends Attributed {
   id: string;
+  tags?: TagRef[];
+  receipt_count?: number;
   account_id: string;
   transfer_transaction_id?: string | null;
   statement_file_id?: string | null;
@@ -277,6 +299,7 @@ export interface TransactionCreateInput {
   assigned_member_id?: string | null;
   /** Must add up to ``amount``; leave out for one uncategorized split. */
   splits?: { category_id: string | null; amount: number; memo?: string | null }[];
+  tag_ids?: string[];
 }
 
 export type ClassificationTier = "EXPLICIT_RULE" | "USER_HISTORY" | "HEURISTIC" | "BEDROCK_AI" | "UNCLASSIFIED";

@@ -106,6 +106,39 @@ function RadioGrid<T extends string>({
   );
 }
 
+/** The twelve colours as a radio group; also used for tags. */
+export const ColorSwatches: React.FC<{ value: CategoryColor; onSelect: (color: CategoryColor) => void }> = ({
+  value,
+  onSelect,
+}) => (
+  <div className="flex flex-col gap-2">
+    <span className="text-sm text-sub">
+      Colour
+    </span>
+    <RadioGrid
+      label="Colour"
+      values={CATEGORY_COLORS}
+      value={value}
+      onSelect={onSelect}
+      optionLabel={(c) => CATEGORY_COLOR_LABELS[c]}
+      optionClass={(selected) =>
+        `size-11 md:size-9 inline-flex items-center justify-center rounded-full cursor-pointer ${
+          selected ? "ring-2 ring-[var(--accent-primary)] ring-offset-2 ring-offset-[var(--bg-surface)]" : ""
+        }`
+      }
+      renderOption={(c, selected) => (
+        <span
+          aria-hidden="true"
+          className="size-7 md:size-6 rounded-full inline-flex items-center justify-center"
+          style={{ backgroundColor: `var(--cat-${c})` }}
+        >
+          {selected ? <Check size={16} strokeWidth={2.5} className="text-[var(--bg-surface)]" /> : null}
+        </span>
+      )}
+    />
+  </div>
+);
+
 /**
  * Choosing a category's colour and icon, in its create and edit dialog. Twelve
  * swatches and the 46 category icons, each a radio group. The chosen swatch
@@ -120,32 +153,7 @@ export const CategoryStylePicker: React.FC<CategoryStylePickerProps> = ({
   className,
 }) => (
   <div className={`flex flex-col gap-4 ${className ?? ""}`}>
-    <div className="flex flex-col gap-2">
-      <span className="text-sm text-sub">
-        Colour
-      </span>
-      <RadioGrid
-        label="Colour"
-        values={CATEGORY_COLORS}
-        value={color}
-        onSelect={(c) => onChange({ color: c, icon })}
-        optionLabel={(c) => CATEGORY_COLOR_LABELS[c]}
-        optionClass={(selected) =>
-          `size-11 md:size-9 inline-flex items-center justify-center rounded-full cursor-pointer ${
-            selected ? "ring-2 ring-[var(--accent-primary)] ring-offset-2 ring-offset-[var(--bg-surface)]" : ""
-          }`
-        }
-        renderOption={(c, selected) => (
-          <span
-            aria-hidden="true"
-            className="size-7 md:size-6 rounded-full inline-flex items-center justify-center"
-            style={{ backgroundColor: `var(--cat-${c})` }}
-          >
-            {selected ? <Check size={16} strokeWidth={2.5} className="text-[var(--bg-surface)]" /> : null}
-          </span>
-        )}
-      />
-    </div>
+    <ColorSwatches value={color} onSelect={(c) => onChange({ color: c, icon })} />
     <div className="flex flex-col gap-2">
       <span className="text-sm text-sub">Icon</span>
       <RadioGrid

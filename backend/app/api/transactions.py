@@ -7,9 +7,11 @@ from sqlalchemy import asc, desc, func, or_, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.core.database import get_db
+from app.core.household import current_household_id
 from app.core.money import to_cents
 from app.core.period_lock import open_period
 from app.models.category import Category
+from app.models.tag import TransactionTag
 from app.models.transaction import Transaction, TransactionSplit, TransactionStatus
 from app.schemas.transaction import (
     BatchCategorizeRequest,
@@ -19,6 +21,7 @@ from app.schemas.transaction import (
     TransactionUpdate,
     TransferLinkRequest,
 )
+from app.services import tags
 from app.services.ledger import transactions as ledger
 from app.services.ledger.search import MAX_CENTS, like_pattern, parse_amount_search
 from app.services.ledger.transactions import LedgerError
@@ -27,6 +30,8 @@ router = APIRouter(prefix="/transactions", tags=["Transactions"])
 
 # Selected transactions categorized per database transaction.
 CATEGORIZE_BATCH = 500
+# Rows one slice may change, under the database's limit of 3,000.
+CATEGORIZE_ROWS = 2000
 
 # Public sort keys -> columns. ``amount`` is a Python property over
 # ``amount_cents``; ordering by the property raised instead of sorting.
@@ -49,6 +54,11 @@ def _ledger_errors() -> Iterator[None]:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
 
+def _labelled(db: Session, txn: Transaction) -> Transaction:
+    tags.attach_labels(db, [txn])
+    return txn
+
+
 @router.get("", response_model=TransactionListResponse)
 def list_transactions(
     account_id: str | None = None,
@@ -63,6 +73,7 @@ def list_transactions(
     max_amount: float | None = None,
     min_size: float | None = Query(None, ge=0, allow_inf_nan=False),
     max_size: float | None = Query(None, ge=0, allow_inf_nan=False),
+    tag_id: str | None = None,
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
     sort_by: str = Query("transaction_date", pattern="^(transaction_date|amount|normalized_payee|raw_payee)$"),
@@ -83,11 +94,13 @@ def list_transactions(
         max_amount=max_amount,
         min_size=min_size,
         max_size=max_size,
+        tag_id=tag_id,
         sort_by=sort_by,
         sort_order=sort_order,
         offset=(page - 1) * page_size,
         limit=page_size,
     )
+    tags.attach_labels(db, items)
 
     return TransactionListResponse(
         items=items,
@@ -117,6 +130,19 @@ def search_condition(search: str):
     return or_(*matches)
 
 
+def tag_condition(db: Session, tag_id: str):
+    """Carries the tag."""
+    return (
+        select(TransactionTag.id)
+        .where(
+            TransactionTag.household_id == current_household_id(db),
+            TransactionTag.transaction_id == Transaction.id,
+            TransactionTag.tag_id == tag_id,
+        )
+        .exists()
+    )
+
+
 def query_transactions(
     db: Session,
     *,
@@ -136,6 +162,7 @@ def query_transactions(
     limit: int,
     min_size: float | None = None,
     max_size: float | None = None,
+    tag_id: str | None = None,
 ) -> tuple[list[Transaction], int]:
     """One slice of the filtered, sorted ledger and the total number of matches."""
     query = (
@@ -199,6 +226,9 @@ def query_transactions(
         high = to_cents(min(max_size, MAX_CENTS / 100))
         query = query.filter(Transaction.amount_cents.between(-high, high))
 
+    if tag_id:
+        query = query.filter(tag_condition(db, tag_id))
+
     if search:
         query = query.filter(search_condition(search))
 
@@ -218,7 +248,7 @@ def query_transactions(
 @router.post("", response_model=TransactionResponse, status_code=status.HTTP_201_CREATED)
 def create_transaction(txn_in: TransactionCreate, db: Session = Depends(get_db)):
     with _ledger_errors():
-        return ledger.create_transaction(db, txn_in)
+        return _labelled(db, ledger.create_transaction(db, txn_in))
 
 
 @router.get("/{transaction_id}", response_model=TransactionResponse)
@@ -231,14 +261,16 @@ def get_transaction(transaction_id: str, db: Session = Depends(get_db)):
     )
     if not txn:
         raise HTTPException(status_code=404, detail="Transaction not found")
-    return txn
+    return _labelled(db, txn)
 
 
 @router.get("/{transaction_id}/transfer-candidates", response_model=list[TransactionResponse])
 def list_transfer_candidates(transaction_id: str, db: Session = Depends(get_db)):
     """Transactions that could be the other side of this one, closest date first."""
     with _ledger_errors():
-        return ledger.transfer_candidates(db, transaction_id)
+        found = ledger.transfer_candidates(db, transaction_id)
+    tags.attach_labels(db, found)
+    return found
 
 
 @router.put("/{transaction_id}", response_model=TransactionResponse)
@@ -248,7 +280,7 @@ def update_transaction(
     db: Session = Depends(get_db),
 ):
     with _ledger_errors():
-        return ledger.update_transaction(db, transaction_id, txn_in)
+        return _labelled(db, ledger.update_transaction(db, transaction_id, txn_in))
 
 
 @router.delete("/{transaction_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -261,22 +293,32 @@ def delete_transaction(transaction_id: str, db: Session = Depends(get_db)):
 @router.post("/batch-categorize", status_code=status.HTTP_200_OK)
 def batch_categorize(req: BatchCategorizeRequest, db: Session = Depends(get_db)):
     """
-    Applies category and optional payee override to multiple transactions in one batch.
+    Applies a category, payee override and tags to multiple transactions in one batch.
     Optionally creates a new categorization rule for future imports.
     """
     from app.services.categorization.rule_learning import auto_learn_rules_bulk
 
-    category = db.query(Category).filter(Category.id == req.category_id).first()
-    if not category:
-        raise HTTPException(status_code=404, detail="Category not found")
+    if req.category_id is None and not (req.add_tag_ids or req.remove_tag_ids):
+        raise HTTPException(status_code=422, detail="Choose a category or tags to change.")
+    if req.category_id is not None:
+        category = db.query(Category).filter(Category.id == req.category_id).first()
+        if not category:
+            raise HTTPException(status_code=404, detail="Category not found")
+    add = tags.require_tags(db, req.add_tag_ids)
+    remove = tags.require_tags(db, req.remove_tag_ids)
+    if set(add) & set(remove):
+        raise HTTPException(status_code=422, detail="A tag can't be added and removed at once.")
 
     # One transaction per slice: a slice changes a row, its split and at most one
     # learned rule, which stays under the database's limit on changed rows.
     # Running it again after a failure part-way finishes the job.
     ids = list(dict.fromkeys(req.transaction_ids))
+    tags.refuse_over_limit(db, ids, add, remove)
+    # Each tag is one more row per transaction.
+    size = min(CATEGORIZE_BATCH, CATEGORIZE_ROWS // (3 + len(add) + len(remove)))
     updated = 0
-    for start in range(0, len(ids), CATEGORIZE_BATCH):
-        updated += _categorize(db, req, ids[start : start + CATEGORIZE_BATCH], auto_learn_rules_bulk)
+    for start in range(0, len(ids), size):
+        updated += _categorize(db, req, ids[start : start + size], auto_learn_rules_bulk)
     return {"updated_count": updated}
 
 
@@ -298,6 +340,8 @@ def _categorize(db: Session, req: BatchCategorizeRequest, ids: list[str], learn)
             txn.normalized_payee = req.normalized_payee
 
         # Update or create primary split
+        if req.category_id is None:
+            continue
         if txn.splits:
             txn.splits[0].category_id = req.category_id
         else:
@@ -315,6 +359,13 @@ def _categorize(db: Session, req: BatchCategorizeRequest, ids: list[str], learn)
             txn.account_id,
         )
 
+    if req.add_tag_ids or req.remove_tag_ids:
+        tags.change_tags(
+            db,
+            [txn.id for txn in transactions],
+            add=list(dict.fromkeys(req.add_tag_ids)),
+            remove=list(dict.fromkeys(req.remove_tag_ids)),
+        )
     learn(db, learned)
     db.commit()
     return len(transactions)
@@ -327,11 +378,11 @@ def link_transfer_pair(req: TransferLinkRequest, db: Session = Depends(get_db)):
     Any earlier pairing of either transaction is undone first.
     """
     with _ledger_errors():
-        return ledger.link_transfer(db, req.source_transaction_id, req.target_transaction_id)
+        return _labelled(db, ledger.link_transfer(db, req.source_transaction_id, req.target_transaction_id))
 
 
 @router.delete("/{transaction_id}/transfer-link", response_model=TransactionResponse)
 def unlink_transfer_pair(transaction_id: str, db: Session = Depends(get_db)):
     """Undoes a transfer pairing on both sides."""
     with _ledger_errors():
-        return ledger.unlink_transfer(db, transaction_id)
+        return _labelled(db, ledger.unlink_transfer(db, transaction_id))

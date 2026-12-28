@@ -598,6 +598,7 @@ function AppContent() {
                   householdMembers={householdMembers}
                   onDataModified={refreshAfterLedgerEdit}
                   demoDataAvailable={demoDataAvailable}
+                  maxUploadMb={limits.max_upload_mb}
                 />
               )}
 

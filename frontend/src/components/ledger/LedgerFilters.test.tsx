@@ -72,6 +72,10 @@ afterEach(() => {
   clearSession();
 });
 
+beforeEach(() => {
+  vi.spyOn(api, "getTags").mockResolvedValue([]);
+});
+
 describe("Filters in the address", () => {
   it("opens an address already filtered and sorted, with one request", async () => {
     const list = mockList();

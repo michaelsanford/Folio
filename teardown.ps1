@@ -27,15 +27,18 @@
       never selected by -DeleteAll or -Force.
     - The backup vault is deleted (with its recovery points) only together with the database.
 
-    Archive bucket safety rules:
+    Archive bucket safety rules (the bucket holds closed-year archives and transaction receipts):
     - Before an archive bucket is emptied, the vault (database/folio.db.zst, or the plain
       database/folio.db of older releases) is downloaded to
       Folio-backups\folio-vault-backup-<bucket>-<yyyyMMdd-HHmmss>.db.zst (or .db) in your home
-      directory, and closed-year archives (archives/) to
-      Folio-backups\folio-vault-backup-<bucket>-<yyyyMMdd-HHmmss>-archives\. If that
-      download fails the bucket is preserved, even with -Force. Use -SkipVaultBackup to skip
-      the download deliberately. Releases that kept the database itself in S3 left
-      database/folio.db.zst there; it is downloaded too when present.
+      directory, closed-year archives (archives/) to
+      Folio-backups\folio-vault-backup-<bucket>-<yyyyMMdd-HHmmss>-archives\, and receipts
+      (receipts/) to Folio-backups\folio-vault-backup-<bucket>-<yyyyMMdd-HHmmss>-receipts\.
+      The database export does not contain the receipt files, so this download is the only copy
+      once the bucket is gone. If any of these downloads fails the bucket is preserved, even
+      with -Force. Use -SkipVaultBackup to skip the downloads deliberately. Releases that kept
+      the database itself in S3 left database/folio.db.zst there; it is downloaded too when
+      present.
     - Deleting an archive bucket requires typing its exact name, including with -DeleteAll. Only
       -Force skips the typed confirmation.
     - A bucket the stack reused through ExistingVaultBucketName is never selected by -DeleteAll
@@ -73,7 +76,8 @@
     preserves the bucket).
 
 .PARAMETER SkipVaultBackup
-    Do not export the database or download the archive bucket before deleting them.
+    Do not export the database or download the bucket's archives and receipts before deleting
+    them.
 
 .EXAMPLE
     .\teardown.ps1 -Region ca-central-1 -StackName Folio-QA
@@ -94,7 +98,7 @@ param (
     [switch]$DeleteAll,
     # Skip all confirmation prompts and delete the stack and all stack-associated retained resources.
     [switch]$Force,
-    # Do not export the database or download archives before deleting them.
+    # Do not export the database or download archives and receipts before deleting them.
     [switch]$SkipVaultBackup
 )
 
@@ -207,29 +211,52 @@ function Backup-VaultDatabase {
     return [pscustomobject]@{ Ok = $true; Path = $path; Note = "$expectedLength bytes" }
 }
 
-function Backup-VaultArchives {
-    # Downloads closed-year archives (archives/). Returns Ok=$false (bucket must be preserved)
-    # on any failure.
-    param ([string]$BucketName)
+function Get-BucketObjectCount {
+    # Counts the current objects under a prefix. One list-objects-v2 call returns at most 1,000,
+    # so every page is read. Returns Ok=$false if any page cannot be listed.
+    param ([string]$BucketName, [string]$Prefix)
 
-    $list = Invoke-Aws -Arguments @("s3api", "list-objects-v2", "--bucket", $BucketName, "--prefix", "archives/", "--query", "KeyCount", "--output", "text") -AllowFailure
-    if ($list.ExitCode -ne 0) {
-        return [pscustomobject]@{ Ok = $false; Path = $null; Note = "list-objects failed: $($list.Output)" }
-    }
     $count = 0
-    [void][int]::TryParse("$($list.Output)".Trim(), [ref]$count)
-    if ($count -eq 0) {
-        return [pscustomobject]@{ Ok = $true; Path = $null; Note = "no closed-year archives" }
+    $token = $null
+    do {
+        $cmd = @("s3api", "list-objects-v2", "--bucket", $BucketName, "--prefix", $Prefix, "--max-keys", "1000", "--output", "json")
+        if ($token) { $cmd += @("--continuation-token", $token) }
+        $res = Invoke-Aws -Arguments $cmd -AllowFailure
+        if ($res.ExitCode -ne 0) {
+            return [pscustomobject]@{ Ok = $false; Count = 0; Note = "list-objects failed: $($res.Output)" }
+        }
+        if (-not $res.Output.Trim()) { break }
+        $page = $res.Output | ConvertFrom-Json
+        # Folder placeholders (keys ending in "/") are never downloaded as files.
+        $count += @($page.Contents | Where-Object { $_.Key -and -not $_.Key.EndsWith("/") }).Count
+        $token = if ($page.IsTruncated -eq $true) { $page.NextContinuationToken } else { $null }
+    } while ($token)
+
+    return [pscustomobject]@{ Ok = $true; Count = $count; Note = "" }
+}
+
+function Backup-VaultPrefix {
+    # Downloads everything under archives/ (closed-year archives) or receipts/ (transaction
+    # receipts). Returns Ok=$false (bucket must be preserved) on any failure.
+    param ([string]$BucketName, [string]$Prefix)
+
+    $name = $Prefix.TrimEnd("/")
+    $list = Get-BucketObjectCount -BucketName $BucketName -Prefix $Prefix
+    if (-not $list.Ok) {
+        return [pscustomobject]@{ Ok = $false; Path = $null; Note = $list.Note }
+    }
+    if ($list.Count -eq 0) {
+        return [pscustomobject]@{ Ok = $true; Path = $null; Note = "nothing under $Prefix" }
     }
 
     $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
-    $folder = Join-Path (Get-BackupDirectory) "folio-vault-backup-$BucketName-$stamp-archives"
-    $sync = Invoke-Aws -Arguments @("s3", "sync", "s3://$BucketName/archives/", $folder, "--only-show-errors") -AllowFailure
-    $saved = if (Test-Path $folder) { @(Get-ChildItem -Path $folder -Recurse -File).Count } else { 0 }
-    if ($sync.ExitCode -ne 0 -or $saved -lt $count) {
-        return [pscustomobject]@{ Ok = $false; Path = $null; Note = "archive download failed ($saved of $count): $($sync.Output)" }
+    $folder = Join-Path (Get-BackupDirectory) "folio-vault-backup-$BucketName-$stamp-$name"
+    $sync = Invoke-Aws -Arguments @("s3", "sync", "s3://$BucketName/$Prefix", $folder, "--only-show-errors") -AllowFailure
+    $saved = if (Test-Path $folder) { @(Get-ChildItem -Path $folder -Recurse -File -Force).Count } else { 0 }
+    if ($sync.ExitCode -ne 0 -or $saved -lt $list.Count) {
+        return [pscustomobject]@{ Ok = $false; Path = $null; Note = "download of $Prefix failed ($saved of $($list.Count)): $($sync.Output)" }
     }
-    return [pscustomobject]@{ Ok = $true; Path = $folder; Note = "$saved archive file(s)" }
+    return [pscustomobject]@{ Ok = $true; Path = $folder; Note = "$saved file(s) from $Prefix" }
 }
 
 function Backup-FolioDatabase {
@@ -1099,17 +1126,22 @@ foreach ($b in $bucketsToDelete) {
         } else {
             Write-Host "  Nothing to back up: $($backup.Note)." -ForegroundColor DarkYellow
         }
-        $archives = Backup-VaultArchives -BucketName $b.Name
-        if (-not $archives.Ok) {
-            Write-Host "  Archive backup FAILED ($($archives.Note)). Preserving vault bucket '$($b.Name)'." -ForegroundColor Red
-            $failedItems += "S3 vault bucket $($b.Name) preserved: archive backup failed"
-            $skippedBuckets += $b.Name
-            continue
+        $downloadFailed = $false
+        foreach ($prefix in @("archives/", "receipts/")) {
+            $copy = Backup-VaultPrefix -BucketName $b.Name -Prefix $prefix
+            if (-not $copy.Ok) {
+                Write-Host "  Backup of $prefix FAILED ($($copy.Note)). Preserving vault bucket '$($b.Name)'." -ForegroundColor Red
+                $failedItems += "S3 vault bucket $($b.Name) preserved: backup of $prefix failed"
+                $skippedBuckets += $b.Name
+                $downloadFailed = $true
+                break
+            }
+            if ($copy.Path) {
+                Write-Host "  Saved $($copy.Path) ($($copy.Note))." -ForegroundColor Green
+                $backupFiles += $copy.Path
+            }
         }
-        if ($archives.Path) {
-            Write-Host "  Saved $($archives.Path) ($($archives.Note))." -ForegroundColor Green
-            $backupFiles += $archives.Path
-        }
+        if ($downloadFailed) { continue }
     }
     Write-Host "Emptying all versions and deleting S3 vault '$($b.Name)'..." -ForegroundColor Gray
     Remove-VersionedS3Bucket -BucketName $b.Name

@@ -16,12 +16,14 @@ from app.api.transactions import (
     link_transfer_pair as api_link_transfer,
     query_transactions,
     search_condition,
+    tag_condition,
     unlink_transfer_pair as api_unlink_transfer,
     update_transaction as api_update_transaction,
 )
 from app.core.money import from_cents, to_cents
 from app.core.period_lock import PeriodClosedError, locked_before
 from app.mcp.context import mcp_db_session, run_mcp_tool, serialize_value
+from app.mcp.tools.tags import resolve_tags
 from app.models.transaction import Transaction, TransactionSplit, TransactionStatus
 from app.schemas.transaction import (
     BatchCategorizeRequest,
@@ -31,6 +33,7 @@ from app.schemas.transaction import (
     TransactionUpdate,
     TransferLinkRequest,
 )
+from app.services import receipts, tags as tag_service
 from app.services.categorization.transfer_matcher import link_offsetting_transfers
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
@@ -52,7 +55,7 @@ def _parse_dt(value: str | None) -> datetime | None:
 def register_transaction_tools(mcp: MCPServer) -> None:
     @mcp.tool(
         name="search_transactions",
-        description="Search and filter visible ledger transactions with pagination and matching sum. Expenses are negative, income is positive.",
+        description="Search and filter visible ledger transactions with pagination and matching sum. Expenses are negative, income is positive. tag is a tag name or id.",
         annotations=READ_ONLY,
     )
     def search_transactions(
@@ -65,6 +68,7 @@ def register_transaction_tools(mcp: MCPServer) -> None:
         uncategorized_only: bool | None = None,
         min_amount: float | None = None,
         max_amount: float | None = None,
+        tag: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> dict[str, Any]:
@@ -76,6 +80,8 @@ def register_transaction_tools(mcp: MCPServer) -> None:
                 end_dt = _parse_dt(end_date)
                 if end_date and len(end_date.strip()) == 10 and end_dt is not None:
                     end_dt = end_dt.replace(hour=23, minute=59, second=59)
+
+                tag_id = resolve_tags(db, [tag])[0] if tag else None
 
                 rows, total = query_transactions(
                     db,
@@ -89,6 +95,7 @@ def register_transaction_tools(mcp: MCPServer) -> None:
                     is_uncategorized=True if uncategorized_only else None,
                     min_amount=min_amount,
                     max_amount=max_amount,
+                    tag_id=tag_id,
                     sort_by="transaction_date",
                     sort_order="desc",
                     offset=start_row,
@@ -130,10 +137,13 @@ def register_transaction_tools(mcp: MCPServer) -> None:
                     sum_q = sum_q.filter(Transaction.amount_cents >= to_cents(min_amount))
                 if max_amount is not None:
                     sum_q = sum_q.filter(Transaction.amount_cents <= to_cents(max_amount))
+                if tag_id:
+                    sum_q = sum_q.filter(tag_condition(db, tag_id))
                 if search:
                     sum_q = sum_q.filter(search_condition(search))
                 matching_sum_cents = int(sum_q.scalar() or 0)
 
+                tag_service.attach_labels(db, rows)
                 items = serialize_value(rows, schema=TransactionResponse)
                 return {
                     "items": items,
@@ -150,19 +160,27 @@ def register_transaction_tools(mcp: MCPServer) -> None:
 
     @mcp.tool(
         name="get_transaction",
-        description="Get a single transaction and its splits by ID.",
+        description="Get a single transaction, its splits, tags and the names, types and sizes of its receipts by ID.",
         annotations=READ_ONLY,
     )
     def get_transaction(transaction_id: str) -> dict[str, Any]:
         def work():
             with mcp_db_session() as (db, _principal):
-                return serialize_value(api_get_transaction(transaction_id=transaction_id, db=db), schema=TransactionResponse)
+                found = serialize_value(
+                    api_get_transaction(transaction_id=transaction_id, db=db), schema=TransactionResponse
+                )
+                # What is attached, never the files themselves.
+                found["receipts"] = [
+                    {"filename": r.filename, "type": r.content_type, "size": r.size_bytes}
+                    for r in receipts.list_for(db, transaction_id)
+                ]
+                return found
 
         return run_mcp_tool(work)
 
     @mcp.tool(
         name="create_transaction",
-        description="Create a transaction (single or multi-split). Expenses are negative amounts, income is positive. Blocked in closed years. Requires mcp:write.",
+        description="Create a transaction (single or multi-split). Expenses are negative amounts, income is positive. Blocked in closed years. tags are names or ids; unknown names are refused unless create_missing_tags=true. Requires mcp:write.",
         annotations=WRITE_SAFE,
     )
     def create_transaction(
@@ -177,6 +195,8 @@ def register_transaction_tools(mcp: MCPServer) -> None:
         assigned_member_id: str | None = None,
         category_id: str | None = None,
         splits: list[dict[str, Any]] | None = None,
+        tags: list[str] | None = None,
+        create_missing_tags: bool = False,
     ) -> dict[str, Any]:
         def work():
             with mcp_db_session(write=True) as (db, _principal):
@@ -200,6 +220,7 @@ def register_transaction_tools(mcp: MCPServer) -> None:
                     notes=notes,
                     assigned_member_id=assigned_member_id,
                     splits=split_models,
+                    tag_ids=None if tags is None else resolve_tags(db, tags, create_missing=create_missing_tags),
                 )
                 return serialize_value(api_create_transaction(txn_in=payload, db=db), schema=TransactionResponse)
 
@@ -207,7 +228,7 @@ def register_transaction_tools(mcp: MCPServer) -> None:
 
     @mcp.tool(
         name="update_transaction",
-        description="Update fields or splits on an existing transaction. Blocked in closed years. Requires mcp:write.",
+        description="Update fields, splits or tags on an existing transaction. Blocked in closed years. tags (names or ids) replaces every tag, [] removes them; unknown names are refused unless create_missing_tags=true. Requires mcp:write.",
         annotations=WRITE_OVERWRITES,
     )
     def update_transaction(
@@ -221,6 +242,8 @@ def register_transaction_tools(mcp: MCPServer) -> None:
         notes: str | None = None,
         assigned_member_id: str | None = None,
         splits: list[dict[str, Any]] | None = None,
+        tags: list[str] | None = None,
+        create_missing_tags: bool = False,
     ) -> dict[str, Any]:
         def work():
             with mcp_db_session(write=True) as (db, _principal):
@@ -243,6 +266,8 @@ def register_transaction_tools(mcp: MCPServer) -> None:
                     fields["assigned_member_id"] = assigned_member_id
                 if splits is not None:
                     fields["splits"] = [TransactionSplitCreate(**s) for s in splits]
+                if tags is not None:
+                    fields["tag_ids"] = resolve_tags(db, tags, create_missing=create_missing_tags)
                 return serialize_value(
                     api_update_transaction(
                         transaction_id=transaction_id,

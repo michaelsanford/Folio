@@ -145,6 +145,7 @@ if ($Clean) {
     if ($LASTEXITCODE -ne 0) { throw "-Clean could not wipe the database. Nothing was wiped." }
     Remove-Item -Force -Recurse (Join-Path $DataPath "uploads\*") -ErrorAction SilentlyContinue
     Remove-Item -Force -Recurse (Join-Path $DataPath "archives") -ErrorAction SilentlyContinue
+    Remove-Item -Force -Recurse (Join-Path $DataPath "receipts") -ErrorAction SilentlyContinue
 
     Write-Host "Database wiped. A clean database will be initialized on boot." -ForegroundColor Green
     Write-Host "Your master passphrase is configuration, not data, and is unaffected." -ForegroundColor Gray

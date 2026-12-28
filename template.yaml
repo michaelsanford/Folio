@@ -94,9 +94,9 @@ Parameters:
     Default: ''
     Description: >-
       Optional name of an existing S3 bucket to reuse for closed-year archives
-      (for example, a bucket retained from an earlier stack). When set,
-      CloudFormation skips creating FolioStorageVault (and its bucket policy)
-      and connects Lambda to this bucket instead.
+      and receipts (for example, a bucket retained from an earlier stack). When
+      set, CloudFormation skips creating FolioStorageVault (with its lifecycle
+      rules and bucket policy) and connects Lambda to this bucket instead.
 
   EnableCognito:
     Type: String
@@ -183,7 +183,8 @@ Resources:
         - Key: Name
           Value: !Sub 'folio-${EnvironmentName}'
 
-  # Private S3 bucket for closed-year archives
+  # Private S3 bucket for closed-year archives (archives/) and transaction
+  # receipts (receipts/).
   FolioStorageVault:
     Type: AWS::S3::Bucket
     Condition: CreateVaultBucket
@@ -225,6 +226,13 @@ Resources:
             ExpirationInDays: 7
             NoncurrentVersionExpiration:
               NoncurrentDays: 1
+          # A deleted receipt stays recoverable as an old version for 30 days,
+          # then is gone for good. Current receipts never expire.
+          - Id: ExpireDeletedReceipts
+            Status: Enabled
+            Prefix: receipts/
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 30
           - Id: CleanUpIncompleteUploadsAndDeleteMarkers
             Status: Enabled
             AbortIncompleteMultipartUpload:
@@ -738,7 +746,7 @@ Resources:
           # Function URL requests are capped at 6 MB and multipart bodies are
           # base64-encoded in the event (+~33%), so 4 MB is the safe ceiling.
           FOLIO_MAX_UPLOAD_MB: "4"
-          # Closed-year archives.
+          # Closed-year archives and receipts.
           S3_BUCKET_NAME: !If [CreateVaultBucket, !Ref FolioStorageVault, !Ref ExistingVaultBucketName]
           FOLIO_SESSION_SECRET_ARN: !Ref FolioSessionSecret
           FOLIO_ORIGIN_SECRET_ARN: !Ref FolioOriginSecret
@@ -794,6 +802,17 @@ Resources:
                 - 's3:AbortMultipartUpload'
               Resource: !Sub
                 - 'arn:${AWS::Partition}:s3:::${Bucket}/archives/*'
+                - Bucket: !If [CreateVaultBucket, !Ref FolioStorageVault, !Ref ExistingVaultBucketName]
+            # Receipt photos and PDFs, served only through the app. No
+            # ListBucket: the database records which objects exist.
+            - Sid: ReceiptReadWriteDelete
+              Effect: Allow
+              Action:
+                - 's3:GetObject'
+                - 's3:PutObject'
+                - 's3:DeleteObject'
+              Resource: !Sub
+                - 'arn:${AWS::Partition}:s3:::${Bucket}/receipts/*'
                 - Bucket: !If [CreateVaultBucket, !Ref FolioStorageVault, !Ref ExistingVaultBucketName]
             - Sid: ReadAppSecrets
               Effect: Allow
@@ -1205,9 +1224,9 @@ Outputs:
     Value: !Ref FolioUserPoolClient
 
   S3VaultBucket:
-    Description: S3 bucket for closed-year archives
+    Description: S3 bucket for closed-year archives and receipts
     Value: !If [CreateVaultBucket, !Ref FolioStorageVault, !Ref ExistingVaultBucketName]
 
   VaultBucketReused:
-    Description: '"true" when the stack reuses an existing archive bucket (ExistingVaultBucketName); teardown.ps1 never bulk-deletes it'
+    Description: '"true" when the stack reuses an existing bucket (ExistingVaultBucketName); teardown.ps1 never bulk-deletes it'
     Value: !If [CreateVaultBucket, 'false', 'true']

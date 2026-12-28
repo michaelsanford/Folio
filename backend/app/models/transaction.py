@@ -48,6 +48,10 @@ class Transaction(AttributedMixin, Base):
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc), nullable=False)
 
+    # Not columns: services/tags.attach_labels fills them for responses.
+    tags = ()
+    receipt_count = 0
+
     # Relationships
     account = relationship("Account", back_populates="transactions")
     assigned_member = relationship("HouseholdMember", back_populates="transactions")

@@ -125,6 +125,11 @@ afterEach(() => {
   window.history.replaceState(null, "", "/?view=ledger");
 });
 
+beforeEach(() => {
+  vi.spyOn(api, "getTags").mockResolvedValue([]);
+  vi.spyOn(api, "getReceipts").mockResolvedValue([]);
+});
+
 describe("An empty ledger", () => {
   it.each([true, false])("offers the sample data only where it can be loaded (%s)", async (available) => {
     vi.spyOn(api, "getTransactions").mockResolvedValue({ items: [], total: 0, page: 1, page_size: 50 });

@@ -3,7 +3,7 @@
 Closing year Y (``period_closures``) locks every transaction dated before
 Jan 1 of Y+1: the books are closed *through* Dec 31 of the latest open
 closure. A ``before_flush`` listener refuses any new, changed or deleted
-transaction (or split of one) on a locked date, wherever it comes from, with
+transaction (or split, tag or receipt of one) on a locked date, wherever it comes from, with
 ``PeriodClosedError`` (409 ``period_closed``).
 
 Bulk paths (applying rules, auto-classification, transfer matching, imports)
@@ -26,7 +26,10 @@ from sqlalchemy import event, func, inspect, select, true
 from sqlalchemy.orm import ORMExecuteState, Session
 
 from app.core.clock import household_zone
+from app.core.visibility import unrestricted
 from app.models.period_closure import PeriodClosure
+from app.models.receipt import Receipt
+from app.models.tag import TransactionTag
 from app.models.transaction import Transaction, TransactionSplit
 
 
@@ -49,6 +52,10 @@ class TransferPartnerClosedError(PeriodClosedError):
 
 
 _CLOSED_THROUGH = select(func.max(PeriodClosure.year)).where(PeriodClosure.reopened_at.is_(None))
+
+# A transaction, and what is locked along with it.
+_PARTS = (TransactionSplit, TransactionTag, Receipt)
+_LOCKED = (Transaction, *_PARTS)
 
 # How long a commit that passed its last check is given to land.
 SETTLE_SECONDS = 2.0
@@ -98,7 +105,7 @@ def _forget_boundary(session: Session) -> None:
 @event.listens_for(Session, "do_orm_execute")
 def _note_bulk_writes(state: ORMExecuteState) -> None:
     mapper = state.bind_mapper
-    if (state.is_update or state.is_delete) and mapper is not None and mapper.class_ in (Transaction, TransactionSplit):
+    if (state.is_update or state.is_delete) and mapper is not None and mapper.class_ in _LOCKED:
         locked_before(state.session)
         state.session.info[_WROTE_KEY] = True
 
@@ -146,11 +153,13 @@ def _naive(value) -> datetime | None:
     return datetime(value.year, value.month, value.day)
 
 
-def _parent(session: Session, split: TransactionSplit) -> Transaction | None:
-    parent = split.__dict__.get("transaction")
-    if parent is None and split.transaction_id:
-        with session.no_autoflush:
-            parent = session.get(Transaction, split.transaction_id)
+def _parent(session: Session, part) -> Transaction | None:
+    """The transaction a split, tag link or receipt belongs to."""
+    parent = part.__dict__.get("transaction")
+    if parent is None and part.transaction_id:
+        # The lock holds whoever is signed in.
+        with session.no_autoflush, unrestricted():
+            parent = session.get(Transaction, part.transaction_id)
     return parent
 
 
@@ -159,7 +168,7 @@ def _refuse_changes_in_closed_years(session: Session, flush_context, instances) 
     touched = [
         obj
         for obj in (*session.new, *session.dirty, *session.deleted)
-        if isinstance(obj, (Transaction, TransactionSplit))
+        if isinstance(obj, _LOCKED)
     ]
     if not touched:
         return

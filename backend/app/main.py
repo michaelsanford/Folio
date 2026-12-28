@@ -25,6 +25,7 @@ configure_logging()
 from app.core.database import SessionLocal, get_db  # noqa: E402
 from app.core.db_retry import DbRetryMiddleware, is_write_conflict, write_conflict_response  # noqa: E402
 from app.core.household import current_household_id  # noqa: E402
+from app.core.receipt_store import ReceiptFileMissingError, ReceiptStorageError  # noqa: E402
 from app.core.migrations import run_migrations  # noqa: E402
 from app.core.security import (  # noqa: E402
     ORIGIN_FORBIDDEN_DETAIL,
@@ -55,6 +56,9 @@ from app.api.preferences import router as preferences_router  # noqa: E402
 from app.api.passkeys import router as passkeys_router  # noqa: E402
 from app.api.people import router as people_router  # noqa: E402
 from app.api.periods import router as periods_router  # noqa: E402
+from app.api.receipts import router as receipts_router  # noqa: E402
+from app.api.tags import router as tags_router  # noqa: E402
+from app.services.tags import TagError  # noqa: E402
 from app.core.period_lock import PeriodClosedError  # noqa: E402 - also registers the lock listener
 from app.core.closed_accounts import CLOSED_CODE, AccountClosedError  # noqa: E402 - also registers its listener
 
@@ -184,6 +188,21 @@ async def handle_account_closed(request: Request, exc: AccountClosedError):
     return JSONResponse(status_code=409, content={"detail": {"code": CLOSED_CODE, "message": str(exc)}})
 
 
+@app.exception_handler(TagError)
+async def handle_tag_error(request: Request, exc: TagError):
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+
+
+@app.exception_handler(ReceiptStorageError)
+async def handle_receipt_storage(request: Request, exc: ReceiptStorageError):
+    logger.warning("Receipt storage failed on %s", request.url.path, exc_info=exc)
+    missing = isinstance(exc, ReceiptFileMissingError)
+    message = "This file couldn't be found or read." if missing else "Receipts aren't available right now. Please try again."
+    return JSONResponse(
+        status_code=503, content={"detail": {"code": "receipts_unavailable", "message": message}}
+    )
+
+
 @app.exception_handler(Exception)
 async def handle_unhandled_exception(request: Request, exc: Exception):
     """Log every unhandled error once, with its traceback; never leak details."""
@@ -217,8 +236,8 @@ class SecurityHeadersMiddleware:
     """Set the security headers from core/security_headers on every response.
 
     Pure ASGI and added outside the origin gate and CORS, so their own 403 and
-    preflight responses carry the headers too. Cache-Control is set on /api/*
-    only when the route did not set its own.
+    preflight responses carry the headers too. Cache-Control and the
+    Content-Security-Policy are set only when the route did not set its own.
     """
 
     def __init__(self, app):
@@ -235,7 +254,8 @@ class SecurityHeadersMiddleware:
                 message["headers"] = list(message.get("headers", []))
                 headers = MutableHeaders(scope=message)
                 for name, value in values.items():
-                    if name == "Cache-Control" and "cache-control" in headers:
+                    # A route may set its own caching, or a stricter policy (receipt files).
+                    if name in ("Cache-Control", "Content-Security-Policy") and name in headers:
                         continue
                     headers[name] = value
             await send(message)
@@ -403,6 +423,8 @@ app.include_router(preferences_router, prefix=settings.API_V1_STR, dependencies=
 app.include_router(passkeys_router, prefix=settings.API_V1_STR, dependencies=[Depends(authorize)])
 app.include_router(people_router, prefix=settings.API_V1_STR, dependencies=[Depends(authorize)])
 app.include_router(periods_router, prefix=settings.API_V1_STR, dependencies=[Depends(authorize)])
+app.include_router(tags_router, prefix=settings.API_V1_STR, dependencies=[Depends(authorize)])
+app.include_router(receipts_router, prefix=settings.API_V1_STR, dependencies=[Depends(authorize)])
 
 # OAuth 2.1 discovery/token/revocation and MCP access API (enabled by default;
 # skipped when FOLIO_MCP_ENABLED=false).

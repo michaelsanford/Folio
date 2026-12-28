@@ -23,6 +23,7 @@ from app.mcp.tools.goals import register_goal_tools
 from app.mcp.tools.imports import register_import_tools
 from app.mcp.tools.investments import register_investment_tools
 from app.mcp.tools.overview import register_overview_tools
+from app.mcp.tools.tags import register_tag_tools
 from app.mcp.tools.transactions import register_transaction_tools
 from app.services.mcp.oauth_service import (
     OAuthError,
@@ -59,6 +60,7 @@ def create_mcp_server() -> MCPServer:
     register_overview_tools(mcp)
     register_account_tools(mcp)
     register_transaction_tools(mcp)
+    register_tag_tools(mcp)
     register_classification_tools(mcp)
     register_category_tools(mcp)
     register_budget_tools(mcp)

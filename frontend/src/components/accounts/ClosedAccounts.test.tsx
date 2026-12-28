@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { beforeEach, describe, it, expect, vi, afterEach } from "vitest";
 import { cleanup, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import React from "react";
 import { AccountsManagerView } from "./AccountsManagerView";
@@ -31,6 +31,11 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+beforeEach(() => {
+  vi.spyOn(api, "getTags").mockResolvedValue([]);
+  vi.spyOn(api, "getReceipts").mockResolvedValue([]);
 });
 
 describe("Closing an account", () => {

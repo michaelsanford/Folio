@@ -36,6 +36,7 @@ import { CategoryChip } from "../common/CategoryChip";
 import { Dialog } from "../common/Dialog";
 import { setRouteParams, useRoute } from "../../utils/route";
 import { CategoriesSection } from "../categories/CategoriesSection";
+import { TagsSection } from "../tags/TagsSection";
 import { RuleDialog } from "./RuleDialog";
 import { RuleSwitch } from "./RuleSwitch";
 import { PATTERN_TYPE_LABELS } from "./patternTypes";
@@ -61,8 +62,9 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
 }) => {
   // The section is in the address, so Back, refresh and bookmarks keep it.
   const { section: routeSection } = useRoute().params;
-  const activeTab = routeSection === "categories" || routeSection === "engine" ? routeSection : "rules";
-  const openSection = (next: "rules" | "categories" | "engine") =>
+  const activeTab =
+    routeSection === "categories" || routeSection === "tags" || routeSection === "engine" ? routeSection : "rules";
+  const openSection = (next: "rules" | "categories" | "tags" | "engine") =>
     setRouteParams({ section: next === "rules" ? undefined : next }, { replace: false });
 
   // Rules list state
@@ -406,7 +408,7 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
         <div>
           <h1 className="text-2xl md:text-3xl font-semibold text-main">Rules and categories</h1>
           <p className="text-sm text-sub mt-1">
-            Set categorization rules, manage categories or test the classification engine
+            Set categorization rules, manage categories and tags or test the classification engine
           </p>
         </div>
 
@@ -430,6 +432,15 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
           >
             <span>Categories</span>
             <span className="tabular-nums font-normal text-sub">{categories.length}</span>
+          </button>
+
+          <button
+            type="button"
+            aria-pressed={activeTab === "tags"}
+            onClick={() => openSection("tags")}
+            className={tabClass(activeTab === "tags")}
+          >
+            Tags
           </button>
 
           <button
@@ -726,6 +737,8 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
       {activeTab === "categories" && (
         <CategoriesSection categories={categories} onChanged={categoriesChanged} />
       )}
+
+      {activeTab === "tags" && <TagsSection />}
 
       {/* CLASSIFICATION ENGINE & SANDBOX */}
       {activeTab === "engine" && (

@@ -91,7 +91,8 @@ def test_a_restricted_ledger_list_resolves_visible_accounts_once(as_person, db_s
     # ownership subqueries; now the sign-in lookup, the one resolve, the count
     # and the page with its LIMIT wrapper).
     select_blocks = sum(s.upper().count("SELECT") for s in statements)
-    assert select_blocks <= 7, statements
+    # And three for the page's tags and receipt counts: the household, and one each.
+    assert select_blocks <= 10, statements
 
 
 def test_the_cache_is_reused_within_a_session_and_scope(db_session, household):

@@ -10,6 +10,7 @@ export interface LedgerFilters {
   accountId?: string;
   categoryId: string;
   memberId: string;
+  tagId?: string;
   search: string;
   from?: string;
   to?: string;
@@ -55,6 +56,7 @@ export const readFilters = (params: RouteParams): Required<LedgerFilters> => ({
   accountId: params.account ?? "",
   categoryId: params.category ?? "",
   memberId: params.person ?? "",
+  tagId: params.tag ?? "",
   search: params.q ?? "",
   from: day(params.from),
   to: day(params.to),
@@ -98,6 +100,7 @@ export function toQuery(filters: LedgerFilters, sort: LedgerSort): NonNullable<P
     account_id: filters.accountId || undefined,
     category_id: filters.categoryId || undefined,
     assigned_member_id: filters.memberId || undefined,
+    tag_id: filters.tagId || undefined,
     search: filters.search || undefined,
     start_date: filters.from || undefined,
     end_date: filters.to || undefined,
@@ -131,6 +134,7 @@ export const NO_FILTERS: RouteParams = {
   account: "",
   category: "",
   person: "",
+  tag: "",
   q: "",
   from: "",
   to: "",
@@ -194,6 +198,7 @@ export const editStaysInPlace = (
     const member = after.assigned_member_id ?? null;
     if (filters.memberId === "unassigned" ? member !== null : member !== filters.memberId) return false;
   }
+  if (filters.tagId && !after.tags?.some((t) => t.id === filters.tagId)) return false;
   const amountSize = Math.abs(after.amount);
   if (amountSize < (size(filters.min) ?? 0) || amountSize > (size(filters.max) ?? Infinity)) return false;
   const payeeChanged =

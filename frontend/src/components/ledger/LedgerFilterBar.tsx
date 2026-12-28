@@ -1,6 +1,6 @@
 import React, { useId, useRef, useState } from "react";
 import { Search, SlidersHorizontal, X } from "lucide-react";
-import type { Account, HouseholdMember } from "../../types";
+import type { Account, HouseholdMember, Tag } from "../../types";
 import { fieldLabel, inputClass, secondaryButton } from "../common/ui";
 import { Picker, type PickerOption } from "../common/Picker";
 import { LedgerFilterDialog } from "./LedgerFilterDialog";
@@ -25,6 +25,8 @@ interface Props {
   /** Category options without "Uncategorized", which the panel offers. */
   categoryOptions: PickerOption[];
   householdMembers?: HouseholdMember[];
+  /** Null until they have loaded. */
+  tags?: Tag[] | null;
 }
 
 /** Search and the everyday filters, the rest behind "Filters", and what is switched on. */
@@ -36,7 +38,9 @@ export const LedgerFilterBar: React.FC<Props> = ({
   closedAccounts = [],
   categoryOptions,
   householdMembers,
+  tags = null,
 }) => {
+  const tagSelectId = useId();
   const searchId = useId();
   const accountId = useId();
   const [isPanelOpen, setIsPanelOpen] = useState(false);
@@ -50,6 +54,8 @@ export const LedgerFilterBar: React.FC<Props> = ({
     filters.memberId !== "" &&
     filters.memberId !== "unassigned" &&
     !householdMembers?.some((m) => m.id === filters.memberId);
+  const tagId = filters.tagId ?? "";
+  const unknownTag = tagId !== "" && tags !== null && !tags.some((t) => t.id === tagId);
   const hasPeople = Boolean(householdMembers?.length);
 
   const active = panelChips(filters);
@@ -57,6 +63,7 @@ export const LedgerFilterBar: React.FC<Props> = ({
     ...(unknownAccount ? [{ id: "account", label: "Unknown account", clear: { account: "" } }] : []),
     ...(unknownCategory ? [{ id: "category", label: "Unknown category", clear: { category: "" } }] : []),
     ...(unknownMember ? [{ id: "person", label: "Unknown person", clear: { person: "" } }] : []),
+    ...(unknownTag ? [{ id: "tag", label: "Unknown tag", clear: { tag: "" } }] : []),
     ...active,
   ];
   const problem = rangeProblem(filters);
@@ -147,6 +154,25 @@ export const LedgerFilterBar: React.FC<Props> = ({
             value={filters.memberId}
             onChange={(value) => commit({ person: value })}
           />
+        )}
+
+        {(Boolean(tags?.length) || tagId !== "") && (
+          <div className="flex-1 basis-40 min-w-0">
+            <label htmlFor={tagSelectId} className={fieldLabel}>
+              Tag
+            </label>
+            <select id={tagSelectId} value={tagId} onChange={(e) => commit({ tag: e.target.value })} className={inputClass}>
+              <option value="">All tags</option>
+              {tags?.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+              {tagId !== "" && !tags?.some((t) => t.id === tagId) && (
+                <option value={tagId}>{unknownTag ? "Unknown tag" : "Loading…"}</option>
+              )}
+            </select>
+          </div>
         )}
 
         <button

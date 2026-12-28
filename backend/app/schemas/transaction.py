@@ -3,6 +3,9 @@ from pydantic import BaseModel, Field, ConfigDict
 from app.core.config import settings
 from app.models.transaction import TransactionStatus
 from app.schemas.category import CategoryResponse
+from app.schemas.tag import TagChip
+
+MAX_TAGS = 20
 
 
 class TransactionSplitBase(BaseModel):
@@ -39,6 +42,7 @@ class TransactionBase(BaseModel):
 class TransactionCreate(TransactionBase):
     # Must add up to ``amount``; leave out (or send []) for one uncategorized split.
     splits: list[TransactionSplitCreate] | None = None
+    tag_ids: list[str] | None = Field(None, max_length=MAX_TAGS)
 
 
 class TransactionUpdate(BaseModel):
@@ -56,6 +60,8 @@ class TransactionUpdate(BaseModel):
     # uncategorized split. Left out while the amount changes, a single split
     # follows the new amount. Transfers are paired with POST /link-transfer.
     splits: list[TransactionSplitCreate] | None = None
+    # Replaces every tag; [] removes them. Left out (or null), they stay.
+    tag_ids: list[str] | None = Field(None, max_length=MAX_TAGS)
 
 
 class TransactionResponse(TransactionBase):
@@ -69,6 +75,8 @@ class TransactionResponse(TransactionBase):
     created_by: str | None = None
     updated_by: str | None = None
     splits: list[TransactionSplitResponse] = []
+    tags: list[TagChip] = []
+    receipt_count: int = 0
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -82,7 +90,10 @@ class TransactionListResponse(BaseModel):
 
 class BatchCategorizeRequest(BaseModel):
     transaction_ids: list[str]
-    category_id: str
+    # At least one of a category, tags to add or tags to remove.
+    category_id: str | None = None
+    add_tag_ids: list[str] = Field(default_factory=list, max_length=MAX_TAGS)
+    remove_tag_ids: list[str] = Field(default_factory=list, max_length=MAX_TAGS)
     normalized_payee: str | None = Field(None, max_length=255)
     create_rule: bool = False
     rule_pattern: str | None = None

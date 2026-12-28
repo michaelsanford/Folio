@@ -19,7 +19,9 @@ Folio combines high-density desktop statement parsing and data entry with respon
   - [6. Investment Performance & Portfolio Analytics](#6-investment-performance--portfolio-analytics)
   - [7. Exact Minor-Unit Money Architecture](#7-exact-minor-unit-money-architecture)
   - [8. Interactive Ledger & Transfer Pairing](#8-interactive-ledger--transfer-pairing)
-  - [9. Built-in Canadian Demo Dataset](#9-built-in-canadian-demo-dataset)
+  - [9. Tags](#9-tags)
+  - [10. Receipts](#10-receipts)
+  - [11. Built-in Canadian Demo Dataset](#11-built-in-canadian-demo-dataset)
 - [Accessibility](#accessibility)
 - [Architecture](#architecture)
   - [Performance Notes](#performance-notes)
@@ -267,7 +269,7 @@ Folio provides statutory tracking for Canadian tax-advantaged accounts:
   - Identical rows within one statement (two coffees on the same day for the same amount) are kept as separate transactions: the second and later occurrences get an occurrence number appended to the fingerprint, and the first keeps the original fingerprint so earlier imports still de-duplicate. The occurrence number travels with the row, so importing only the second coffee of an overlapping export works.
 - **Transfer Pairing**: Opposite amounts in two accounts within 3 days are paired when they share a currency and nothing says otherwise. A row categorized as income or spending is paired only if it reads as a transfer, or as a payment arriving on a card or loan; loan payments pair whatever their category.
 - **Unreadable Rows**: Rows whose date or amount cannot be read are skipped and listed in the import preview ("N rows skipped because they couldn't be read") instead of being imported with a guessed date.
-- **Upload Storage & Size**: Statement files are limited to `FOLIO_MAX_UPLOAD_MB` (25 MB by default, 4 MB on AWS) per file. Uploaded statements are **never stored in S3** (S3 is used solely for closed-year cold archives). On AWS Lambda, uploads are ephemeral and discarded immediately after parsing—only the `StatementFile` metadata record is saved in Aurora DSQL. On local/Docker installs, a SHA-256-deduped copy is kept under `backend/data/uploads/` until removed via `DELETE /api/ingestion/statement-files/{id}`. See [Limits](#limits).
+- **Upload Storage & Size**: Statement files are limited to `FOLIO_MAX_UPLOAD_MB` (25 MB by default, 4 MB on AWS) per file. Uploaded statements are **never stored in S3** (the bucket holds only closed-year archives and [receipts](#10-receipts)). On AWS Lambda, uploads are ephemeral and discarded immediately after parsing—only the `StatementFile` metadata record is saved in Aurora DSQL. On local/Docker installs, a SHA-256-deduped copy is kept under `backend/data/uploads/` until removed via `DELETE /api/ingestion/statement-files/{id}`. See [Limits](#limits).
 
 ---
 
@@ -334,16 +336,35 @@ Folio provides statutory tracking for Canadian tax-advantaged accounts:
 - Four type styles (Appearance → Type style, saved per device): **Broadsheet** (default; Source Sans 3 with Newsreader serif headlines), **Modern** (Inter), **Friendly** (Figtree), and **Terminal** (IBM Plex with monospaced figures). Amounts always use tabular figures so they align in columns, and charts follow the chosen style. The fonts ship with the app, so pages load nothing from other sites and the first paint never waits on a font server.
 - **Your avatar** (sidebar, or the phone header and menu): pick an emblem from Folio's line icons in one of eight tints, or a drawing made from your email: a **card stack** from the Folio icon, a banknote **guilloché rosette**, or a rising **hollow-candle** chart. **Roll** deals random versions of any drawing. Avatars are drawn in the browser in your theme's colours, nothing is uploaded, and only the choice (never your email) is saved with your appearance settings. Until you choose, you get a card stack from your email.
 - Ten colour themes, each in light and dark: Folio Emerald (default; warm umber and cream paper), Bloomberg Terminal, Editorial, Catppuccin, Nord, Gruvbox, Tokyo Night, Dracula, **Campbell** (the Windows console's PowerShell blue with the Campbell terminal colours) and **High contrast** (black and white with bold colours, every label at 7:1 or more, clear borders and a heavy focus ring; chosen automatically on a new device set to ask for more contrast). In every theme, body, secondary and muted text meet WCAG AAA (7:1) on every background they sit on, so supporting text is never greyed out; accent and gain/loss colours meet at least AA (4.5:1). A test checks it; where a published palette fell short, only its lightness was adjusted.
-- **Finding transactions**: search payees, notes and amounts. An amount (`78.40`, `$1,234.56`, `1 234,56`) finds that exact size, money in or out, including a single part of a split; a whole number such as `78` means 78.00. Filter by account, category and person, or open **Filters** for a date range (this or last month, this or last year, or your own dates), uncategorized only, and an amount range. Sort by date, payee or amount from the column headers or the Filters window. Filters and sort order are kept in the page address, so Back, refresh and bookmarks work; search text and amounts stay in the browser tab and never appear in the address.
+- **Finding transactions**: search payees, notes and amounts. An amount (`78.40`, `$1,234.56`, `1 234,56`) finds that exact size, money in or out, including a single part of a split; a whole number such as `78` means 78.00. Filter by account, category, person and [tag](#9-tags), or open **Filters** for a date range (this or last month, this or last year, or your own dates), uncategorized only, and an amount range. Sort by date, payee or amount from the column headers or the Filters window. Filters and sort order are kept in the page address, so Back, refresh and bookmarks work; search text and amounts stay in the browser tab and never appear in the address.
 - **Linking transfers by hand**: on an unlinked row, **Link as transfer** lists transactions in other accounts with the exact opposite amount within 14 days, closest first. **Unlink transfer** undoes a pairing. Neither is offered in closed years or to people who can only view.
 - Multi-split transactions (e.g. mortgage payment split between principal, interest, and escrow).
 - **Automated Transfer Pairing**: Identifies offsetting transactions between accounts (e.g. Chequing debit and Visa credit), linking them via `transfer_transaction_id` so they do not artificially inflate income or expenses. Editing one side so the two no longer offset unlinks them, unless the other side is in a closed year: then the edit is refused.
 - Inline category editing, merchant pattern rules creation, and batch categorization.
-- **Closed years** (Ledger > Closed years): once a year is over, an owner can close it. Its transactions are then locked: they cannot be added, changed, deleted or moved in or out of the year, by anyone or anything. Rule application, auto-classification and transfer pairing pass over them, imports skip rows dated in a closed year and say how many, and the ledger shows a lock instead of the edit buttons. Closing a year also locks every year before it. A change to transactions still being saved at that moment is refused rather than left out of the archive, so closing takes a couple of seconds longer. Closing writes a read-only archive of the year: a SQLite file with that year's transactions, splits, budgets and month-end balances, plus the accounts, categories and household members they refer to. It is compressed and checksummed and kept in long-term storage. Anyone can download an archive, and an owner can reopen a closed year, which keeps its archive, but only the most recent one: reopen later years first. Nothing is removed from the live database.
+- **Closed years** (Ledger > Closed years): once a year is over, an owner can close it. Its transactions are then locked: they cannot be added, changed, deleted or moved in or out of the year, by anyone or anything. Rule application, auto-classification and transfer pairing pass over them, imports skip rows dated in a closed year and say how many, and the ledger shows a lock instead of the edit buttons. Closing a year also locks every year before it. A change to transactions still being saved at that moment is refused rather than left out of the archive, so closing takes a couple of seconds longer. Closing writes a read-only archive of the year: a SQLite file with that year's transactions, splits, budgets and month-end balances, plus the accounts, categories and household members they refer to. It does not include tags or [receipts](#10-receipts); those stay in the app, locked with their year. It is compressed and checksummed and kept in long-term storage. Anyone can download an archive, and an owner can reopen a closed year, which keeps its archive, but only the most recent one: reopen later years first. Nothing is removed from the live database.
 
 ---
 
-### 9. Built-in Canadian Demo Dataset
+### 9. Tags
+
+- Tags label transactions across categories: a trip, a renovation, a tax claim. A transaction can carry up to 20, and the ledger can be filtered by tag.
+- Names are unique, ignoring case and extra spaces, so "Trip" and "trip" are one tag.
+- Once a year is closed, the tags on its transactions can't be changed, and a tag used there can't be deleted.
+- Tag names are visible to everyone in the household, so don't put anything private in one. Which transactions carry a tag follows the same [account privacy](#2-canadian-personal-finance--household-collaboration) as the transactions themselves.
+
+---
+
+### 10. Receipts
+
+- Attach photos or PDFs (JPEG, PNG, WebP or PDF) to a transaction, up to 10 per transaction. Each file is limited by `FOLIO_MAX_UPLOAD_MB` (25 MB by default, 4 MB on AWS; see [Limits](#limits)).
+- **Privacy**: a receipt is seen only by people who can see its transaction. Files are always served through the app, which checks that first; there are no public links.
+- **Closed years**: once a transaction's year is closed, receipts can't be added to it or deleted from it. You can still open them. The year's archive doesn't include them.
+- Deleting a transaction or an account deletes its receipts.
+- **Where they are kept**: under `receipts/` in the private S3 bucket on AWS (Standard storage), and in `FOLIO_DATA_DIR/receipts` (by default `backend/data/receipts`) on Docker and local installs. Database exports and AWS Backup don't contain the files; see [Backups & Restore](#backups--restore).
+
+---
+
+### 11. Built-in Canadian Demo Dataset
 
 Folio includes a comprehensive Canadian household demo dataset that can be loaded on first launch or generated via `POST /api/maintenance/seed-demo-data`:
 
@@ -379,7 +400,7 @@ flowchart LR
     CF -->|X-Folio-Origin-Verify header| FURL[Lambda Function URL<br/>alias: live]
     FURL --> LWA[AWS Lambda + Web Adapter<br/>FastAPI + Embedded React 19 PWA<br/>ARM64 Graviton2]
     LWA <-->|IAM-token TLS connection| DB[(Aurora DSQL<br/>serverless PostgreSQL, ca-central-1)]
-    LWA -->|Closed-year archives| S3[(Amazon S3<br/>Glacier Instant Retrieval)]
+    LWA <-->|Closed-year archives, receipts| S3[(Amazon S3<br/>private bucket)]
     BK[AWS Backup<br/>daily, 14 days] -.-> DB
     LWA -->|Session + origin secrets at startup| SM[(AWS Secrets Manager)]
     LWA -->|Sign-In / JWKS / TOTP MFA| COG[(AWS Cognito<br/>Invite-Only User Pool, Plus tier)]
@@ -436,7 +457,7 @@ On first run, `dev.ps1` prompts for a master passphrase, bcrypt-hashes it locall
 
 ```powershell
 .\dev.ps1 -SetPassword   # Change the local master passphrase
-.\dev.ps1 -Clean         # Wipe database and uploads to start fresh (passphrase is preserved)
+.\dev.ps1 -Clean         # Wipe database, uploads, archives and receipts to start fresh (passphrase is preserved)
 ```
 
 To generate a bcrypt hash manually:
@@ -536,7 +557,7 @@ docker compose up --build
 Access the application at `http://localhost:8000`.
 
 - **Network**: The port is published on `127.0.0.1` only. To reach the app from other devices on your network, change the mapping in `docker-compose.yml` to `"8000:8000"`.
-- **Data**: the database lives in the `folio-db` Docker volume. `./backend/data` is mounted at `/app/data` and holds uploads, closed-year archives, the generated session key (`.folio_secret_key`) and, if you used the setup screen, `.folio_master_hash`. Set `FOLIO_DB_PASSWORD` (in a `.env` file next to `docker-compose.yml`) before the first start to use a database password other than the development default; the database port is published on `127.0.0.1` only.
+- **Data**: the database lives in the `folio-db` Docker volume. `./backend/data` is mounted at `/app/data` and holds uploads, receipts, closed-year archives, the generated session key (`.folio_secret_key`) and, if you used the setup screen, `.folio_master_hash`. Set `FOLIO_DB_PASSWORD` (in a `.env` file next to `docker-compose.yml`) before the first start to use a database password other than the development default; the database port is published on `127.0.0.1` only.
 - **Authentication**: Set `FOLIO_MASTER_PASSWORD_HASH` (for example in a `.env` file next to `docker-compose.yml`), or leave it unset and use the one-time setup screen.
 - **Session key**: `FOLIO_SECRET_KEY` is optional in development; a random key is generated into `backend/data/.folio_secret_key`. It is required when `FOLIO_ENV` is `prod` or `production`.
 - **Origin check**: `FOLIO_ORIGIN_VERIFY_SECRET` is optional. Set it only if a reverse proxy in front of the container injects a matching `X-Folio-Origin-Verify` header; every request without it is then rejected with `403`.
@@ -570,8 +591,8 @@ Folio implements a defense-in-depth security model for hosting financial data:
   - On AWS, a CloudFront response headers policy mirrors these values. It always adds HSTS, and fills in the other headers only where the app did not answer (for example a CloudFront error page). The CSP comes from the app only.
 - **Structured Logs**: Every request writes one JSON access line (`folio.access`: method, path without the query string, status, duration, request ID, client IP). Uvicorn's startup and error lines are JSON too, and `GET`/`HEAD` both work on `/` and `/api/health`.
 - **Database access**: The database has no password. The function connects to the Aurora DSQL endpoint over TLS with a short-lived IAM authentication token as the `folio_app` role, which may read and write rows but not change the schema; `deploy.ps1` maps that role to the function's IAM role. The cluster has deletion protection on and is retained when the stack is deleted.
-- **S3 Archive Protection**: The archive bucket blocks all public access, enforces bucket-owner object ownership (`BucketOwnerEnforced`, ACLs disabled), encrypts objects with SSE-S3 (`AES256`), keeps versions, and has a bucket policy that denies any request not made over TLS.
-- **Least-Privilege IAM**: The Lambda role may connect to the stack's own database as a non-admin role (`dsql:DbConnect` on that cluster only), read and write only `archives/*` (closed-year archives) in the archive bucket, and read only the stack's two secrets. With Cognito on, it may create, look up, update (their name), disable, enable, sign out and delete users in the stack's own user pool only, for in-app people management. `bedrock:InvokeModel` is granted only when `EnableBedrock` is `true`, and only for the configured model or inference profile.
+- **S3 Bucket Protection**: The bucket for archives and receipts blocks all public access, enforces bucket-owner object ownership (`BucketOwnerEnforced`, ACLs disabled), encrypts objects with SSE-S3 (`AES256`), keeps versions, and has a bucket policy that denies any request not made over TLS. Nothing in it is public: archives and receipts are read and served by the app after its own permission checks.
+- **Least-Privilege IAM**: The Lambda role may connect to the stack's own database as a non-admin role (`dsql:DbConnect` on that cluster only), read and write `archives/*` (closed-year archives) and read, write and delete `receipts/*` (receipt files) in the stack's bucket, without permission to list it, and read only the stack's two secrets. With Cognito on, it may create, look up, update (their name), disable, enable, sign out and delete users in the stack's own user pool only, for in-app people management. `bedrock:InvokeModel` is granted only when `EnableBedrock` is `true`, and only for the configured model or inference profile.
 - **Container Non-Root Isolation**: Multi-stage Docker execution runs as an unprivileged `appuser` (UID 1000) with no login shell, which can write only to `/app/data` (the application code is owned by root). Base images are pinned by digest, and the runtime image adds no OS packages (no `curl`, no `sqlite3`; health checks use Python), and the Docker build context excludes `backend/data/`, databases, `.env` files and `samconfig.toml` so no vault data or secrets are baked into the image.
 
 ---
@@ -580,6 +601,7 @@ Folio implements a defense-in-depth security model for hosting financial data:
 
 - The database holds financial personal information: payees, amounts, dates, balances, account names and masked account numbers (`*XXXX`). Treat the database, its exports, the archive bucket and any backup copies accordingly.
 - Appearance settings (theme, light or dark mode, type style, number format, the collapsed sidebar, your avatar, the accounts hidden from the dashboard, the ledger columns you show, and how the dashboard shows accounts) and what you enter under **About you** are stored per user in the vault, in the `user_preferences` table, so they follow you to any device or browser and are backed up with the vault. They arrive with the rest of the start-up data in one request. Each Cognito user has their own row, keyed by their Cognito user ID; the master passphrase owner has one. The browser also keeps a copy so the sign-in screen opens in your colours, and changes are saved about a second after you stop adjusting them.
+- Receipts often show more than the transaction does: card digits, addresses, what was bought. Only people who can see the transaction can see them. On AWS they are kept in the private bucket; a deleted one remains as an old version for 30 days, then is removed (see [Serverless Architecture Highlights](#serverless-architecture-highlights) for reused buckets).
 - On AWS, uploaded statements are parsed in memory and are not archived: `/tmp` disappears with the instance. Only the parsed transactions are stored in the database. Docker and local installs keep a copy of each uploaded statement in the uploads directory.
 - With Bedrock enabled, transactions that the local tiers cannot classify are sent to the configured Bedrock model: raw payee text, amount, currency, account type and date, plus your category names. A cross-region inference profile (for example `us.amazon.nova-micro-v1:0`) may process that data outside `ca-central-1`. If that matters to you, leave Bedrock off (the default) or choose a model that runs in your region.
 
@@ -588,6 +610,7 @@ Folio implements a defense-in-depth security model for hosting financial data:
 ## Limits
 
 - **Upload size**: `FOLIO_MAX_UPLOAD_MB`, 25 MB by default. The SAM template sets it to 4 MB because a Lambda Function URL rejects request payloads above 6 MB and multipart uploads are base64-encoded in the Lambda event, which adds about a third. The upload screen shows the active limit.
+- **Receipts**: JPEG, PNG, WebP or PDF, up to 10 per transaction, each within the upload size above. On AWS a file also has to fit the 6 MB response limit to be downloaded, so a receipt over about 4 MB that was imported from a Docker or local install can't be opened there.
 - **PDF statements**: a PDF whose compressed contents expand past 32 MB is refused, so a small upload can't exhaust memory.
 - **Bedrock classification time**: Bedrock gets at most 20 seconds per request (12-second read timeout, no retries), so a request stays inside the 30-second Lambda and CloudFront limit. Rows Bedrock hasn't answered by then stay uncategorised instead of failing the request.
 - **Cognito email**: The pool uses Cognito's default email sender, which is limited to 50 emails per day. That is plenty for household invitations; configure Amazon SES on the user pool if you need more.
@@ -729,7 +752,7 @@ You can sign out and lock the session at any time using the **Sign out** button 
    - **Bounded transactions**: the database refuses a transaction that changes more than 3,000 rows. Imports commit every 1,000 rows; applying rules, auto-classification, transfer pairing, deleting an account and the demo reset commit every 2,000. If a large import fails part-way, the message says how many rows were saved, and importing the file again adds the rest (rows already saved are skipped).
    - **Schema**: changed only by the deploy step, as the database admin (see [Database Migrations & Maintenance](#database-migrations--maintenance)). Default categories and rules use deterministic UUIDv5 IDs, so seeding twice never duplicates them.
    - **Retention**: the cluster has deletion protection on, `DeletionPolicy: Retain` and `UpdateReplacePolicy: Retain`. AWS Backup takes a daily backup kept for 14 days (`-EnableBackups`, on by default).
-   - The archive bucket (`folio-vault-${EnvironmentName}-${AWS::AccountId}-${AWS::Region}`) is also retained. Reattach it with `-ExistingVaultBucket`. Objects left in `database/` and `backups/` by releases that kept the vault in S3 expire after 30 and 7 days.
+   - The bucket (`folio-vault-${EnvironmentName}-${AWS::AccountId}-${AWS::Region}`), called the archive bucket here and in the scripts, is also retained. It holds closed-year archives (`archives/`, Glacier Instant Retrieval) and receipts (`receipts/`, Standard storage). Current receipts never expire or change storage class; the old version of a deleted receipt is removed after 30 days. Reattach the bucket with `-ExistingVaultBucket`. A reused bucket is not managed by the stack, so it gets none of these lifecycle rules: deleted receipts stay in it as old versions until you add a rule that expires noncurrent versions under `receipts/` (30 days matches Folio's own). Objects left in `database/` and `backups/` by releases that kept the vault in S3 expire after 30 and 7 days.
 7. **Optional AWS Bedrock Recourse**: When `EnableBedrock` is `true`, the Lambda role may call `bedrock:InvokeModel` for the configured `BedrockModelId` only (as a foundation model, or as an inference profile in the stack's region together with the foundation models that profile routes to). With Bedrock off, the role has no Bedrock permissions.
 
 ### Observability & Alarms
@@ -760,6 +783,7 @@ For a single household the deployment typically costs a few dollars a month:
 - **AWS Backup**: daily backups kept 14 days, billed per GB-month of backup storage: cents for a household. Turn off with `-EnableBackups:$false`.
 - **Secrets Manager, about $0.80/month**: two secrets at about $0.40 each.
 - **Closed-year archives**: stored in S3 Glacier Instant Retrieval (about a sixth of the Standard storage price, with a 90-day minimum and 128 KB minimum billable size per object). A year of household transactions is typically well under 1 MB compressed, so archives cost cents per year.
+- **Receipts**: S3 Standard storage, a few cents per GB-month. A few hundred photos is well under 1 GB.
 - **Cognito Plus**: billed per monthly active user, roughly $0.02 per MAU at the time of writing. Cognito's free tier applies to the Lite and Essentials tiers, not Plus, so check current Cognito pricing. A `-DisableCognito` deployment has no Cognito cost.
 - **Bounded storage**: The ECR lifecycle policy keeps at most 5 images, and logs are kept for 90 days.
 
@@ -779,7 +803,7 @@ For a single household the deployment typically costs a few dollars a month:
 `teardown.ps1` deletes the stack (waiting for the CloudFront distribution to be removed, which can take several minutes) and then offers to delete what the stack leaves behind: the database and its backup vault, the archive bucket, the Cognito user pool, the stack's secrets, the SAM ECR companion stack and images, and legacy log groups. Parameters: `-Region`, `-StackName` (default `folio-prod`), `-Environment`, `-Profile`, `-DeleteAll`, `-Force`, `-SkipVaultBackup`.
 
 - **Database export first**: The app is blocked first (function concurrency 0), so nothing is saved that the export misses, and unblocked again if the stack is not deleted after all. Before the database is deleted, every table is exported with `python -m app.cli export` to `folio-db-backup-<cluster>-<yyyyMMdd-HHmmss>.db.zst` in the `Folio-backups` folder in your home directory, created if missing (uv is required). If the export fails, the database is kept, even with `-Force`. The backup vault and its recovery points are deleted only together with the database.
-- **Archive backup first**: Before an archive bucket is emptied, closed-year archives (`archives/`) are downloaded to `folio-vault-backup-<bucket>-<yyyyMMdd-HHmmss>-archives\` in the same folder, and a `database/folio.db.zst` left by a release that kept the vault in S3 is downloaded beside it. If a download fails, the bucket is kept, even with `-Force`. Pass `-SkipVaultBackup` to skip the exports and downloads on purpose.
+- **Archive and receipt backup first**: Before an archive bucket is emptied, closed-year archives (`archives/`) are downloaded to `folio-vault-backup-<bucket>-<yyyyMMdd-HHmmss>-archives\` and receipts (`receipts/`) to `folio-vault-backup-<bucket>-<yyyyMMdd-HHmmss>-receipts\` in the same folder (the database export does not contain the receipt files), and a `database/folio.db.zst` left by a release that kept the vault in S3 is downloaded beside it. If a download fails, the bucket is kept, even with `-Force`. Pass `-SkipVaultBackup` to skip the exports and downloads on purpose.
 - **Typed confirmation**: Deleting the database requires typing its cluster id, and deleting an archive bucket its exact name, including with `-DeleteAll`. Only `-Force` skips this. A database matched only by its `Name` tag, not by the stack, is never deleted by `-DeleteAll` or `-Force`.
 - **Reused buckets are protected**: A bucket attached through `ExistingVaultBucketName` predates the stack and is never selected by `-DeleteAll` or `-Force`; it can only be deleted interactively.
 - **Cognito user pool**: The stack retains the pool with deletion protection on. When you choose to delete it (or use `-DeleteAll` / `-Force`), the script turns deletion protection off and deletes the pool with all of its users. Users must then be re-invited and re-enrol MFA. A pool matched only by name, not by the stack, is never deleted by `-DeleteAll` or `-Force`.
@@ -794,6 +818,7 @@ For a single household the deployment typically costs a few dollars a month:
 
 - **AWS Backup** (AWS only): a daily backup of the database, kept 14 days, in the `folio-<env>-<region>` backup vault.
 - **Exports**: `python -m app.cli export <file>.db.zst` writes every table to a compressed SQLite file that opens in any SQLite tool (after decompressing it). `teardown.ps1` writes one before deleting the database. Run one yourself before a risky change.
+- **Receipt files** are not in the database, so neither AWS Backup nor an export on its own contains them. Copy them with `export --receipts` (below). On AWS the bucket also keeps a deleted receipt as an old version for 30 days.
 - **Closed-year archives**: one read-only `folio-<year>-<timestamp>.db.zst` per closing, in `archives/<year>/` in the archive bucket (Glacier Instant Retrieval, never expired) or `backend/data/archives/<year>/` on Docker and local installs. Each closing records the file's SHA-256, which the download returns in the `X-Archive-SHA256` header. These are a record of the year as closed, not a way to roll the database back.
 
 **Export and import** (any install; on AWS, set `DSQL_ENDPOINT` and use credentials allowed `dsql:DbConnectAdmin`):
@@ -811,6 +836,15 @@ uv run python -m app.cli export "$HOME\Folio-backups\folio-backup.db.zst"   # th
 uv run python scripts/vault_zstd.py decompress "$HOME\Folio-backups\folio-backup.db.zst" "$HOME\Folio-backups\folio-backup.db"   # open in a SQLite tool
 ```
 
+**Receipt files**: add `--receipts <folder>` to `export` to copy the receipt files too, and to `import` to load them back. Keep that folder outside the repository, like the export. Files that are missing or damaged are listed, and the rest are still copied. An import can't be repeated on a database that already has data, so to add files later copy them straight into the receipts folder (or bucket), keeping their `<household>/<year>/<id>` layout.
+
+```powershell
+uv run python -m app.cli export "$HOME\Folio-backups\folio-backup.db.zst" --receipts "$HOME\Folio-backups\folio-receipts"
+uv run python -m app.cli import "$HOME\Folio-backups\folio-backup.db.zst" --receipts "$HOME\Folio-backups\folio-receipts"
+```
+
+For the AWS bucket, set `$env:S3_BUCKET_NAME` to the `S3VaultBucket` output as well as `DSQL_ENDPOINT`, with credentials allowed to read and write `receipts/*`.
+
 `python -m app.cli import <file>.db.zst` loads an export into a freshly migrated database (it replaces the default categories and rules, and refuses a database that already has transactions or other rows). Import before anyone signs in. Use it to restore after a teardown, or to move a household between Docker and AWS.
 
 **Restore from AWS Backup**: AWS Backup restores a recovery point into a **new** cluster (console: AWS Backup > Backup vaults > `folio-<env>-<region>` > the recovery point > Restore). Then either point the app at it, or export from the new cluster and import into the stack's own database:
@@ -820,7 +854,7 @@ uv run python scripts/vault_zstd.py decompress "$HOME\Folio-backups\folio-backup
 
 Expect any edit made between the recovery point and now to be lost.
 
-**Restore on Docker**: Stop the app, wipe the database (`.\dev.ps1 -Clean`, or drop and recreate the `public` schema), start the app once so it migrates, stop it, then `uv run python -m app.cli import <file>.db.zst`.
+**Restore on Docker**: `-Clean` also deletes receipt files and closed-year archives, so first copy `backend/data/receipts` and `backend/data/archives` somewhere safe and put them back afterwards (or export with `--receipts`, and import with it too). Stop the app, wipe the database (`.\dev.ps1 -Clean`, or drop and recreate the `public` schema), start the app once so it migrates, stop it, then `uv run python -m app.cli import <file>.db.zst`.
 
 ---
 
@@ -912,7 +946,7 @@ Tools marked ✎ change data: they need the `mcp:write` scope and an owner or me
 
 - **Overview**: `get_dashboard_summary`, `analyze_spending` (totals by category, payee, member, account or month over any dates; counts only accounts you can see), `list_household_members`, `list_closed_years`
 - **Accounts & loans**: `list_accounts`, `get_account_details`, `upsert_account` ✎, `get_loan_amortization`, `estimate_loan_payment`, `manage_loan_prepayment` ✎ (`action="delete"` ⧉), `manage_loan_term` ✎ (listing terms and drafting a renewal are read-only), `manage_asset_value` ✎ (past values of a home, vehicle or other asset; `action="delete"` ⧉)
-- **Transactions**: `search_transactions`, `get_transaction`, `create_transaction` ✎, `update_transaction` ✎, `delete_transaction` ⧉, `batch_categorize_transactions` ✎, `manage_transfer_link` ✎, `import_transactions` ⧉ (up to 500 rows; skips what is already imported)
+- **Transactions**: `search_transactions`, `get_transaction`, `create_transaction` ✎, `update_transaction` ✎, `delete_transaction` ⧉, `batch_categorize_transactions` ✎, `manage_transfer_link` ✎, `import_transactions` ⧉ (up to 500 rows; skips what is already imported), `list_tags`. The transaction tools understand tags. Receipts can't be read or uploaded over MCP.
 - **Categories**: `list_categories`, `create_category` ✎, `update_category` ✎, `delete_category` ⧉, `merge_categories` ⧉
 - **Classification**: `list_categorization_rules`, `upsert_categorization_rule` ✎, `delete_categorization_rule` ⧉, `test_classification`, `auto_classify_uncategorized` ⧉
 - **Budgets**: `get_budget`, `set_budget_item` ✎, `remove_budget_item` ✎, `copy_budget` ✎, `get_cash_flow_forecast`
@@ -949,13 +983,13 @@ Tools marked ✎ change data: they need the `mcp:write` scope and an owner or me
 | `FOLIO_PUBLIC_URL` | `McpPublicUrl` (`-McpPublicUrl`) | `""` | Optional canonical `https://` origin (no trailing slash) for OAuth 2.1 discovery documents |
 | `FOLIO_BEDROCK_REGION` | — | `AWS_DEFAULT_REGION`, else `ca-central-1` | AWS region for Bedrock Converse API calls |
 | `FOLIO_CLASSIFICATION_THRESHOLD`| — | `0.75` | Minimum confidence score for automatic category assignment |
-| `FOLIO_MAX_UPLOAD_MB` | — (template sets `4`) | `25` | Maximum statement upload size in MB, shown in the upload screen |
+| `FOLIO_MAX_UPLOAD_MB` | — (template sets `4`) | `25` | Maximum size in MB of an uploaded statement or receipt, shown in the upload screen |
 | `DATABASE_URL` | — | `postgresql+psycopg://folio:folio@127.0.0.1:5433/folio` | Local and Docker database (PostgreSQL). Ignored when `DSQL_ENDPOINT` is set |
 | `DSQL_ENDPOINT` | Set by the template (`FolioDatabase`) | `""` | Aurora DSQL endpoint; the app connects with IAM tokens |
 | `DSQL_USER` | Set by the template (`folio_app`) | `folio_app` | Database role the app signs in as on Aurora DSQL |
 | — | `EnableBackups` (`-EnableBackups`) | `true` | Daily AWS Backup of the database, kept 14 days |
 | — | `DailyDpuAlarmThreshold` | `3000` | Daily database DPU usage that raises the cost alarm |
-| `FOLIO_DATA_DIR` | — (template sets `/tmp/folio`) | `backend/data` | Local files: generated session key, master passphrase hash, closed-year archives (Docker / local) |
+| `FOLIO_DATA_DIR` | — (template sets `/tmp/folio`) | `backend/data` | Local files: generated session key, master passphrase hash, and closed-year archives and receipts (Docker / local) |
 | `FOLIO_TEST_DATABASE_URL` | — | `postgresql+psycopg://folio:folio@127.0.0.1:5433/folio_test` | Database the backend tests use |
 | `FOLIO_UPLOAD_DIR` | — (template sets `/tmp/uploads`) | `backend/data/uploads` | Directory for uploaded statements |
 | `COGNITO_USER_POOL_ID` | Output from SAM (`-OwnerEmail` invites users) | `""` | AWS Cognito User Pool ID |
@@ -963,7 +997,7 @@ Tools marked ✎ change data: they need the `mcp:write` scope and an owner or me
 | `COGNITO_REGION` | `AWS::Region` (`-Region`) | `ca-central-1` | AWS region for Cognito IDP / JWKS verification |
 | `FOLIO_OWNER_EMAIL` | `OwnerEmail` (first `-OwnerEmail`) | `""` | This email always signs in as a household owner. Empty: the first person to sign in becomes the owner |
 | `AWS_REGION` / `AWS_DEFAULT_REGION` | `AWS::Region` (`-Region`) | `ca-central-1` | AWS region for the database, archives and Secrets Manager |
-| `S3_BUCKET_NAME` | `ExistingVaultBucketName` (`-ExistingVaultBucket`) | Auto-created (`folio-vault-<env>-<acct>-<region>`) | Private S3 bucket for closed-year archives (reuse an existing bucket or let SAM create one). Used only on AWS Lambda; ignored by Docker and local installs |
+| `S3_BUCKET_NAME` | `ExistingVaultBucketName` (`-ExistingVaultBucket`) | Auto-created (`folio-vault-<env>-<acct>-<region>`) | Private S3 bucket for closed-year archives and receipts (reuse an existing bucket or let SAM create one). Used only on AWS Lambda; ignored by Docker and local installs |
 | `FOLIO_CORS_ORIGINS` | `AllowedOrigin` (`-AllowedOrigin`) | `""` | Comma-separated allowed CORS origins. When empty: the localhost dev-server origins in development, and no origins in production mode. The CloudFront deployment is same-origin and needs none |
 | — | `ReservedConcurrency` (`-ReservedConcurrency`) | `0` | Optional Lambda reserved concurrency as a spend cap. Requests beyond it get `429`; not needed for data safety |
 | — | `AlarmEmail` (`-AlarmEmail`) | `""` | Email for CloudWatch alarm (SNS) and AWS Budgets notifications; confirm the SNS subscription email |

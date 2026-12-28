@@ -134,7 +134,7 @@ export const Dialog: React.FC<DialogProps> = ({
             <X className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
           </button>
         </div>
-        <div className="flex-1 min-h-0 overflow-y-auto p-5 md:px-8 break-words">{children}</div>
+        <div className="flex-1 min-h-0 relative overflow-y-auto p-5 md:px-8 break-words">{children}</div>
         {footer && (
           <div className="flex flex-wrap items-center justify-end gap-3 p-5 md:px-8 pb-[calc(1.25rem+env(safe-area-inset-bottom))] border-t border-subtle">
             {footer}

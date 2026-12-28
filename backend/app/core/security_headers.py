@@ -131,7 +131,8 @@ def build_csp(is_production: bool | None = None) -> str:
         "style-src-attr 'unsafe-inline'",
         # The type styles' fonts are bundled under /assets.
         "font-src 'self' data:",
-        # No external images: the MFA QR code is a data: URI.
+        # No external images: the MFA QR code is a data: URI, and receipt photos
+        # are fetched with the sign-in token and shown from blob: URLs.
         "img-src 'self' data: blob:",
         # Sign-in goes through the app's /api/auth routes, never to the
         # identity service directly.

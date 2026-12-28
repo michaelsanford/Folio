@@ -6,6 +6,8 @@ import type {
   CategoryMergePreview,
   CategoryUsage,
   Transaction,
+  Tag,
+  Receipt,
   TransactionCreateInput,
   TransactionListResponse,
   CategorizationRule,
@@ -123,6 +125,8 @@ export class ApiError extends Error {
   /** True when the API layer already showed this error to the person (a write
    * conflict, a read-only refusal): views shouldn't show it again. */
   reported = false;
+  /** The server's whole ``detail`` object, for errors that carry more than a message. */
+  detail?: Record<string, unknown>;
 
   constructor(message: string, status: number, code?: string, fieldErrors: Record<string, string> = {}) {
     super(message);
@@ -247,6 +251,7 @@ async function toApiError(res: Response): Promise<ApiError> {
   let message = `HTTP ${res.status} ${res.statusText}`.trim();
   let code: string | undefined;
   let fieldErrors: Record<string, string> = {};
+  let extra: Record<string, unknown> | undefined;
   // A sentence the server wrote for people ("detail" text or "message").
   let written = false;
   try {
@@ -258,6 +263,7 @@ async function toApiError(res: Response): Promise<ApiError> {
         message = detail;
         written = detail !== "Internal server error";
       } else if (detail && typeof detail === "object" && !Array.isArray(detail)) {
+        extra = detail;
         code = typeof detail.code === "string" ? detail.code : undefined;
         written = typeof detail.message === "string";
         message =
@@ -282,7 +288,9 @@ async function toApiError(res: Response): Promise<ApiError> {
     // An unhandled error, a gateway page or raw text: nothing to act on.
     message = SERVER_ERROR_MESSAGE;
   }
-  return new ApiError(message, res.status, code, fieldErrors);
+  const error = new ApiError(message, res.status, code, fieldErrors);
+  error.detail = extra;
+  return error;
 }
 
 // One refresh serves every request that hits a 401 at the same moment.
@@ -750,6 +758,7 @@ export const api = {
     /** Amount range by size, whichever the sign. */
     min_size?: number;
     max_size?: number;
+    tag_id?: string;
     sort_by?: string;
     sort_order?: string;
     /** Cancels the request; used to drop stale searches. */
@@ -772,6 +781,7 @@ export const api = {
       query.append("max_amount", params.max_amount.toString());
     if (params?.min_size !== undefined) query.append("min_size", params.min_size.toString());
     if (params?.max_size !== undefined) query.append("max_size", params.max_size.toString());
+    if (params?.tag_id) query.append("tag_id", params.tag_id);
     if (params?.sort_by) query.append("sort_by", params.sort_by);
     if (params?.sort_order) query.append("sort_order", params.sort_order);
 
@@ -785,7 +795,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify(txn),
     }),
-  updateTransaction: (id: string, update: Partial<Transaction>) =>
+  updateTransaction: (id: string, update: Partial<Transaction> & { tag_ids?: string[] }) =>
     request<Transaction>(`/transactions/${id}`, {
       method: "PUT",
       body: JSON.stringify(update),
@@ -802,7 +812,9 @@ export const api = {
     }),
   batchCategorize: (req: {
     transaction_ids: string[];
-    category_id: string;
+    category_id?: string;
+    add_tag_ids?: string[];
+    remove_tag_ids?: string[];
     normalized_payee?: string;
     create_rule?: boolean;
     rule_pattern?: string;
@@ -827,6 +839,27 @@ export const api = {
         transaction_ids: transactionIds,
       }),
     }),
+
+  // Tags
+  getTags: () => request<Tag[]>("/tags"),
+  createTag: (tag: { name: string; color?: string | null }) =>
+    request<Tag>("/tags", { method: "POST", body: JSON.stringify(tag) }),
+  updateTag: (id: string, tag: { name?: string; color?: string | null }) =>
+    request<Tag>(`/tags/${id}`, { method: "PUT", body: JSON.stringify(tag) }),
+  deleteTag: (id: string) => request<void>(`/tags/${id}`, { method: "DELETE" }),
+
+  // Receipts
+  getReceipts: (transactionId: string) => request<Receipt[]>(`/transactions/${transactionId}/receipts`),
+  /** 201, or 200 with the receipt already there when the file is a duplicate. */
+  uploadReceipt: async (transactionId: string, file: File): Promise<Receipt> => {
+    const formData = new FormData();
+    formData.append("file", file);
+    const res = await send(`/transactions/${transactionId}/receipts`, { method: "POST", body: formData });
+    return res.json() as Promise<Receipt>;
+  },
+  /** Fetched rather than linked: the request needs the auth header. */
+  getReceiptFile: async (id: string): Promise<Blob> => (await send(`/receipts/${id}/file`)).blob(),
+  deleteReceipt: (id: string) => request<void>(`/receipts/${id}`, { method: "DELETE" }),
 
   // Categorization Rules
   getRules: () =>

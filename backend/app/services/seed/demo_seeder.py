@@ -3,7 +3,8 @@ import hashlib
 from datetime import datetime, timedelta, timezone
 from sqlalchemy.orm import Session
 
-from app.core import clock
+from app.core import clock, receipt_store
+from app.services import receipts
 from app.core.batching import delete_in_batches, update_in_batches
 from app.core.closed_accounts import closed_writes_allowed
 
@@ -86,6 +87,7 @@ def _seed_canadian_demo_dataset(db: Session, force: bool) -> dict:
         db.commit()
         db.execute(account_owners.delete())
         db.commit()
+        files = receipts.storage_keys(db)
         for model in (
             TransactionTag,
             Receipt,
@@ -108,6 +110,7 @@ def _seed_canadian_demo_dataset(db: Session, force: bool) -> dict:
             HouseholdMember,
         ):
             delete_in_batches(db, model)
+        receipt_store.discard(files)
 
     now = datetime.now(timezone.utc)
     today = clock.today()

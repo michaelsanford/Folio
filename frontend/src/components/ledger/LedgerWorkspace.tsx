@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useId, useMemo, useRef } from "react";
-import { Plus, Split, Trash2, Layers, Sparkles, Pencil, CheckCircle2, Lock, Link2, Unlink } from "lucide-react";
+import { Plus, Split, Trash2, Layers, Sparkles, Pencil, CheckCircle2, Lock, Link2, Unlink, Paperclip } from "lucide-react";
 import type { Account, Category, HouseholdMember, Transaction } from "../../types";
 import { api, reportError } from "../../services/api";
 import { onWriteConflict } from "../../services/notifications";
@@ -36,6 +36,12 @@ import { failureText } from "./failureText";
 import { LedgerFilterBar } from "./LedgerFilterBar";
 import { accountOptionName } from "../../utils/accounts";
 import { TransferDialog } from "./TransferDialog";
+import { BulkTagFields } from "../tags/BulkTagFields";
+import { RowMarks, receiptsLabel } from "../tags/RowMarks";
+import { TagChip } from "../tags/TagChip";
+import { TagField } from "../tags/TagField";
+import { useTags } from "../tags/useTags";
+import { ReceiptsSection } from "../receipts/ReceiptsSection";
 import { useLedgerRoute } from "./useLedgerRoute";
 import {
   JOINT,
@@ -68,6 +74,8 @@ interface LedgerWorkspaceProps {
   onDataModified: (scope?: LedgerRefreshScope) => void;
   /** Whether this person can load the sample data here. */
   demoDataAvailable?: boolean;
+  /** The server's upload limit; larger pictures are scaled down first. */
+  maxUploadMb?: number;
 }
 
 const PAGE_SIZE = 50;
@@ -113,6 +121,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
   householdMembers,
   onDataModified,
   demoDataAvailable = false,
+  maxUploadMb = 25,
 }) => {
   const canEdit = useCanEdit();
   const session = useSession();
@@ -215,6 +224,15 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
     setIsLoading(true);
   }
 
+  const tagList = useTags();
+  const [isMakingTag, setIsMakingTag] = useState(false);
+  const [batchAddTags, setBatchAddTags] = useState<string[]>([]);
+  const [batchRemoveTags, setBatchRemoveTags] = useState<string[]>([]);
+  // A row that can't be edited, opened to look at its receipts.
+  const [receiptsTxn, setReceiptsTxn] = useState<Transaction | null>(null);
+  const setReceiptCount = (id: string, count: number) =>
+    setTransactions((rows) => rows.map((row) => (row.id === id ? { ...row, receipt_count: count } : row)));
+
   // Link or unlink a transfer.
   const [transferTxn, setTransferTxn] = useState<Transaction | null>(null);
 
@@ -292,6 +310,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
     category_id: string;
     notes: string;
     assigned_member_id: string;
+    tag_ids: string[];
   }>({
     account_id: accounts[0]?.id || "",
     transaction_date: todayIsoDate(),
@@ -302,6 +321,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
     category_id: "",
     notes: "",
     assigned_member_id: "",
+    tag_ids: [],
   });
 
   const handleOpenCreateTxn = () => {
@@ -317,6 +337,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
       notes: "",
       // New entries are yours, when you have linked yourself to a member.
       assigned_member_id: getSession().me?.member_id ?? "",
+      tag_ids: [],
     });
     setTxnError(null);
     setIsTxnModalOpen(true);
@@ -334,6 +355,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
       category_id: txn.splits?.[0]?.category_id || "",
       notes: txn.notes || "",
       assigned_member_id: txn.assigned_member_id || "",
+      tag_ids: (txn.tags ?? []).map((t) => t.id),
     });
     setTxnError(null);
     setIsTxnModalOpen(true);
@@ -425,16 +447,23 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
     }
   };
 
+  const canApplyBatch = Boolean(batchCategory) || batchAddTags.length > 0 || batchRemoveTags.length > 0;
+
   const handleExecuteBatchCategorize = () => {
-    if (!batchCategory) return;
+    if (!canApplyBatch) return;
     return runOnce(setIsApplyingBatch, async () => {
       try {
         await api.batchCategorize({
           transaction_ids: Array.from(selectedTxnIds),
-          category_id: batchCategory,
+          category_id: batchCategory || undefined,
+          add_tag_ids: batchAddTags.length ? batchAddTags : undefined,
+          remove_tag_ids: batchRemoveTags.length ? batchRemoveTags : undefined,
           normalized_payee: batchPayee || undefined,
-          create_rule: createRuleWithBatch,
+          // A rule files a payee under a category, so it needs one.
+          create_rule: Boolean(batchCategory) && createRuleWithBatch,
         });
+        setBatchAddTags([]);
+        setBatchRemoveTags([]);
         setSelectedTxnIds(new Set());
         setBatchCategory("");
         setBatchPayee("");
@@ -529,7 +558,12 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
         // lines follow the new sign so they still add up.
         const onlySignFlipped =
           isSplitTxn(editingTxn) && amount !== editingTxn.amount && Math.abs(amount + editingTxn.amount) < 0.005;
+        const before = (editingTxn.tags ?? []).map((t) => t.id);
+        const tagsChanged =
+          before.length !== txnFormData.tag_ids.length || txnFormData.tag_ids.some((id) => !before.includes(id));
         const updated = await api.updateTransaction(editingTxn.id, {
+          // Left out when untouched, so someone else's tagging isn't undone.
+          ...(tagsChanged ? { tag_ids: txnFormData.tag_ids } : {}),
           ...(moneyLocked
             ? {}
             : { account_id: txnFormData.account_id, transaction_date: txnFormData.transaction_date, amount }),
@@ -558,6 +592,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
           notes: txnFormData.notes || null,
           assigned_member_id: txnFormData.assigned_member_id || undefined,
           splits: txnFormData.category_id ? [{ category_id: txnFormData.category_id, amount }] : [],
+          ...(txnFormData.tag_ids.length ? { tag_ids: txnFormData.tag_ids } : {}),
         });
         loadTransactions();
       }
@@ -641,6 +676,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
           <span className="flex flex-col">
             <span className="text-main break-words">{payeeOf(txn)}</span>
             {bank ? <span className="font-mono text-sm text-muted break-words">{bank}</span> : null}
+            <RowMarks txn={txn} className="mt-1" />
           </span>
         );
       },
@@ -700,6 +736,13 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
       onSelect: setTransferTxn,
       hidden: (txn) => !canEditRow(txn),
     },
+    {
+      icon: Paperclip,
+      label: (txn) => `View receipts for ${payeeOf(txn)}`,
+      onSelect: setReceiptsTxn,
+      // Rows that can be edited show them in the edit dialog.
+      hidden: (txn) => canEditRow(txn) || !txn.receipt_count,
+    },
   ];
 
   const bulkActions = canEdit ? (
@@ -732,11 +775,19 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
       <button
         type="button"
         onClick={handleExecuteBatchCategorize}
-        disabled={!batchCategory || isApplyingBatch}
+        disabled={!canApplyBatch || isApplyingBatch || isMakingTag}
         className={primaryButton}
       >
         {isApplyingBatch ? "Saving…" : "Apply"}
       </button>
+      <BulkTagFields
+        list={tagList}
+        add={batchAddTags}
+        onAddChange={setBatchAddTags}
+        remove={batchRemoveTags}
+        onRemoveChange={setBatchRemoveTags}
+        onBusyChange={setIsMakingTag}
+      />
     </div>
   ) : null;
 
@@ -806,6 +857,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
           closedAccounts={closedAccounts}
           categoryOptions={categoryOptions.filter((o) => o.value)}
           householdMembers={householdMembers}
+          tags={tagList.tags}
         />
 
         {/* Action buttons */}
@@ -885,6 +937,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
                         <>
                           {isSplitTxn(txn) ? <span>{txn.splits.length} splits</span> : null}
                           {isRowLocked(txn) ? <LockMark /> : null}
+                          <RowMarks txn={txn} />
                         </>
                       }
                       selected={isChecked}
@@ -946,9 +999,14 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
                   <>
                     {shown.category && isSplitTxn(txn) ? <span>{txn.splits.length} splits</span> : null}
                     {isRowLocked(txn) ? <LockMark /> : null}
+                    <RowMarks txn={txn} />
                   </>
                 ),
-                onClick: canEditRow(txn) ? () => handleOpenEditTxn(txn) : undefined,
+                onClick: canEditRow(txn)
+                  ? () => handleOpenEditTxn(txn)
+                  : txn.receipt_count
+                    ? () => setReceiptsTxn(txn)
+                    : undefined,
               };
             }}
             emptyMessage={emptyState}
@@ -1095,7 +1153,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
               <button type="button" onClick={() => setIsTxnModalOpen(false)} className={secondaryButton}>
                 Cancel
               </button>
-              <button type="submit" form={ids.txnForm} disabled={isSavingTxn} className={primaryButton}>
+              <button type="submit" form={ids.txnForm} disabled={isSavingTxn || isMakingTag} className={primaryButton}>
                 {isSavingTxn ? "Saving…" : editingTxn ? "Save changes" : "Save transaction"}
               </button>
             </>
@@ -1231,8 +1289,30 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
               />
             </div>
 
+            <TagField
+              label="Tags"
+              list={tagList}
+              value={txnFormData.tag_ids}
+              // From the latest form: a new tag arrives after other fields may have changed.
+              onChange={(change) => setTxnFormData((data) => ({ ...data, tag_ids: change(data.tag_ids) }))}
+              known={editingTxn?.tags}
+              canCreate
+              onBusyChange={setIsMakingTag}
+            />
+
             <InlineError message={txnError} />
           </form>
+          <div className={`mt-6 pt-4 ${hairline}`}>
+            {editingTxn ? (
+              <ReceiptsSection
+                transactionId={editingTxn.id}
+                maxUploadMb={maxUploadMb}
+                onCountChange={setReceiptCount}
+              />
+            ) : (
+              <p className="text-sm text-sub">You can add receipts once the transaction is saved.</p>
+            )}
+          </div>
         </Dialog>
       )}
 
@@ -1272,6 +1352,15 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
               ["Account", accountName(sheetTxn)],
               ["Person", sheetMember ? <MemberName member={sheetMember} /> : JOINT],
               !!sheetTxn.notes && ["Notes", sheetTxn.notes],
+              !!sheetTxn.tags?.length && [
+                "Tags",
+                <span key="tags" className="flex flex-wrap justify-end gap-1">
+                  {sheetTxn.tags.map((tag) => (
+                    <TagChip key={tag.id} tag={tag} />
+                  ))}
+                </span>,
+              ],
+              !!sheetTxn.receipt_count && ["Receipts", receiptsLabel(sheetTxn.receipt_count)],
               isSplitTxn(sheetTxn) && [
                 "Splits",
                 <span key="splits" className="block space-y-1">
@@ -1287,6 +1376,11 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
               isRowLocked(sheetTxn) && ["Status", "In a closed year"],
             ]}
           />
+          {!canEditRow(sheetTxn) && !!sheetTxn.receipt_count && (
+            <div className="mt-4">
+              <ReceiptsSection transactionId={sheetTxn.id} maxUploadMb={maxUploadMb} readOnly />
+            </div>
+          )}
           {!isSplitTxn(sheetTxn) && (
             <div className="mt-4 flex flex-wrap items-end gap-2">
               <Picker
@@ -1300,6 +1394,12 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
             </div>
           )}
         </ActionSheet>
+      )}
+
+      {receiptsTxn && (
+        <Dialog title={payeeOf(receiptsTxn)} onClose={() => setReceiptsTxn(null)}>
+          <ReceiptsSection transactionId={receiptsTxn.id} maxUploadMb={maxUploadMb} readOnly />
+        </Dialog>
       )}
 
       {transferTxn && (

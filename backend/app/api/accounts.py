@@ -2,7 +2,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 from app.core.actor import Actor, authorize
+from app.core import receipt_store
 from app.core.batching import delete_in_batches, update_in_batches
+from app.services import receipts
 from app.core import clock
 from app.core.database import get_db
 from app.core.money import to_cents
@@ -494,7 +496,9 @@ def _delete_account_rows(db: Session, account: Account) -> None:
     )
     delete_in_batches(db, TransactionSplit, TransactionSplit.transaction_id.in_(own_txns))
     delete_in_batches(db, TransactionTag, TransactionTag.transaction_id.in_(own_txns))
+    files = receipts.storage_keys(db, Receipt.transaction_id.in_(own_txns))
     delete_in_batches(db, Receipt, Receipt.transaction_id.in_(own_txns))
+    receipt_store.discard(files)
     delete_in_batches(db, Transaction, Transaction.account_id == account_id)
     delete_in_batches(db, AccountBalanceSnapshot, AccountBalanceSnapshot.account_id == account_id)
     delete_in_batches(db, AccountValuation, AccountValuation.account_id == account_id)

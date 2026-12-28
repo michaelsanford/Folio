@@ -30,7 +30,7 @@ from sqlalchemy import case, delete, func, literal, or_, select, update
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.orm.attributes import set_committed_value
 
-from app.core import clock
+from app.core import clock, receipt_store
 from app.core.closed_accounts import AccountClosedError
 from app.core.money import from_cents, to_cents
 from app.core.period_lock import TransferPartnerClosedError, locked_before, open_period
@@ -42,6 +42,7 @@ from app.models.receipt import Receipt
 from app.models.tag import TransactionTag
 from app.models.transaction import Transaction, TransactionSplit
 from app.schemas.transaction import TransactionCreate, TransactionSplitCreate, TransactionUpdate
+from app.services import receipts, tags
 
 NOT_FOUND = 404
 BAD_REQUEST = 400
@@ -336,10 +337,12 @@ def create_transaction(db: Session, data: TransactionCreate) -> Transaction:
     account = _require_visible_account(db, data.account_id)
     _require_member(db, data.assigned_member_id)
 
-    txn = Transaction(**data.model_dump(exclude={"splits"}))
+    txn = Transaction(**data.model_dump(exclude={"splits", "tag_ids"}))
     txn.splits = _build_splits(db, data.splits, txn.amount_cents)
     db.add(txn)
     db.flush()  # The closed-year lock runs here.
+    if data.tag_ids:
+        tags.set_tags(db, txn.id, data.tag_ids)
 
     _learn_from(db, txn)
     apply_balance_deltas(db, {account: ledger_contribution(account, txn.amount_cents, txn.transaction_date)})
@@ -355,7 +358,7 @@ def update_transaction(db: Session, transaction_id: str, data: TransactionUpdate
 
     changes = {
         field: value
-        for field, value in data.model_dump(exclude={"splits"}, exclude_unset=True).items()
+        for field, value in data.model_dump(exclude={"splits", "tag_ids"}, exclude_unset=True).items()
         if value is not None or field not in _REQUIRED_FIELDS
     }
     old_account = _account_of(db, txn)
@@ -395,9 +398,13 @@ def update_transaction(db: Session, transaction_id: str, data: TransactionUpdate
         txn.splits = new_splits
     if changes.keys() & {"amount", "account_id"}:
         _unlink_if_not_offsetting(db, txn)
+    if data.tag_ids is not None:
+        tags.set_tags(db, txn.id, data.tag_ids)
     db.flush()
 
-    _learn_from(db, txn)
+    # Tagging alone says nothing about the payee's category.
+    if data.model_fields_set != {"tag_ids"}:
+        _learn_from(db, txn)
     deltas: dict[Account, int] = {}
     _add_delta(deltas, old_account, -old_contribution)
     _add_delta(deltas, new_account, ledger_contribution(new_account, txn.amount_cents, txn.transaction_date))
@@ -417,12 +424,14 @@ def delete_transaction(db: Session, transaction_id: str) -> None:
     # pointer here so it stops counting as a transfer.
     _detach_partners(db, [txn])
     # Nor ON DELETE CASCADE.
+    files = receipts.storage_keys(db, Receipt.transaction_id == txn.id)
     for model in (TransactionTag, Receipt):
         db.execute(delete(model).where(model.transaction_id == txn.id))
     db.delete(txn)
     db.flush()
     apply_balance_deltas(db, {account: -contribution})
     db.commit()
+    receipt_store.discard(files)
 
 
 def _detach_partners(db: Session, txns: Sequence[Transaction]) -> None:

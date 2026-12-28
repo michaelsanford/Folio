@@ -1,8 +1,8 @@
 """Deploy-time database tasks.
 
     uv run python -m app.cli migrate [--app-role-arn ARN]
-    uv run python -m app.cli export <dir outside the repo>/folio-backup.db.zst
-    uv run python -m app.cli import <dir outside the repo>/folio-backup.db.zst
+    uv run python -m app.cli export <dir outside the repo>/folio-backup.db.zst [--receipts <folder>]
+    uv run python -m app.cli import <dir outside the repo>/folio-backup.db.zst [--receipts <folder>]
 
 Brings the schema to head, seeds the default categories and rules, and, on the
 serverless database, makes sure the app's own database role exists, may read
@@ -17,6 +17,9 @@ Locally the same command migrates and seeds the DATABASE_URL database.
 ``export`` writes every table to a portable, compressed SQLite file (the
 teardown backup); ``import`` loads one into an empty, migrated database
 (run ``migrate`` first, then import before anything else writes to it).
+``--receipts`` copies the receipt files too: out to ``<folder>/<household>/<year>/<id>``,
+and back under the same keys. Against the serverless database, set
+S3_BUCKET_NAME to the stack's bucket.
 """
 from __future__ import annotations
 
@@ -338,8 +341,10 @@ def main(argv: list[str] | None = None) -> int:
     uc.add_argument("--region", required=True)
     e = sub.add_parser("export", help="write every table to a .db.zst file")
     e.add_argument("path")
+    e.add_argument("--receipts", metavar="FOLDER", help="also copy the receipt files into this folder")
     i = sub.add_parser("import", help="load a .db.zst export into an empty database")
     i.add_argument("path")
+    i.add_argument("--receipts", metavar="FOLDER", help="also put back the receipt files from this folder")
     args = parser.parse_args(argv)
     if args.command == "migrate":
         migrate(args.app_role_arn)
@@ -356,15 +361,22 @@ def main(argv: list[str] | None = None) -> int:
         from pathlib import Path
 
         from app.services.archive.export import export_database, import_database
+        from app.services.archive.receipt_files import copy_out, put_back
 
+        if args.receipts and settings.is_dsql and not settings.S3_BUCKET_NAME:
+            parser.error("set S3_BUCKET_NAME to the stack's bucket to copy receipts")
         engine = _admin_engine()
         try:
             with Session(engine) as db:
                 if args.command == "export":
                     counts = export_database(db, Path(args.path))
+                    if args.receipts:
+                        copy_out(db, Path(args.receipts))
                 else:
                     _clear_seeded_defaults(db)
                     counts = import_database(db, Path(args.path))
+                    if args.receipts:
+                        put_back(db, Path(args.receipts))
         finally:
             engine.dispose()
         total = sum(counts.values())
