@@ -82,6 +82,7 @@ describe("InvestmentsView layout", () => {
     // Skip the once-per-session refresh; tests that want it clear this.
     sessionStorage.setItem("folio.quotes.autoRefreshed", "1");
     vi.spyOn(api, "getPerformance").mockResolvedValue(performance);
+    vi.spyOn(api, "getInvestmentActivities").mockResolvedValue([]);
     vi.spyOn(api, "getFxRate").mockResolvedValue({ pair: "USDCAD", rate: null });
     vi.spyOn(api, "fetchAutomatedQuotes").mockResolvedValue({} as never);
     vi.spyOn(api, "lookupSymbol").mockResolvedValue({ query: "XEQT", found: false });
@@ -164,6 +165,7 @@ describe("quote markers and ticker", () => {
     vi.restoreAllMocks();
     sessionStorage.setItem("folio.quotes.autoRefreshed", "1");
     vi.spyOn(api, "getFxRate").mockResolvedValue({ pair: "USDCAD", rate: null });
+    vi.spyOn(api, "getInvestmentActivities").mockResolvedValue([]);
   });
 
   it("marks delayed, extended-hours and hand-entered prices differently", async () => {
@@ -204,6 +206,7 @@ describe("quote markers and ticker", () => {
 
   it("previews the listing a typed symbol resolves to", async () => {
     vi.spyOn(api, "getPerformance").mockResolvedValue(performance);
+    vi.spyOn(api, "getInvestmentActivities").mockResolvedValue([]);
     vi.spyOn(api, "lookupSymbol").mockResolvedValue({
       query: "XEQT", found: true, listing: "XEQT.TO", name: "iShares Core Equity ETF Portfolio",
       exchange: "TOR", currency: "CAD", price: 43.17, source: "YAHOO", session: "REGULAR",
@@ -233,6 +236,7 @@ describe("InvestmentsView holdings on a phone", () => {
     vi.restoreAllMocks();
     sessionStorage.setItem("folio.quotes.autoRefreshed", "1");
     vi.spyOn(api, "getPerformance").mockResolvedValue(performance);
+    vi.spyOn(api, "getInvestmentActivities").mockResolvedValue([]);
     vi.spyOn(api, "getFxRate").mockResolvedValue({ pair: "USDCAD", rate: null });
     vi.spyOn(api, "fetchAutomatedQuotes").mockResolvedValue({} as never);
   });

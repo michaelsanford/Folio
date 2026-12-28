@@ -91,6 +91,7 @@ describe("InvestmentsView quotes", () => {
     vi.restoreAllMocks();
     sessionStorage.clear();
     vi.spyOn(api, "getPerformance").mockResolvedValue(mockPerformance);
+    vi.spyOn(api, "getInvestmentActivities").mockResolvedValue([]);
     vi.spyOn(api, "getFxRate").mockResolvedValue({
       pair: "USDCAD",
       rate: 1.385,
@@ -234,7 +235,7 @@ describe("summarizeRefresh", () => {
   it.each([
     [undefined, "Contributions less withdrawals"],
     ["WITH_PURCHASES", "Including purchases without a recorded contribution"],
-    ["COST", "What your holdings cost, since no contributions are recorded"],
+    ["COST", "What you paid for holdings, since no contributions are recorded"],
   ] as const)("says what the money added is based on (%s)", async (basis, caption) => {
     vi.spyOn(api, "getPerformance").mockResolvedValue({ ...mockPerformance, net_invested_basis: basis });
     renderWithTheme(<InvestmentsView accounts={[mockAccount]} onDataModified={vi.fn()} />);
@@ -253,6 +254,7 @@ describe("InvestmentsView accounts and typed numbers", () => {
     sessionStorage.setItem("folio.quotes.autoRefreshed", "1");
     vi.spyOn(api, "getFxRate").mockResolvedValue({ pair: "USDCAD", rate: null });
     vi.spyOn(api, "getPerformance").mockResolvedValue(mockPerformance);
+    vi.spyOn(api, "getInvestmentActivities").mockResolvedValue([]);
     vi.spyOn(api, "revalueInvestments").mockResolvedValue({} as never);
   });
 

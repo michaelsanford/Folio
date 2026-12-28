@@ -68,6 +68,7 @@ describe("Add holding form", () => {
     vi.restoreAllMocks();
     sessionStorage.setItem("folio.quotes.autoRefreshed", "1");
     vi.spyOn(api, "getPerformance").mockResolvedValue(emptyPerformance);
+    vi.spyOn(api, "getInvestmentActivities").mockResolvedValue([]);
     vi.spyOn(api, "getFxRate").mockResolvedValue({ pair: "USDCAD", rate: null });
     vi.spyOn(api, "lookupSymbol").mockResolvedValue(vfv);
     vi.spyOn(api, "createHolding").mockResolvedValue({} as HoldingValuation);

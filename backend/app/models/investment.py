@@ -131,6 +131,9 @@ class Lot(AttributedMixin, Base):
     # True when the lot only says what was held on trade_date (a holdings
     # export), not that it was bought that day. NULL on rows from before 0011.
     is_snapshot = Column(Boolean, nullable=True)
+    # The activity that made this lot (a purchase paid with cash, or money
+    # moving in the cash position); it goes when the activity goes.
+    activity_id = Column(String(36), nullable=True)
 
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
 
@@ -246,6 +249,8 @@ class InvestmentActivity(AttributedMixin, Base):
     amount_cents = Column(Integer, nullable=False, default=0)
     fee_cents = Column(Integer, nullable=False, default=0)
     notes = Column(String(500), nullable=True)
+    # A sale whose units are taken out of the lots. NULL or false: a record only.
+    reduces_holding = Column(Boolean, nullable=True)
 
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
 

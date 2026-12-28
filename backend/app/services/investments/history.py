@@ -23,6 +23,7 @@ sale are never taken as withdrawn: they may as well be waiting to be reinvested.
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
@@ -114,7 +115,10 @@ class AccountHistory:
         end: date,
         end_value_cents: int,
         valuer: Valuer,
+        closed: Mapping[str, Decimal] | None = None,
     ) -> None:
+        """``closed``: for a past ``end``, what sales had taken from each lot by then."""
+        self._closed = closed or {}
         self._end = end
         self._end_value = end_value_cents
         self._valuer = valuer
@@ -134,7 +138,8 @@ class AccountHistory:
         self._cash_moves: dict[date, int] = defaultdict(int)
         # The purchases among them, as positive amounts.
         self._purchases: dict[date, int] = defaultdict(int)
-        self._sales: dict[str, list[tuple[date, Decimal]]] = defaultdict(list)
+        # (day, units, taken out of the lots)
+        self._sales: dict[str, list[tuple[date, Decimal, bool]]] = defaultdict(list)
         self._known_from = date.min
         self._read(activities)
 
@@ -160,7 +165,7 @@ class AccountHistory:
                 self._known_only_from(a.trade_date)
             quantity = abs(Decimal(a.quantity or 0))
             if a.type == InvestmentActivityType.SELL:
-                self._sales[a.security_id].append((a.trade_date, quantity))
+                self._sales[a.security_id].append((a.trade_date, quantity, bool(a.reduces_holding)))
             if a.type == InvestmentActivityType.BUY and a.security_id in held:
                 bought[a.security_id].append((a.trade_date, quantity))
                 continue  # its lot says what it cost
@@ -189,15 +194,19 @@ class AccountHistory:
 
     def _check_sales(self, holding: Holding, lots: list[Lot]) -> None:
         sales = self._sales.get(holding.security_id, [])
-        closed = sum((Decimal(lot.closed_quantity) for lot in lots), Decimal(0))
-        if closed == sum((q for _, q in sales), Decimal(0)):
+        closed = sum((Decimal(self._closed.get(lot.id, lot.closed_quantity)) for lot in lots), Decimal(0))
+        applied = [s for s in sales if s[2]]
+        recorded = [s for s in sales if not s[2]]
+        # Sales taken out of the lots are exact; the rest must explain what else is closed.
+        unexplained = closed - sum((q for _, q, _ in applied), Decimal(0))
+        if unexplained == sum((q for _, q, _ in recorded), Decimal(0)):
             return
-        if closed:
+        if unexplained:
             self._complete = False  # sold, but not when or for how much
         else:
             # The lots were rewritten to what was left after the sale.
-            self._known_only_from(max(day for day, _ in sales))
-        self._sales.pop(holding.security_id, None)
+            self._known_only_from(max(day for day, _, _ in recorded))
+        self._sales[holding.security_id] = applied
 
     def _is_snapshot(self, holding: Holding, lot: Lot) -> bool:
         if lot.is_snapshot is not None:
@@ -220,14 +229,22 @@ class AccountHistory:
         that balance is all we know, so a purchase it can't cover leaves it as
         it was.
         """
-        opening = 0 if start is None else self._recorded_cash
+        # Cash moved by an activity after ``start`` wasn't there yet.
+        moved_since = [lot for lot in self._cash_lots if lot.activity_id and start and lot.trade_date > start]
+        opening = 0
+        if start is not None:
+            opening = self._recorded_cash - round_half_up_cents(
+                sum((_open(lot) for lot in moved_since), Decimal(0)) * 100
+            )
         run = _Cash(opening)
         # Before then some purchases are missing or misdated, so what looks
         # like a shortfall may not be one.
         may_imply = self._known_from <= (start or date.min)
         if start is not None:
             earlier = self._from_the_start
-            run.adds_up = start >= earlier.unclear_until and all(lot.trade_date <= start for lot in self._cash_lots)
+            run.adds_up = start >= earlier.unclear_until and all(
+                lot.activity_id or lot.trade_date <= start for lot in self._cash_lots
+            )
             # Money recorded earlier and not spent yet could pay for a purchase.
             may_imply = may_imply and earlier.at_end_of(start) - opening <= self._spare
         # Recorded contributions may be off by rounding; without any, every
@@ -280,7 +297,7 @@ class AccountHistory:
             lots = [lot for lot in self._lots[h.id] if lot.trade_date < day or (not before and lot.trade_date == day)]
             units = sum((Decimal(lot.quantity) for lot in lots), Decimal(0))
             quantity = units - sum(
-                (q for d, q in self._sales.get(h.security_id, ()) if d < day or (not before and d == day)),
+                (q for d, q, _ in self._sales.get(h.security_id, ()) if d < day or (not before and d == day)),
                 Decimal(0),
             )
             if quantity < 0:

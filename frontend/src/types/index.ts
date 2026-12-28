@@ -1038,6 +1038,38 @@ export interface HoldingValuation {
 export type QuoteSource = "MANUAL" | "YAHOO" | "TMX" | "IMPORT";
 export type QuoteSession = "PRE" | "REGULAR" | "POST";
 
+/** One recorded investment activity. `amount` is signed: money into the account is positive. */
+export interface InvestmentActivity {
+  id: string;
+  account_id: string;
+  account_name?: string | null;
+  type: InvestmentActivityType;
+  trade_date: string;
+  symbol?: string | null;
+  name?: string | null;
+  /** Decimal as a string. */
+  quantity?: string | null;
+  amount: number;
+  fee: number;
+  notes?: string | null;
+  /** It moved the account's cash, by `amount` less `fee`. */
+  affects_cash: boolean;
+  /** A sale whose units are out of the position. */
+  reduces_holding: boolean;
+  /** A purchase that added its own units, which go if it is deleted. */
+  adds_holding: boolean;
+}
+
+/** `PUT /investments/activities/{id}`: fields left out stay as they are. */
+export interface InvestmentActivityChanges {
+  trade_date?: string;
+  quantity?: string;
+  amount?: string;
+  fee?: string;
+  notes?: string | null;
+  affects_cash?: boolean;
+}
+
 /** `POST /investments/quotes/fetch-automated`. */
 export interface QuoteRefreshResponse {
   updated_count: number;
@@ -1102,6 +1134,8 @@ export interface PerformanceResponse {
   /** Purchases no recorded money covers, counted in the returns as money put in that day. */
   implied_contributions?: number;
   unpriced_holdings: string[];
+  /** The account keeps a cash position, even one at zero (not listed). */
+  has_cash_position?: boolean;
 }
 
 /** One month-end value of the account's current positions. */

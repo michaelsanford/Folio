@@ -71,6 +71,7 @@ describe("InvestmentsView accessibility", () => {
     window.alert = alertSpy as never;
     window.confirm = confirmSpy as never;
     vi.spyOn(api, "getPerformance").mockResolvedValue(base);
+    vi.spyOn(api, "getInvestmentActivities").mockResolvedValue([]);
     vi.spyOn(api, "getFxRate").mockResolvedValue({ pair: "USDCAD", rate: null });
     vi.spyOn(api, "lookupSymbol").mockResolvedValue({ query: "X", found: false } as never);
   });

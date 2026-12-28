@@ -38,6 +38,7 @@ from app.models.investment import (
 )
 from app.services.fx import load_rates, rate_between
 from app.services.investments.history import AccountHistory
+from app.services.investments.lots import closed_as_of
 from app.services.investments.symbols import is_canadian_listing, listing_currency
 
 DAYS_PER_YEAR = 365.0
@@ -143,34 +144,84 @@ def holdings_on(holdings: list[Holding], as_of: date | None) -> list[Holding]:
     return [h for h in holdings if not h.lots or _lots_on(h, as_of)]
 
 
-def value_holdings(db: Session, holdings: list[Holding], as_of: date | None = None) -> list[dict]:
+def value_holdings(
+    db: Session,
+    holdings: list[Holding],
+    as_of: date | None = None,
+    closed: Mapping[str, Decimal] | None = None,
+) -> list[dict]:
     """Value many holdings with a single batched price lookup."""
     rows = latest_quote_rows(db, [h.security_id for h in holdings], as_of)
     rates = load_rates(db)
+    if closed is None:
+        closed = _past_closed(db, holdings, as_of)
     return [
-        holding_valuation(db, h, as_of, quote=rows.get(h.security_id), batched=True, rates=rates) for h in holdings
+        holding_valuation(
+            db, h, as_of, quote=rows.get(h.security_id), batched=True, rates=rates, closed=closed
+        )
+        for h in holdings
     ]
 
 
-def open_quantity(holding: Holding, as_of: date | None = None) -> Decimal:
-    """Units held (today, or on ``as_of``), i.e. purchased minus disposed, across lots."""
+def held_valuations(db: Session, holdings: list[Holding], as_of: date | None = None) -> list[dict]:
+    """``value_holdings`` for listing: without the positions sold out by then."""
+    return [
+        v
+        for h, v in zip(holdings, value_holdings(db, holdings, as_of))
+        if not is_sold_out(h, v["quantity"])
+    ]
+
+
+def _closed(lot: Lot, closed: Mapping[str, Decimal] | None) -> Decimal:
+    if closed is not None and lot.id in closed:
+        return closed[lot.id]
+    return Decimal(lot.closed_quantity)
+
+
+def _past_closed(
+    db: Session,
+    holdings: list[Holding],
+    as_of: date | None,
+    activities: list[InvestmentActivity] | None = None,
+) -> Mapping[str, Decimal] | None:
+    """For a past day, what the lots had lost by then: ``closed_quantity``
+    also counts sales made since."""
+    if as_of is None or as_of >= clock.today():
+        return None
+    return closed_as_of(db, holdings, as_of, activities)
+
+
+def open_quantity(
+    holding: Holding, as_of: date | None = None, closed: Mapping[str, Decimal] | None = None
+) -> Decimal:
+    """Units held (today, or on ``as_of``), i.e. purchased minus disposed, across lots.
+
+    A past ``as_of`` needs ``closed`` (``closed_as_of``) where sales reduced the lots.
+    """
     return sum(
-        (Decimal(lot.quantity) - Decimal(lot.closed_quantity) for lot in _lots_on(holding, as_of)),
+        (Decimal(lot.quantity) - _closed(lot, closed) for lot in _lots_on(holding, as_of)),
         Decimal(0),
     )
 
 
-def open_cost_basis_cents(holding: Holding, as_of: date | None = None) -> int:
+def open_cost_basis_cents(
+    holding: Holding, as_of: date | None = None, closed: Mapping[str, Decimal] | None = None
+) -> int:
     """Cost of the units held, pro-rated within each partially sold lot, in
-    the account's currency."""
-    total = 0
+    the account's currency. Rounded once, so lot shares don't drift by cents."""
+    total = Decimal(0)
     for lot in _lots_on(holding, as_of):
         qty = Decimal(lot.quantity)
         if qty == 0:
             continue
-        remaining = (qty - Decimal(lot.closed_quantity)) / qty
-        total += int((Decimal(lot.cost_basis_cents + lot.fee_cents) * remaining).to_integral_value())
-    return total
+        remaining = (qty - _closed(lot, closed)) / qty
+        total += Decimal(lot.cost_basis_cents + lot.fee_cents) * remaining
+    return int(total.to_integral_value())
+
+
+def is_sold_out(holding: Holding, quantity: Decimal) -> bool:
+    """Nothing left of what was bought. The row stays for the history but is not listed."""
+    return bool(holding.lots) and quantity == 0
 
 
 def holding_valuation(
@@ -180,6 +231,7 @@ def holding_valuation(
     quote: PriceQuote | None = None,
     batched: bool = False,
     rates: Mapping[str, Decimal] | None = None,
+    closed: Mapping[str, Decimal] | None = None,
 ) -> dict:
     """Market value, cost basis, and unrealized gain for one position, in the
     account's currency.
@@ -191,8 +243,10 @@ def holding_valuation(
     When valuing many holdings, pass ``quote`` (from :func:`latest_quote_rows`)
     with ``batched=True``, and ``rates``, to avoid queries per holding.
     """
-    quantity = open_quantity(holding, as_of)
-    cost_cents = open_cost_basis_cents(holding, as_of)
+    if closed is None and not batched:
+        closed = _past_closed(db, [holding], as_of)
+    quantity = open_quantity(holding, as_of, closed)
+    cost_cents = open_cost_basis_cents(holding, as_of, closed)
     if not batched:
         quote = latest_quote_rows(db, [holding.security_id], as_of).get(holding.security_id)
 
@@ -436,6 +490,24 @@ def _percent(rate: float | None) -> float | None:
     return round(rate * 100.0, 2) if rate is not None else None
 
 
+def _paid_in_cents(
+    holdings: list[Holding], activities: list[InvestmentActivity], end: date, cost_cents: int
+) -> int:
+    """What purchases put into an account with no recorded contributions.
+
+    The cost of what is held, until activity has moved money inside the
+    account: then what a sale gained, or a dividend kept as cash, is growth.
+    """
+    lots = [(h, lot) for h in holdings for lot in _lots_on(h, end)]
+    sales = [a for a in activities if a.type == InvestmentActivityType.SELL and a.reduces_holding]
+    if not sales and not any(lot.activity_id for _, lot in lots):
+        return cost_cents
+    # Everything bought with money from outside, less proceeds that left again.
+    paid = sum(lot.cost_basis_cents + lot.fee_cents for _, lot in lots if lot.activity_id is None)
+    kept = {lot.activity_id for h, lot in lots if is_cash(h)}
+    return paid - sum(a.amount_cents - a.fee_cents for a in sales if a.id not in kept)
+
+
 def account_performance(db: Session, account_id: str, as_of: date | None = None) -> dict:
     """Valuation plus money-weighted and time-weighted returns per period.
 
@@ -451,17 +523,19 @@ def account_performance(db: Session, account_id: str, as_of: date | None = None)
     end = as_of or clock.today()
 
     holdings = holdings_on(load_holdings(db, [account_id]), end)
-    valuations = value_holdings(db, holdings, end)
-
-    market_cents = sum(v["market_value_cents"] for v in valuations)
-    cost_cents = sum(v["cost_basis_cents"] for v in valuations)
-
-    activities = (
+    # All of it: valuing a past day also needs to know which sales came later.
+    every = (
         db.query(InvestmentActivity)
-        .filter(InvestmentActivity.account_id == account_id, InvestmentActivity.trade_date <= end)
+        .filter(InvestmentActivity.account_id == account_id)
         .order_by(InvestmentActivity.trade_date.asc())
         .all()
     )
+    activities = [a for a in every if a.trade_date <= end]
+    closed = _past_closed(db, holdings, end, every)
+    valuations = value_holdings(db, holdings, end, closed)
+
+    market_cents = sum(v["market_value_cents"] for v in valuations)
+    cost_cents = sum(v["cost_basis_cents"] for v in valuations)
 
     contributions_cents = sum(
         a.amount_cents for a in activities if a.type == InvestmentActivityType.CONTRIBUTION
@@ -481,7 +555,7 @@ def account_performance(db: Session, account_id: str, as_of: date | None = None)
 
     # Every date the history can ask for, priced in one load.
     valuer = PositionValuer(db, holdings, [end, *starts.values()])
-    history = AccountHistory(holdings, activities, end, market_cents, valuer)
+    history = AccountHistory(holdings, activities, end, market_cents, valuer, closed)
 
     returns = {}
     implied_cents = 0
@@ -499,12 +573,15 @@ def account_performance(db: Session, account_id: str, as_of: date | None = None)
             net_invested_cents += implied
             net_invested_basis = "WITH_PURCHASES"
     elif holdings and not any(a.type.is_external_flow for a in activities):
-        net_invested_cents = cost_cents
+        net_invested_cents = _paid_in_cents(holdings, activities, end, cost_cents)
         net_invested_basis = "COST"
+
+    listed = [v for h, v in zip(holdings, valuations) if not is_sold_out(h, v["quantity"])]
 
     return {
         "account_id": account_id,
         "as_of": end,
+        "has_cash_position": any(is_cash(h) for h in holdings),
         "market_value_cents": market_cents,
         "cost_basis_cents": cost_cents,
         "unrealized_gain_cents": market_cents - cost_cents,
@@ -516,9 +593,9 @@ def account_performance(db: Session, account_id: str, as_of: date | None = None)
         # The question the net worth chart cannot answer on its own: how much of
         # the balance is money saved versus money earned.
         "market_growth_cents": market_cents - net_invested_cents,
-        "holdings": valuations,
+        "holdings": listed,
         "returns": returns,
-        "unpriced_holdings": [v["symbol"] for v in valuations if not v["is_priced"]],
+        "unpriced_holdings": [v["symbol"] for v in listed if not v["is_priced"]],
     }
 
 

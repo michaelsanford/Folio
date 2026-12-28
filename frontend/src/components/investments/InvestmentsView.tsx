@@ -1,17 +1,20 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from "react";
-import { AlertTriangle, ChevronDown, MoreHorizontal, Plus, RefreshCw, Trash2, UploadCloud } from "lucide-react";
+import { AlertTriangle, ChevronDown, HandCoins, MoreHorizontal, Plus, RefreshCw, Trash2, UploadCloud } from "lucide-react";
 import { LazyChart } from "../common/LazyChart";
 import { Money } from "../common/Money";
 import { Stat, Stats } from "../common/Stat";
 import { ProjectionPanel } from "./ProjectionPanel";
 import { QuoteBadge, formatQuoteTime } from "./QuoteBadge";
 import { QuoteTicker } from "./QuoteTicker";
+import { ActivityDialog, isCashHolding } from "./ActivityDialog";
+import { ActivityList } from "./ActivityList";
 import { isInvestmentAccount } from "../../constants/canadianAccountTypes";
 import { useChartTheme } from "../../hooks/useChartTheme";
 import { formatDate, formatMoney, formatMoneyCompact, formatNumber, formatPercent, escapeHtml, priceDecimals, todayIsoDate } from "../../utils/format";
 import type {
   Account,
   HoldingValuation,
+  InvestmentActivity,
   PerformanceResponse,
   QuoteRefreshResponse,
   QuoteSession,
@@ -24,6 +27,7 @@ import { useCanEdit } from "../../hooks/useSession";
 import { ActionSheet, DetailList } from "../common/ActionSheet";
 import { Dialog } from "../common/Dialog";
 import {
+  checkboxClass,
   dangerIconButton,
   iconButton,
   inputClass,
@@ -79,7 +83,7 @@ const priceFormat = (h: HoldingValuation, accountCurrency: string): PriceFormat 
 const NET_INVESTED_CAPTION = {
   RECORDED: "Contributions less withdrawals",
   WITH_PURCHASES: "Including purchases without a recorded contribution",
-  COST: "What your holdings cost, since no contributions are recorded",
+  COST: "What you paid for holdings, since no contributions are recorded",
 };
 
 /** Why a holding is shown at cost. */
@@ -187,6 +191,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
   }, []);
 
   const uid = useId();
+  const activityHeadingId = `${uid}-activity`;
   const addFormId = `${uid}-add`;
   const priceFormId = `${uid}-prices`;
   const [addError, setAddError] = useState<string | null>(null);
@@ -213,6 +218,23 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
   const [quotesRefreshedAt, setQuotesRefreshedAt] = useState<string | null>(() => sessionGet(REFRESHED_AT_KEY));
   const [symbolLookup, setSymbolLookup] = useState<SymbolLookupResponse | null>(null);
   const [isLookingUp, setIsLookingUp] = useState(false);
+  const [activities, setActivities] = useState<InvestmentActivity[] | null>(null);
+  const [activityError, setActivityError] = useState<string | null>(null);
+  // Recording (empty, or a sale of `sellSymbol`) or editing `activity`.
+  const [activityForm, setActivityForm] = useState<{ activity?: InvestmentActivity; sellSymbol?: string } | null>(null);
+  // Unchosen (null): pay with cash whenever the cash covers the cost.
+  const [payChoice, setPayChoice] = useState<boolean | null>(null);
+  const savedRef = useRef(false);
+
+  // A position sold out takes the button that opened the form with it.
+  // Runs after the dialog has handed focus back.
+  useEffect(() => {
+    if (activityForm || !savedRef.current) return;
+    savedRef.current = false;
+    if (!document.activeElement || document.activeElement.matches("body, main")) {
+      document.getElementById(activityHeadingId)?.focus();
+    }
+  }, [activityForm, activityHeadingId]);
 
   useEffect(() => {
     if (!accountId && investmentAccounts.length > 0) {
@@ -246,6 +268,17 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
       return;
     }
     setIsLoading(true);
+    // Its own failure: the holdings still show without the list.
+    const list = api.getInvestmentActivities(id).then(
+      (rows) => {
+        if (requestId !== latestRequest.current) return;
+        setActivities(rows);
+        setActivityError(null);
+      },
+      (err) => {
+        if (requestId === latestRequest.current) setActivityError(errorMessage(err));
+      }
+    );
     try {
       const report = await api.getPerformance(id);
       if (requestId !== latestRequest.current) return;
@@ -257,6 +290,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
     } finally {
       if (requestId === latestRequest.current) setIsLoading(false);
     }
+    await list;
   };
 
   const loadFxRate = async () => {
@@ -280,6 +314,9 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
     setLoadError(null);
     setConfirmingDelete(null);
     setSheetHolding(null);
+    setActivities(null);
+    setActivityError(null);
+    setActivityForm(null);
     if (!accountId || autoRefreshPendingRef.current || autoRefreshDue()) return;
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -400,6 +437,12 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
   const addPriceCurrency = (symbolLookup?.found && symbolLookup.currency) || currency;
   const addMarketValue = addQuantity !== null && addPrice !== null ? addQuantity * addPrice : null;
 
+  const cashAvailable = performance?.holdings.find((h) => h.symbol === `$${currency}`)?.market_value ?? 0;
+  // What buying would take from cash: nothing yet counts as covered.
+  const addCost = (parseAmount(newHolding.cost_basis) ?? 0) + (parseAmount(newHolding.fee) ?? 0);
+  const cashCovers = Math.round(addCost * 100) <= Math.round(cashAvailable * 100);
+  const payFromCash = cashAvailable > 0 && cashCovers && (payChoice ?? true);
+
   const handleAddHolding = async (e: React.FormEvent) => {
     e.preventDefault();
     if (addSaving) return;
@@ -438,6 +481,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
             : { price: addPriceText, price_source: "MANUAL" as QuoteSource }
           : {}),
         price_currency: addPriceCurrency,
+        ...(payFromCash ? { pay_from_cash: true } : {}),
       });
       setIsAddOpen(false);
       setNewHolding(emptyHolding());
@@ -823,7 +867,22 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
 
   const openAdd = () => {
     setAddError(null);
+    setPayChoice(null);
     setIsAddOpen(true);
+  };
+
+  const account = investmentAccounts.find((a) => a.id === accountId);
+
+  const reload = async () => {
+    await load();
+    onDataModified();
+  };
+
+  const handleActivitySaved = async (message: string) => {
+    await reload();
+    savedRef.current = true;
+    setActivityForm(null);
+    setNotice(message);
   };
 
   const fxAvailable = fxRate?.rate !== null && fxRate?.rate !== undefined;
@@ -912,6 +971,9 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
               <UploadCloud className="w-4 h-4 text-sub" strokeWidth={1.5} aria-hidden="true" /> Import holdings
             </button>
           )}
+          <button type="button" onClick={() => setActivityForm({})} disabled={!performance} className={btnSecondary}>
+            Record activity
+          </button>
           <button type="button" onClick={openAdd} className={btnPrimary}>
             <Plus className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" /> Add holding
           </button>
@@ -1111,7 +1173,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
                     <th scope="col" className="text-right font-normal h-10 px-3 w-[14%]">Market value</th>
                     <th scope="col" className="hidden lg:table-cell text-right font-normal h-10 px-3 w-[9%]">Weight</th>
                     <th scope="col" className="text-right font-normal h-10 px-3 w-[13%]">Unrealized</th>
-                    <th scope="col" className="h-10 px-2 w-11">
+                    <th scope="col" className="h-10 px-2 w-11 lg:w-24">
                       <span className="sr-only">Actions</span>
                     </th>
                   </tr>
@@ -1150,14 +1212,27 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
                       </td>
                       <td className="px-2 text-right">
                         {canEdit && (
-                          <button
-                            type="button"
-                            onClick={() => requestDelete(h)}
-                            aria-label={`Delete ${h.symbol}`}
-                            className={dangerIconButton}
-                          >
-                            <Trash2 className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
-                          </button>
+                          <div className="flex flex-col items-end lg:flex-row lg:justify-end">
+                            {!isCashHolding(h) && (
+                              <button
+                                type="button"
+                                onClick={() => setActivityForm({ sellSymbol: h.symbol })}
+                                aria-label={`Record sale of ${h.symbol}`}
+                                title="Record sale"
+                                className={iconButton}
+                              >
+                                <HandCoins className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => requestDelete(h)}
+                              aria-label={`Delete ${h.symbol}`}
+                              className={dangerIconButton}
+                            >
+                              <Trash2 className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
+                            </button>
+                          </div>
                         )}
                       </td>
                     </tr>
@@ -1168,6 +1243,36 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
           </>
         )}
       </section>
+
+      {performance && account && (
+        <ActivityList
+          key={accountId}
+          headingId={activityHeadingId}
+          activities={activities}
+          loadError={activityError}
+          onRetry={() => void load()}
+          currency={currency}
+          canEdit={canEdit}
+          onEdit={(activity) => setActivityForm({ activity })}
+          onDeleted={async (activity) => {
+            await reload();
+            setNotice(`Deleted the ${activity.type === "SELL" ? "sale" : "activity"}.`);
+          }}
+        />
+      )}
+
+      {activityForm && account && performance && (
+        <ActivityDialog
+          account={account}
+          holdings={sortedHoldings}
+          cash={cashAvailable}
+          hasCashPosition={performance.has_cash_position ?? cashAvailable > 0}
+          activity={activityForm.activity}
+          sellSymbol={activityForm.sellSymbol}
+          onClose={() => setActivityForm(null)}
+          onSaved={handleActivitySaved}
+        />
+      )}
 
       {/* Returns */}
       {performance && (
@@ -1498,6 +1603,28 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
                 {formatMoney(addPrice!, { currency: addPriceCurrency, decimals: priceDecimals(addPrice) })})
               </p>
             )}
+            {cashAvailable > 0 && (
+              <div>
+                <label className="flex items-start gap-3 min-h-11 md:min-h-0 py-2 text-base md:text-sm text-main cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={payFromCash}
+                    disabled={!cashCovers}
+                    onChange={(e) => setPayChoice(e.target.checked)}
+                    aria-describedby={cashCovers ? undefined : `${uid}-short`}
+                    className={`${checkboxClass} shrink-0 mt-0.5`}
+                  />
+                  <span className="min-w-0 break-words">
+                    Pay with cash in this account ({formatMoney(cashAvailable, { currency })} available)
+                  </span>
+                </label>
+                {!cashCovers && (
+                  <p id={`${uid}-short`} className="text-sm text-sub break-words">
+                    Not enough cash: this costs {formatMoney(addCost, { currency })}.
+                  </p>
+                )}
+              </div>
+            )}
             <p className="text-sm text-sub">
               For Canadian securities, add <span className="font-mono text-sub">.TO</span> for TSX (e.g.{" "}
               <span className="font-mono text-sub">XEQT.TO</span>, <span className="font-mono text-sub">VFV.TO</span>) or{" "}
@@ -1571,6 +1698,15 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
           actions={
             canEdit
               ? [
+                  ...(isCashHolding(sheetHolding)
+                    ? []
+                    : [
+                        {
+                          label: "Record sale",
+                          icon: HandCoins,
+                          onSelect: () => setActivityForm({ sellSymbol: sheetHolding.symbol }),
+                        },
+                      ]),
                   {
                     label: `Delete ${sheetHolding.symbol}`,
                     icon: Trash2,

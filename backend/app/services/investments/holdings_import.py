@@ -33,7 +33,9 @@ from app.schemas.ingestion import (
 )
 from app.services.fx import load_rates, rate_between, record_rate
 from app.services.ingestion.holdings_parser import ParsedHoldingsFile
+from app.services.investments.activities import release_sales
 from app.services.investments.performance import (
+    is_sold_out,
     load_holdings,
     open_cost_basis_cents,
     open_quantity,
@@ -174,7 +176,10 @@ def compare_holdings(
     file_total: float | None,
 ) -> HoldingsComparison:
     """Line the file's positions up with what ``account`` holds now (None: a new account)."""
-    current = _current_holdings(db, account)
+    # A sold-out position is neither held now nor something the file left out.
+    current = {
+        sid: c for sid, c in _current_holdings(db, account).items() if not is_sold_out(c.holding, c.quantity)
+    }
     cash = list(cash)
     rates = _Rates(db, cash, currency)
     cash_lines, cash_total = _convert_cash(cash, rates)
@@ -322,8 +327,12 @@ def apply_holdings(
         elif _matches(existing, quantity, book_cost, p.currency != currency):
             result.unchanged += 1
         else:
+            release_sales(db, account.id, security_id, cash_confirmed=True)
             _replace_lots(existing.holding, as_of, quantity, cost_cents)
-            result.updated += 1
+            if is_sold_out(existing.holding, existing.quantity):
+                result.added += 1
+            else:
+                result.updated += 1
         _record_import_price(db, security_id, as_of, p)
 
     cash_security = get_or_create_cash_security(db, account.currency or "CAD")
@@ -342,6 +351,7 @@ def apply_holdings(
     if ids:
         for c in current.values():
             if c.holding.id in ids and c.holding.security_id not in merged:
+                release_sales(db, account.id, c.holding.security_id, cash_confirmed=True)
                 db.delete(c.holding)
                 result.removed += 1
 

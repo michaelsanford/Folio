@@ -65,6 +65,8 @@ class HoldingCreate(BaseModel):
     price_currency: CurrencyCode | None = None
     price_source: Literal["MANUAL", "YAHOO", "TMX"] | None = None
     price_session: Literal["PRE", "REGULAR", "POST"] | None = None
+    # Paid with the account's cash: records the purchase and takes the money out.
+    pay_from_cash: bool = False
 
     @field_validator("symbol")
     @classmethod
@@ -160,6 +162,25 @@ class InvestmentActivityCreate(BaseModel):
     amount: Decimal
     fee: Decimal = Decimal("0")
     notes: str | None = Field(None, max_length=500)
+    # Move the account's cash by amount less fee. None: only for a sale that
+    # reduces its position.
+    affects_cash: bool | None = None
+    # A sale takes its units out of the position. False only records it.
+    adjust_holding: bool = True
+
+
+class InvestmentActivityUpdate(BaseModel):
+    """Fields left out stay as they are. The type, account and symbol can't change."""
+
+    account_id: str | None = None
+    type: InvestmentActivityType | None = None
+    symbol: str | None = None
+    trade_date: date | None = None
+    quantity: Decimal | None = None
+    amount: Decimal | None = None
+    fee: Decimal | None = None
+    notes: str | None = Field(None, max_length=500)
+    affects_cash: bool | None = None
 
 
 class InvestmentActivityResponse(BaseModel):
@@ -172,6 +193,15 @@ class InvestmentActivityResponse(BaseModel):
     amount: float
     fee: float
     notes: str | None = None
+    account_name: str | None = None
+    # The security's name.
+    name: str | None = None
+    # It moved the account's cash, by amount less fee.
+    affects_cash: bool = False
+    # A sale whose units are out of the position.
+    reduces_holding: bool = False
+    # A purchase that made its own lots, which go if it is deleted.
+    adds_holding: bool = False
 
 
 class PeriodReturn(BaseModel):
@@ -200,6 +230,8 @@ class PerformanceResponse(BaseModel):
     # money put in on the day.
     implied_contributions: float = 0.0
     unpriced_holdings: list[str]
+    # The account keeps a cash position, even one now at zero (not listed).
+    has_cash_position: bool = False
 
 
 class ReturnHistoryPoint(BaseModel):

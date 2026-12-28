@@ -30,6 +30,8 @@ import type {
   PaymentFrequency,
   DashboardAnalyticsResponse,
   HoldingValuation,
+  InvestmentActivity,
+  InvestmentActivityChanges,
   PerformanceResponse,
   ReturnHistoryResponse,
   QuoteRefreshResponse,
@@ -1090,6 +1092,8 @@ export const api = {
     price_session?: QuoteSession | null;
     /** The price's currency; the account's when left out. */
     price_currency?: string;
+    /** Paid with the account's cash: records the purchase and takes the money out. */
+    pay_from_cash?: boolean;
   }) =>
     request<HoldingValuation>("/investments/holdings", {
       method: "POST",
@@ -1114,6 +1118,17 @@ export const api = {
     }),
   getPrices: (symbol?: string) =>
     request<PriceQuote[]>(`/investments/prices${symbol ? `?symbol=${symbol}` : ""}`),
+  getInvestmentActivities: (accountId: string) =>
+    request<InvestmentActivity[]>(
+      `/investments/activities?${new URLSearchParams({ account_id: accountId }).toString()}`
+    ),
+  updateInvestmentActivity: (id: string, changes: InvestmentActivityChanges) =>
+    request<InvestmentActivity>(`/investments/activities/${id}`, {
+      method: "PUT",
+      body: JSON.stringify(changes),
+    }),
+  deleteInvestmentActivity: (id: string) =>
+    request<void>(`/investments/activities/${id}`, { method: "DELETE" }),
   createInvestmentActivity: (payload: {
     account_id: string;
     type: string;
@@ -1123,8 +1138,9 @@ export const api = {
     amount: string;
     fee?: string;
     notes?: string;
+    affects_cash?: boolean;
   }) =>
-    request<unknown>("/investments/activities", {
+    request<InvestmentActivity>("/investments/activities", {
       method: "POST",
       body: JSON.stringify(payload),
     }),

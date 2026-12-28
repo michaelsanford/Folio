@@ -22,6 +22,7 @@ from app.schemas.investment import (
     HoldingValuation,
     InvestmentActivityCreate,
     InvestmentActivityResponse,
+    InvestmentActivityUpdate,
     PerformanceResponse,
     PriceQuoteBulkCreate,
     PriceQuoteCreate,
@@ -33,14 +34,15 @@ from app.schemas.investment import (
     SecurityResponse,
 )
 from app.services.fx import record_rate
+from app.services.investments import activities as activity_service
 from app.services.investments.performance import (
     account_performance,
+    held_valuations,
     holding_valuation,
     holdings_on,
     load_holdings,
     monthly_return_history,
     quote_currency,
-    value_holdings,
 )
 from app.services.investments.quote_fetcher import (
     fetch_boc_usdcad_rate,
@@ -133,7 +135,7 @@ def list_holdings(
     if not account_id:
         holdings = [h for h in holdings if h.account is None or h.account.is_active]
     # One batched price lookup for every position instead of one per holding.
-    return [_valuation_to_schema(v) for v in value_holdings(db, holdings, as_of)]
+    return [_valuation_to_schema(v) for v in held_valuations(db, holdings, as_of)]
 
 
 @router.post("/holdings", response_model=HoldingValuation, status_code=status.HTTP_201_CREATED)
@@ -148,21 +150,34 @@ def create_holding(payload: HoldingCreate, db: Session = Depends(get_db)):
         .filter(Holding.account_id == payload.account_id, Holding.security_id == security.id)
         .first()
     )
-    if holding is None:
-        holding = Holding(account_id=payload.account_id, security_id=security.id)
-        db.add(holding)
-        db.flush()
-
-    for lot_in in payload.lots:
-        holding.lots.append(
-            Lot(
-                trade_date=lot_in.trade_date,
-                quantity=lot_in.quantity,
-                cost_basis_cents=to_cents(lot_in.cost_basis),
-                fee_cents=to_cents(lot_in.fee),
-                is_snapshot=lot_in.is_snapshot,
-            )
+    try:
+        # Before anything is added: it refuses a purchase the cash can't cover.
+        purchase = (
+            activity_service.buy_with_cash(db, account, security, payload.lots)
+            if payload.pay_from_cash
+            else None
         )
+        if holding is None:
+            holding = Holding(account_id=payload.account_id, security=security)
+            db.add(holding)
+            db.flush()
+
+        for lot_in in payload.lots:
+            holding.lots.append(
+                Lot(
+                    trade_date=lot_in.trade_date,
+                    quantity=lot_in.quantity,
+                    cost_basis_cents=to_cents(lot_in.cost_basis),
+                    fee_cents=to_cents(lot_in.fee),
+                    is_snapshot=lot_in.is_snapshot and purchase is None,
+                    activity_id=purchase.id if purchase else None,
+                )
+            )
+        # A purchase dated before a sale changes what that sale took.
+        activity_service.replay_holding(db, holding)
+    except HTTPException:
+        db.rollback()
+        raise
 
     if payload.price is not None:
         _record_price_with_holding(db, security, payload, account.currency)
@@ -216,6 +231,8 @@ def delete_holding(holding_id: str, db: Session = Depends(get_db)):
     if not holding:
         raise HTTPException(status_code=404, detail="Holding not found")
     account_id = holding.account_id
+    # Its activities and cash stay; its sales no longer have lots to come out of.
+    activity_service.release_sales(db, account_id, holding.security_id)
     db.delete(holding)
     revalue_changed_accounts(db, [account_id])
     return None
@@ -317,57 +334,75 @@ def list_prices(symbol: str | None = None, db: Session = Depends(get_db)):
 
 @router.post("/activities", response_model=InvestmentActivityResponse, status_code=status.HTTP_201_CREATED)
 def create_activity(payload: InvestmentActivityCreate, db: Session = Depends(get_db)):
-    _require_investment_account(db, payload.account_id)
+    account = _require_investment_account(db, payload.account_id)
+    held = _has_holdings(db, account.id)
+    try:
+        activity = activity_service.create_activity(db, account, payload)
+    except HTTPException:
+        db.rollback()
+        raise
+    _commit_activity_change(db, account.id, held)
+    return activity_service.activity_responses(db, [activity])[0]
 
-    security = _get_or_create_security(db, payload.symbol) if payload.symbol else None
 
-    activity = InvestmentActivity(
-        account_id=payload.account_id,
-        security_id=security.id if security else None,
-        type=payload.type,
-        trade_date=payload.trade_date,
-        quantity=payload.quantity,
-        amount_cents=to_cents(payload.amount),
-        fee_cents=to_cents(payload.fee),
-        notes=payload.notes,
-    )
-    db.add(activity)
-    db.commit()
+def _has_holdings(db: Session, account_id: str) -> bool:
+    return db.query(Holding.id).filter(Holding.account_id == account_id).first() is not None
+
+
+def _commit_activity_change(db: Session, account_id: str, held_before: bool) -> None:
+    """Commit, revaluing an account that is (or was until now) valued from its holdings."""
+    db.flush()
+    if held_before or _has_holdings(db, account_id):
+        revalue_changed_accounts(db, [account_id])
+    else:
+        db.commit()
+
+
+def _require_activity(db: Session, activity_id: str) -> InvestmentActivity:
+    # The visibility filter makes another person's private activity "not found".
+    activity = db.query(InvestmentActivity).filter(InvestmentActivity.id == activity_id).first()
+    if activity is None:
+        raise HTTPException(status_code=404, detail="Activity not found")
+    return activity
+
+
+@router.put("/activities/{activity_id}", response_model=InvestmentActivityResponse)
+def update_activity(activity_id: str, payload: InvestmentActivityUpdate, db: Session = Depends(get_db)):
+    activity = _require_activity(db, activity_id)
+    held = _has_holdings(db, activity.account_id)
+    try:
+        activity_service.update_activity(db, activity, payload)
+    except HTTPException:
+        db.rollback()
+        raise
+    _commit_activity_change(db, activity.account_id, held)
     db.refresh(activity)
+    return activity_service.activity_responses(db, [activity])[0]
 
-    return InvestmentActivityResponse(
-        id=activity.id,
-        account_id=activity.account_id,
-        type=activity.type,
-        trade_date=activity.trade_date,
-        symbol=security.symbol if security else None,
-        quantity=activity.quantity,
-        amount=float(from_cents(activity.amount_cents)),
-        fee=float(from_cents(activity.fee_cents)),
-        notes=activity.notes,
-    )
+
+@router.delete("/activities/{activity_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_activity(activity_id: str, db: Session = Depends(get_db)):
+    activity = _require_activity(db, activity_id)
+    account_id = activity.account_id
+    held = _has_holdings(db, account_id)
+    try:
+        activity_service.delete_activity(db, activity)
+    except HTTPException:
+        db.rollback()
+        raise
+    _commit_activity_change(db, account_id, held)
+    return None
 
 
 @router.get("/activities", response_model=list[InvestmentActivityResponse])
 def list_activities(account_id: str | None = None, db: Session = Depends(get_db)):
-    query = db.query(InvestmentActivity).options(joinedload(InvestmentActivity.security))
+    query = db.query(InvestmentActivity).options(
+        joinedload(InvestmentActivity.security), joinedload(InvestmentActivity.account)
+    )
     if account_id:
         query = query.filter(InvestmentActivity.account_id == account_id)
-    activities = query.order_by(InvestmentActivity.trade_date.desc()).all()
-    return [
-        InvestmentActivityResponse(
-            id=a.id,
-            account_id=a.account_id,
-            type=a.type,
-            trade_date=a.trade_date,
-            symbol=a.security.symbol if a.security else None,
-            quantity=a.quantity,
-            amount=float(from_cents(a.amount_cents)),
-            fee=float(from_cents(a.fee_cents)),
-            notes=a.notes,
-        )
-        for a in activities
-    ]
+    activities = query.order_by(InvestmentActivity.trade_date.desc(), InvestmentActivity.created_at.desc()).all()
+    return activity_service.activity_responses(db, activities)
 
 
 # ------------------------------------------------------------------- performance
@@ -396,6 +431,7 @@ def get_performance(
         returns=report["returns"],
         implied_contributions=float(from_cents(report["implied_contributions_cents"])),
         unpriced_holdings=report["unpriced_holdings"],
+        has_cash_position=report["has_cash_position"],
     )
 
 
