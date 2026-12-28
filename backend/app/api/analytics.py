@@ -3,9 +3,11 @@ from datetime import date
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from app.core.database import get_db
+from app.schemas.attention import AttentionResponse
 from app.schemas.analytics import DashboardAnalyticsResponse
 from app.schemas.comparison import AgeGroup, ComparisonResponse, FamilyType, Region
 from app.schemas.report import ReportGroupBy, ReportResponse
+from app.services.analytics.attention import get_attention
 from app.services.analytics.engine import get_dashboard_analytics
 from app.services.analytics.reports import get_report
 from app.services.analytics.spending import Compare, Kind, NotFound
@@ -26,6 +28,20 @@ def get_dashboard(
     if year is not None and month is None:
         raise HTTPException(422, "Choose a month as well as a year.")
     return get_dashboard_analytics(db, year, month, exclude_account_ids=exclude_account_id)
+
+
+@router.get("/attention", response_model=AttentionResponse)
+def get_needs_attention(
+    days: int = Query(60, ge=7, le=180, description="Forecast horizon in days"),
+    pay_cycle: str = Query("BI_WEEKLY", pattern="^(BI_WEEKLY|SEMI_MONTHLY|MONTHLY|NONE)$"),
+    pay_amount: float | None = Query(None, description="Optional manual pay amount override"),
+    next_pay_date: date | None = Query(None, description="Next pay date (default upcoming Friday)"),
+    db: Session = Depends(get_db),
+):
+    """What is worth a look. Takes the forecast's choices, so a shortfall agrees with it."""
+    return get_attention(
+        db, days=days, pay_cycle=pay_cycle, pay_amount=pay_amount, next_pay_date=next_pay_date
+    )
 
 
 @router.get("/report", response_model=ReportResponse)

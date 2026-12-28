@@ -1597,3 +1597,36 @@ export interface ReportResponse {
   currency: string;
   unconverted_currencies: string[];
 }
+
+// ---------------------------------------------------------------- Needs attention
+
+/** One thing worth a look on the dashboard. Amounts are in `currency` where given, else the household's. */
+export type AttentionItem =
+  /** Counted as the ledger's own "uncategorized" filter counts them. */
+  | { kind: "uncategorized"; count: number }
+  /** An open bank account, card or line of credit with nothing new in 45 days. */
+  | { kind: "stale_account"; account_id: string; account_name: string; last_date: string; days: number }
+  /** This month, past its target and anything carried over. */
+  | { kind: "over_budget"; category_id: string; category_name: string; spent: number; available: number; over: number }
+  /** A mortgage or loan term ending within 120 days, or already over with no later term. */
+  | { kind: "term_ending"; account_id: string; account_name: string; end_date: string; days: number }
+  /** The cash flow forecast goes below zero. */
+  | { kind: "shortfall"; date: string; first_date: string; lowest_balance: number }
+  /** A bill that went up in the last 60 days. */
+  | {
+      kind: "price_increase";
+      account_id: string;
+      item_key: string;
+      name: string;
+      previous_amount: number;
+      amount: number;
+      currency: string;
+      increased_on: string;
+      yearly_increase: number;
+    };
+
+export interface AttentionResponse {
+  /** Most pressing first. */
+  items: AttentionItem[];
+  currency: string;
+}

@@ -318,12 +318,12 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
           </div>
         )}
 
-        {/* Main Body */}
+        {/* Main Body: relative, so visually hidden text inside scrolls with it instead of stretching the page. */}
         <main
           ref={mainRef}
           id="main-content"
           tabIndex={-1}
-          className="flex-1 min-w-0 overflow-y-auto overscroll-y-contain outline-none px-5 pt-6 pb-[calc(7rem+env(safe-area-inset-bottom))] sm:px-8 md:px-10 md:py-10 max-w-full"
+          className="relative flex-1 min-w-0 overflow-y-auto overscroll-y-contain outline-none px-5 pt-6 pb-[calc(7rem+env(safe-area-inset-bottom))] sm:px-8 md:px-10 md:py-10 max-w-full"
         >
           <React.Fragment key={formatKey}>{children}</React.Fragment>
         </main>

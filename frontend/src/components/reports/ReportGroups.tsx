@@ -2,10 +2,11 @@ import React, { useEffect, useRef, useState } from "react";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import type { HouseholdMember, ReportGroup, ReportParams, ReportResponse } from "../../types";
 import { formatNumber, formatPercent } from "../../utils/format";
-import { navigate, routeHref, type RouteParams } from "../../utils/route";
+import { navigate, type RouteParams } from "../../utils/route";
 import { CategoryChip } from "../common/CategoryChip";
 import { MemberName } from "../common/MemberName";
 import { Money } from "../common/Money";
+import { RouteLink } from "../common/RouteLink";
 import { secondaryButton, sectionHeader, sectionSub, sectionTitle } from "../common/ui";
 import { JOINT } from "../ledger/ledgerFilters";
 import { TagChip } from "../tags/TagChip";
@@ -52,20 +53,9 @@ const LedgerLink: React.FC<{ name: string; params: RouteParams }> = ({ name, par
     );
   }
   return (
-    <a
-      data-ledger
-      href={routeHref({ view: "ledger", params })}
-      aria-label={label}
-      onClick={(e) => {
-        // Leave opening in a new tab or window to the browser.
-        if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-        e.preventDefault();
-        navigate("ledger", params);
-      }}
-      className={linkClass}
-    >
+    <RouteLink view="ledger" params={params} data-ledger aria-label={label} className={linkClass}>
       See transactions
-    </a>
+    </RouteLink>
   );
 };
 

@@ -32,6 +32,7 @@ import {
   segmentButton,
   segmentTrack,
 } from "../common/ui";
+import { navigate, useRoute } from "../../utils/route";
 
 interface LoanAmortizationViewProps {
   accounts: Account[];
@@ -46,7 +47,8 @@ export const LoanAmortizationView: React.FC<LoanAmortizationViewProps> = ({
   const canEdit = useCanEdit();
   const loanAccounts = accounts.filter((a) => isLoanAccount(a.type));
 
-  const [selectedLoanId, setSelectedLoanId] = useState<string>(loanAccounts[0]?.id || "");
+  // The loan chosen is in the address, so it can be linked to and survives a reload.
+  const { account: selectedLoanId } = useRoute().params;
   // The schedule is kept with the loan it belongs to, so one loan's figures
   // never show under another's name while the next one loads.
   const [schedule, setSchedule] = useState<{ loanId: string; data: AmortizationScheduleResponse } | null>(null);
@@ -313,7 +315,7 @@ export const LoanAmortizationView: React.FC<LoanAmortizationViewProps> = ({
             <button
               key={acc.id}
               type="button"
-              onClick={() => setSelectedLoanId(acc.id)}
+              onClick={() => navigate("loans", { account: acc.id }, { replace: true })}
               aria-pressed={effectiveLoanId === acc.id}
               className={`${chipTab(effectiveLoanId === acc.id)} -mb-px text-left break-words`}
             >

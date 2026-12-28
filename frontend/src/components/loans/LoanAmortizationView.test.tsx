@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import React from "react";
 import { LoanAmortizationView } from "./LoanAmortizationView";
@@ -412,5 +412,45 @@ describe("LoanAmortizationView", () => {
     expect(saving.hasAttribute("disabled")).toBe(true);
     unmount();
     expect(document.title).toBe("Before");
+  });
+});
+
+describe("LoanAmortizationView and the address", () => {
+  const car: Account = { ...mortgageAccount, id: "car-1", name: "Car loan", type: "VEHICLE_LOAN" };
+  const pressed = (name: string) => screen.getByRole("button", { name }).getAttribute("aria-pressed");
+  const show = (search: string) => {
+    window.history.replaceState(null, "", search);
+    return render(
+      <ThemeProvider>
+        <LoanAmortizationView accounts={[mortgageAccount, car]} />
+      </ThemeProvider>,
+    );
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(api.getAmortizationSchedule).mockResolvedValue(sampleSchedule);
+  });
+  afterEach(() => window.history.replaceState(null, "", "/"));
+
+  it("opens the loan the address names", async () => {
+    show("/?view=loans&account=car-1");
+    expect(pressed("Car loan")).toBe("true");
+    await waitFor(() => expect(api.getAmortizationSchedule).toHaveBeenCalledWith("car-1"));
+    expect(api.getAmortizationSchedule).not.toHaveBeenCalledWith("mort-1");
+  });
+
+  it.each(["/?view=loans", "/?view=loans&account=nothing"])("opens the first loan for %s", async (search) => {
+    show(search);
+    expect(pressed("Home Mortgage")).toBe("true");
+    await waitFor(() => expect(api.getAmortizationSchedule).toHaveBeenCalledWith("mort-1"));
+  });
+
+  it("keeps the address in step when another loan is chosen", async () => {
+    show("/?view=loans&account=car-1");
+    fireEvent.click(screen.getByRole("button", { name: "Home Mortgage" }));
+    expect(window.location.search).toBe("?view=loans&account=mort-1");
+    expect(pressed("Home Mortgage")).toBe("true");
+    await waitFor(() => expect(api.getAmortizationSchedule).toHaveBeenCalledWith("mort-1"));
   });
 });

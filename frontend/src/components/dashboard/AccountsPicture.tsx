@@ -1,11 +1,13 @@
 import React, { useId, useMemo, useRef, useState } from "react";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { AccountIcon } from "../common/AccountIcon";
 import { Money } from "../common/Money";
 import { CreditUsage } from "../accounts/CreditUsage";
 import { formatMoney, formatPercent, joinNaturally } from "../../utils/format";
 import { useFormatPrefs } from "../../hooks/useFormatPrefs";
 import type { Account, FxRates } from "../../types";
+import { RouteLink } from "../common/RouteLink";
+import { rowLink } from "./links";
 import { loneText } from "../common/ui";
 import { barLength, groupAccounts, shareOf, type AccountGroup, type AccountSide, type GroupKey } from "./accountGroups";
 
@@ -117,6 +119,26 @@ const SideBar: React.FC<SideBarProps> = ({ label, side, max, gap, active, onHove
   );
 };
 
+/** An account's row, leading to its transactions unless it is shared as a total only. */
+const AccountRow: React.FC<{ account: Account; children: React.ReactNode }> = ({ account, children }) => {
+  const body = <div className="flex-1 min-w-0">{children}</div>;
+  if (account.redacted) {
+    return (
+      <div className="flex items-center gap-3 py-3">
+        {body}
+        <span aria-hidden="true" className="w-4 shrink-0" />
+      </div>
+    );
+  }
+  return (
+    <RouteLink view="ledger" params={{ account: account.id }} className={`flex items-center gap-3 py-3 ${rowLink}`}>
+      {body}
+      <ChevronRight size={16} strokeWidth={1.5} aria-hidden="true" className="shrink-0 text-sub" />
+      <span className="sr-only">, see transactions</span>
+    </RouteLink>
+  );
+};
+
 /** A group's accounts, drawn against the largest of them so small ones stay readable. */
 const GroupAccounts: React.FC<{ group: AccountGroup }> = ({ group }) => {
   const largest = group.accounts[0]?.value ?? 0;
@@ -128,44 +150,46 @@ const GroupAccounts: React.FC<{ group: AccountGroup }> = ({ group }) => {
         const currency = (account.currency || "CAD").toUpperCase();
         const showUsage = !!account.credit_limit && account.current_balance >= 0;
         return (
-          <li key={account.id} className="py-3">
-            <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
-              <div className="flex-1 basis-40 min-w-0">
-                <AccountName account={account}>
-                  {(account.interest_rate || showUsage) && (
-                    <div className="text-sm text-sub flex flex-wrap items-center gap-x-1.5">
-                      {account.interest_rate ? <span>{account.interest_rate}% APR</span> : null}
-                      {account.interest_rate && showUsage ? <span aria-hidden="true">·</span> : null}
-                      {showUsage && (
-                        <CreditUsage
-                          compact
-                          balance={account.current_balance}
-                          limit={account.credit_limit!}
-                          currency={account.currency}
-                        />
-                      )}
-                    </div>
-                  )}
-                </AccountName>
+          <li key={account.id}>
+            <AccountRow account={account}>
+              <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
+                <div className="flex-1 basis-40 min-w-0">
+                  <AccountName account={account}>
+                    {(account.interest_rate || showUsage) && (
+                      <div className="text-sm text-sub flex flex-wrap items-center gap-x-1.5">
+                        {account.interest_rate ? <span>{account.interest_rate}% APR</span> : null}
+                        {account.interest_rate && showUsage ? <span aria-hidden="true">·</span> : null}
+                        {showUsage && (
+                          <CreditUsage
+                            compact
+                            balance={account.current_balance}
+                            limit={account.credit_limit!}
+                            currency={account.currency}
+                          />
+                        )}
+                      </div>
+                    )}
+                  </AccountName>
+                </div>
+                <div className="ml-auto text-right">
+                  <Money value={Math.abs(account.current_balance)} currency={account.currency} className="text-base" />
+                  {currency !== "CAD" && <div className="text-sm text-sub">about {whole(value)} in CAD</div>}
+                </div>
               </div>
-              <div className="ml-auto text-right">
-                <Money value={Math.abs(account.current_balance)} currency={account.currency} className="text-base" />
-                {currency !== "CAD" && <div className="text-sm text-sub">about {whole(value)} in CAD</div>}
-              </div>
-            </div>
-            {showBars && (
-              <div className="mt-2 h-2 rounded-full bg-surface-subtle" aria-hidden="true">
-                <div
-                  data-testid="account-bar"
-                  className="h-full rounded-full forced-color-adjust-none"
-                  style={{
-                    width: `${barLength(value, largest)}%`,
-                    minWidth: value > 0 ? 4 : 0,
-                    backgroundColor: group.color,
-                  }}
-                />
-              </div>
-            )}
+              {showBars && (
+                <div className="mt-2 h-2 rounded-full bg-surface-subtle" aria-hidden="true">
+                  <div
+                    data-testid="account-bar"
+                    className="h-full rounded-full forced-color-adjust-none"
+                    style={{
+                      width: `${barLength(value, largest)}%`,
+                      minWidth: value > 0 ? 4 : 0,
+                      backgroundColor: group.color,
+                    }}
+                  />
+                </div>
+              )}
+            </AccountRow>
           </li>
         );
       })}
@@ -307,11 +331,15 @@ export const AccountsPicture: React.FC<AccountsPictureProps> = ({ accounts, hidd
           </p>
           <ul className="mt-2 border-y border-subtle divide-y divide-[var(--border-subtle)]">
             {unconverted.map((account) => (
-              <li key={account.id} className="py-3 flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
-                <div className="flex-1 basis-40 min-w-0">
-                  <AccountName account={account} />
-                </div>
-                <Money value={account.current_balance} currency={account.currency} className="ml-auto text-base text-main" />
+              <li key={account.id}>
+                <AccountRow account={account}>
+                  <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
+                    <div className="flex-1 basis-40 min-w-0">
+                      <AccountName account={account} />
+                    </div>
+                    <Money value={account.current_balance} currency={account.currency} className="ml-auto text-base text-main" />
+                  </div>
+                </AccountRow>
               </li>
             ))}
           </ul>

@@ -59,6 +59,8 @@ import type {
   RoomPlanName,
   CashFlowForecastResponse,
   ReportParams,
+  AttentionResponse,
+  ForecastPreferences,
   ReportResponse,
   Bill,
   BillDecision,
@@ -1130,6 +1132,14 @@ export const api = {
     }
     const qs = query.toString();
     return request<DashboardAnalyticsResponse>(`/analytics/dashboard${qs ? `?${qs}` : ""}`);
+  },
+
+  /** What needs a look: takes the person's forecast choices, so it agrees with their forecast. */
+  getAttention: (forecast: ForecastPreferences = {}) => {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(forecast)) if (value !== undefined) query.set(key, String(value));
+    const qs = query.toString();
+    return request<AttentionResponse>(`/analytics/attention${qs ? `?${qs}` : ""}`);
   },
 
   /** Income or spending over a date range, by group and by month. */

@@ -2,6 +2,7 @@ import { beforeEach, describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import React from "react";
 import { DashboardView } from "./DashboardView";
+import { api } from "../../services/api";
 import type { Account, DashboardAnalyticsResponse } from "../../types";
 
 vi.mock("../../hooks/useChartTheme", () => ({
@@ -59,6 +60,11 @@ const renderView = (props: Partial<React.ComponentProps<typeof DashboardView>> =
   render(<DashboardView analytics={analytics} accounts={[acc("a")]} onNavigate={vi.fn()} {...props} />);
 
 describe("DashboardView", () => {
+  // NeedsAttention.test covers it; here it stays unanswered.
+  beforeEach(() => {
+    vi.spyOn(api, "getAttention").mockReturnValue(new Promise(() => {}));
+  });
+
   it("is busy while loading", () => {
     renderView({ analytics: null });
     expect(screen.getByRole("status").getAttribute("aria-busy")).toBe("true");

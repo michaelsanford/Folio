@@ -5,13 +5,19 @@ import type { CashFlowSummary } from "../../types";
 import { section, sectionHeader, sectionTitle } from "../common/ui";
 import { ChangeLine } from "./ChangeLine";
 import { monthName } from "./month";
+import { RouteLink } from "../common/RouteLink";
+import { monthParams, reportParams } from "./links";
 
 const tile = "flex flex-col items-end gap-1";
+const tileLink =
+  "min-h-11 md:min-h-8 inline-flex items-center text-right text-sm text-accent-subtle underline underline-offset-4 break-words";
 
 interface ThisMonthProps {
   cashFlow: CashFlowSummary;
   /** The past month the figures are of; `undefined` for the current one. */
   month?: string;
+  /** The one account the figures are of, when the filter leaves only one. */
+  account?: string;
   /** The month switcher, beside the heading. */
   switcher?: React.ReactNode;
   /** What is being loaded or went wrong, above the figures. */
@@ -23,7 +29,14 @@ interface ThisMonthProps {
  * Income, expenses and net savings for one month. The current month is compared
  * with the same days of the month before, a past one with all of it.
  */
-export const ThisMonth: React.FC<ThisMonthProps> = ({ cashFlow, month, switcher, notice, busy = false }) => {
+export const ThisMonth: React.FC<ThisMonthProps> = ({
+  cashFlow,
+  month,
+  account,
+  switcher,
+  notice,
+  busy = false,
+}) => {
   const pastName = month ? monthName(month) : undefined;
   // Absent on a server that doesn't work out the earlier period.
   const previous = cashFlow.previous ?? null;
@@ -50,6 +63,9 @@ export const ThisMonth: React.FC<ThisMonthProps> = ({ cashFlow, month, switcher,
                 goodWhen="up"
               />
             )}
+            <RouteLink view="reports" params={reportParams("income", month, account)} className={tileLink}>
+              See income by category
+            </RouteLink>
           </div>
           <div className={tile}>
             <Stat label="Expenses" value={cashFlow.total_expenses} caption="Fixed and variable" />
@@ -63,6 +79,9 @@ export const ThisMonth: React.FC<ThisMonthProps> = ({ cashFlow, month, switcher,
                 goodWhen="down"
               />
             )}
+            <RouteLink view="reports" params={reportParams("expense", month, account)} className={tileLink}>
+              See expenses by category
+            </RouteLink>
           </div>
           <div className={tile}>
             <Stat
@@ -82,6 +101,9 @@ export const ThisMonth: React.FC<ThisMonthProps> = ({ cashFlow, month, switcher,
                 showPercentage={false}
               />
             )}
+            <RouteLink view="ledger" params={monthParams(month, account)} className={tileLink}>
+              See the month's transactions
+            </RouteLink>
           </div>
         </Stats>
       </div>

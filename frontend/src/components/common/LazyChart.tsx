@@ -19,6 +19,8 @@ interface LazyChartProps {
   ariaLabel: string;
   /** Tailwind height class for both the chart and its placeholder. */
   className?: string;
+  /** Chart events such as `click`. Keep it the same object: the chart is rebuilt when it changes. */
+  onEvents?: Record<string, (params: any, chart: any) => void>;
   /** For a height that depends on the data (e.g. one row per position). */
   style?: React.CSSProperties;
 }
@@ -46,7 +48,7 @@ const prefersReducedMotion = () =>
 
 /** A chart, loaded on demand. It is one image to assistive technology, named by
  * `ariaLabel`; it doesn't animate when the person asks for reduced motion. */
-export const LazyChart: React.FC<LazyChartProps> = ({ option, ariaLabel, className, style }) => {
+export const LazyChart: React.FC<LazyChartProps> = ({ option, ariaLabel, className, style, onEvents }) => {
   const reduced = useSyncExternalStore(subscribeReducedMotion, prefersReducedMotion, () => false);
   const shown = useMemo(() => (reduced ? { ...option, animation: false } : option), [option, reduced]);
   return (
@@ -54,6 +56,7 @@ export const LazyChart: React.FC<LazyChartProps> = ({ option, ariaLabel, classNa
       <div className={`${className ?? ""} w-full`} style={style} role="img" aria-label={ariaLabel}>
         <ReactECharts
           option={shown}
+          onEvents={onEvents}
           style={{ height: "100%", width: "100%" }}
           opts={{ renderer: "svg" }}
         />

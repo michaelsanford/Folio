@@ -49,6 +49,11 @@ describe("AppLayout accessibility", () => {
     expect(within(document.getElementById("mobile-menu")!).getByRole("button", { name: "Reports" })).toBeTruthy();
   });
 
+  it("keeps visually hidden text inside the scrolling area", () => {
+    render(<Layout tab="dashboard"><h1>Dashboard</h1></Layout>);
+    expect(document.getElementById("main-content")!.classList.contains("relative")).toBe(true);
+  });
+
   it("lets bottom-nav labels wrap rather than clip", () => {
     render(<Layout tab="dashboard"><h1>Dashboard</h1></Layout>);
     const nav = screen.getByRole("navigation", { name: "Primary" });

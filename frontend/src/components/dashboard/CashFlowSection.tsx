@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useMemo, useRef } from "react";
 import { LazyChart } from "../common/LazyChart";
 import { useChartTheme } from "../../hooks/useChartTheme";
 import { useIsPhone } from "../../hooks/useMediaQuery";
@@ -8,7 +8,8 @@ import { formatMoney, escapeHtml } from "../../utils/format";
 import type { DashboardAnalyticsResponse } from "../../types";
 import { loneText, primaryButton, section, sectionHeader, sectionSub, sectionTitle } from "../common/ui";
 import { chartTooltip } from "./chartTooltip";
-import type { Navigate } from "../../utils/route";
+import { navigate, type NavTab, type Navigate, type RouteParams } from "../../utils/route";
+import { categoryParams, reportParams } from "./links";
 import { monthName } from "./month";
 
 let measureCanvas: HTMLCanvasElement | undefined;
@@ -26,11 +27,13 @@ interface CashFlowSectionProps {
   onNavigate: Navigate;
   /** The past month the figures are of; `undefined` for the current one. */
   month?: string;
+  /** The one account the figures are of, when the filter leaves only one. */
+  account?: string;
   className?: string;
 }
 
 /** Where a month's income went, as a flow. */
-export const CashFlowSection: React.FC<CashFlowSectionProps> = ({ analytics, onNavigate, month, className }) => {
+export const CashFlowSection: React.FC<CashFlowSectionProps> = ({ analytics, onNavigate, month, account, className }) => {
   const chartTheme = useChartTheme();
   const canEdit = useCanEdit();
   const isPhone = useIsPhone();
@@ -46,6 +49,33 @@ export const CashFlowSection: React.FC<CashFlowSectionProps> = ({ analytics, onN
   const cashFlowSummary =
     `${pastName ?? "This month"}, income ${money(monthly_cash_flow.total_income)} and expenses ${money(monthly_cash_flow.total_expenses)}` +
     (topCategories ? `. Largest categories: ${topCategories}` : "");
+
+  // Where a click on a node, or on the flow into it, leads; null for savings.
+  const destination = (params: any): [NavTab, RouteParams] | null => {
+    const name: string | undefined = params.dataType === "edge" ? params.data?.target : params.name;
+    if (name === "Total Income") return ["reports", reportParams("income", month, account)];
+    // The category nodes are the largest five, in Top categories' order.
+    const category = category_spending.slice(0, 5).find((c) => c.category_name === name);
+    if (category) return ["ledger", categoryParams(category.category_id, month, account)];
+    if (name === "Expenses" || name === "Other") return ["reports", reportParams("expense", month, account)];
+    return null;
+  };
+  const latestDestination = useRef(destination);
+  latestDestination.current = destination;
+  // Kept the same from render to render: the chart is rebuilt when these change.
+  const chartEvents = useMemo(
+    () => ({
+      click: (params: any) => {
+        const to = latestDestination.current(params);
+        if (to) navigate(...to);
+      },
+      // The chart shows a pointer over everything unless told otherwise.
+      mousemove: (params: any, chart: any) => {
+        chart.getZr().setCursorStyle(latestDestination.current(params) ? "pointer" : "default");
+      },
+    }),
+    [],
+  );
 
   // Cash flow: the one place category colours appear. Income leads in the accent,
   // pass-through nodes stay neutral, categories keep the colours their owners chose
@@ -92,6 +122,8 @@ export const CashFlowSection: React.FC<CashFlowSectionProps> = ({ analytics, onN
       {
         type: "sankey",
         layout: "none",
+        // A press follows the node, so dragging them about is off.
+        draggable: false,
         left: 0,
         right: sankeyLabelRoom,
         top: 8,
@@ -133,7 +165,7 @@ export const CashFlowSection: React.FC<CashFlowSectionProps> = ({ analytics, onN
         </p>
       </div>
       {sankey.links.length > 0 ? (
-        <LazyChart option={sankeyOptions} ariaLabel={cashFlowSummary} className={sankeyLabelLines > 1 ? "h-[28rem]" : "h-80"} />
+        <LazyChart option={sankeyOptions} onEvents={chartEvents} ariaLabel={cashFlowSummary} className={sankeyLabelLines > 1 ? "h-[28rem]" : "h-80"} />
       ) : (
         <div className={`h-80 px-4 flex flex-col items-center justify-center gap-4 text-center ${loneText}`}>
           <p>No income or spending recorded {when}</p>

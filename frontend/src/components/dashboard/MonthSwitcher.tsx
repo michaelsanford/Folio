@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from "react";
+import React, { useLayoutEffect, useRef } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { iconButton, secondaryButton } from "../common/ui";
 import { EARLIEST_MONTH, currentMonth, monthName, pastMonth, shiftMonth } from "./month";
@@ -22,7 +22,8 @@ export const MonthSwitcher: React.FC<MonthSwitcherProps> = ({ month, onChange, p
   const shown = month ?? currentMonth();
   const atStart = shown <= EARLIEST_MONTH;
 
-  useEffect(() => {
+  // With the redraw itself, so there is no moment without focus.
+  useLayoutEffect(() => {
     if (!pressedRef.current || document.activeElement !== document.body) return;
     (pressedRef.current === "next" ? nextRef : previousRef).current?.focus();
   }, [pressedRef]);

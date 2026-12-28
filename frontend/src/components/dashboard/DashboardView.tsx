@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useCanEdit } from "../../hooks/useSession";
 import type { Account, DashboardAnalyticsResponse, FxRates } from "../../types";
 import { loneText, pageStack, primaryButton, secondaryButton, sectionTitle } from "../common/ui";
@@ -12,6 +12,8 @@ import { ThisMonth } from "./ThisMonth";
 import { TopCategories } from "./TopCategories";
 import { MonthSwitcher, type MonthButton } from "./MonthSwitcher";
 import { monthName } from "./month";
+import { NeedsAttention } from "./NeedsAttention";
+import { useAttention } from "./useAttention";
 import type { Navigate } from "../../utils/route";
 
 interface DashboardViewProps {
@@ -65,6 +67,26 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const canEdit = useCanEdit();
   const hidden = new Set(hiddenAccountIds);
   const hiddenCount = accounts.filter((a) => hidden.has(a.id)).length;
+  // Links from the figures carry the account along when the filter leaves only one.
+  const shownAccounts = accounts.filter((a) => !hidden.has(a.id));
+  const onlyAccount =
+    hiddenCount > 0 && shownAccounts.length === 1 && !shownAccounts[0].redacted ? shownAccounts[0].id : undefined;
+
+  // New figures for the same month and accounts mean the data changed; a change
+  // of month or filter doesn't, and what needs attention depends on neither.
+  const [dataVersion, setDataVersion] = useState(0);
+  const hiddenKey = hiddenAccountIds.join(",");
+  const figures = useRef({ analytics, figuresMonth, hiddenKey });
+  useEffect(() => {
+    const before = figures.current;
+    if (analytics === before.analytics) return;
+    figures.current = { analytics, figuresMonth, hiddenKey };
+    if (before.analytics && analytics && before.figuresMonth === figuresMonth && before.hiddenKey === hiddenKey) {
+      setDataVersion((v) => v + 1);
+    }
+  }, [analytics, figuresMonth, hiddenKey]);
+  // Asked for here, while the figures may still be loading, so it is in place when they are.
+  const attention = useAttention(dataVersion);
 
   if (!analytics && error) {
     return (
@@ -171,6 +193,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         />
       )}
 
+      <NeedsAttention attention={attention} budgetMonth={elsewhere ? monthName() : undefined} />
+
       {noAccounts && (
         <div className="px-4 py-16 text-center">
           <div className={sectionTitle}>No accounts yet</div>
@@ -210,7 +234,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
       {!noAccounts && !allHidden && (
         <>
+          {hiddenCount > 0 && !onlyAccount && (
+            <p className="-mb-6 md:-mb-10 text-sm text-sub break-words">
+              Links to transactions and reports include the accounts the filter leaves out.
+            </p>
+          )}
           <ThisMonth
+            account={onlyAccount}
             cashFlow={analytics.monthly_cash_flow}
             month={figuresMonth}
             switcher={switcher}
@@ -221,10 +251,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <CashFlowSection
               analytics={analytics}
               month={figuresMonth}
+              account={onlyAccount}
               onNavigate={onNavigate}
               className="lg:col-span-2"
             />
-            <TopCategories categories={analytics.category_spending} month={figuresMonth} />
+            <TopCategories categories={analytics.category_spending} month={figuresMonth} account={onlyAccount} />
           </div>
           <StandingSection
             analytics={analytics}

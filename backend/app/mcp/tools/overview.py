@@ -13,6 +13,7 @@ from app.mcp.context import mcp_db_session, run_mcp_tool, serialize_value
 from app.models.category import CategoryType
 from app.schemas.category import CategoryResponse
 from app.schemas.household import HouseholdMemberResponse
+from app.services.analytics.attention import get_attention
 from app.services.analytics.engine import get_dashboard_analytics
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
@@ -38,6 +39,12 @@ def register_overview_tools(mcp: MCPServer) -> None:
         exclude_account_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         def work():
+            if year is not None and not 2000 <= year <= 2100:
+                raise ValueError("Year must be 2000-2100.")
+            if month is not None and not 1 <= month <= 12:
+                raise ValueError("Month must be 1-12.")
+            if year is not None and month is None:
+                raise ValueError("Choose a month as well as a year.")
             with mcp_db_session(totals=True) as (db, _principal):
                 return get_dashboard_analytics(
                     db,
@@ -45,6 +52,21 @@ def register_overview_tools(mcp: MCPServer) -> None:
                     month,
                     exclude_account_ids=exclude_account_ids or [],
                 )
+
+        return run_mcp_tool(work)
+
+    @mcp.tool(
+        name="get_needs_attention",
+        description=(
+            "List what is worth a look now, most pressing first: a projected cash shortfall, loan terms ending, "
+            "categories over budget, bill price increases, accounts with nothing new, and uncategorized transactions."
+        ),
+        annotations=READ_ONLY,
+    )
+    def get_needs_attention() -> dict[str, Any]:
+        def work():
+            with mcp_db_session() as (db, _principal):
+                return get_attention(db)
 
         return run_mcp_tool(work)
 

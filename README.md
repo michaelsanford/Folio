@@ -137,6 +137,14 @@ Folio is architected for Canadian legal, tax, and banking realities:
   - Granular household member filtering across the ledger, account balances, and goal tracking.
   - **Dashboard account filter**: choose which accounts the dashboard counts. Quick filters cover whole families (chequing and savings, credit cards, loans and lines, registered, investments, property) and appear only for families you have; a menu picks single accounts. Every figure follows the selection: net worth and its history, income, spending, cash flow and top categories. The choice is saved with your preferences, and new accounts are counted until you hide them.
   - **Dashboard months**: step back to any past month's income, expenses, savings, cash flow and top categories. Net worth, accounts and goals always show today.
+  - **Dashboard links**: categories, the cash flow chart, the monthly figures and accounts open the matching transactions or report. Those pages cover all your accounts, including ones the dashboard filter leaves out.
+  - **Needs attention** lists what is worth a look, each with a link to where it is fixed. It is about today and every account you can see in detail, whatever month or accounts the dashboard shows, and disappears when there is nothing:
+    - a projected cash shortfall, from your own forecast choices
+    - budget categories over target this month
+    - loan and mortgage terms ending within 120 days, or already over
+    - bills that went up in the last 60 days
+    - bank accounts, cards and lines of credit with nothing new in 45 days
+    - transactions without a category
   - Member relationships: Self, Partner or spouse, Dependent or child, Roommate or housemate, and Other.
 
 - **Canadian Mortgage Mathematics**:
@@ -964,7 +972,7 @@ Open **Your profile → AI & MCP** in Folio for copy-ready setup commands tailor
 
 Tools marked ✎ change data: they need the `mcp:write` scope and an owner or member role. Tools marked ⧉ preview by default and change data only when told to (`confirm=true` or `dry_run=false`); the preview works with read-only access.
 
-- **Overview**: `get_dashboard_summary`, `analyze_spending` (totals by category, payee, member, account, tag or month over any dates, with a comparison to an earlier period; counts only accounts you can see), `list_household_members`, `list_closed_years`
+- **Overview**: `get_dashboard_summary`, `get_needs_attention`, `analyze_spending` (totals by category, payee, member, account, tag or month over any dates, with a comparison to an earlier period; counts only accounts you can see), `list_household_members`, `list_closed_years`
 - **Accounts & loans**: `list_accounts`, `get_account_details`, `upsert_account` ✎, `get_loan_amortization`, `estimate_loan_payment`, `manage_loan_prepayment` ✎ (`action="delete"` ⧉), `manage_loan_term` ✎ (listing terms and drafting a renewal are read-only), `manage_asset_value` ✎ (past values of a home, vehicle or other asset; `action="delete"` ⧉)
 - **Transactions**: `search_transactions`, `get_transaction`, `create_transaction` ✎, `update_transaction` ✎, `delete_transaction` ⧉, `batch_categorize_transactions` ✎, `manage_transfer_link` ✎, `import_transactions` ⧉ (up to 500 rows; skips what is already imported), `list_tags`. The transaction tools understand tags. Receipts can't be read or uploaded over MCP.
 - **Categories**: `list_categories`, `create_category` ✎, `update_category` ✎, `delete_category` ⧉, `merge_categories` ⧉
