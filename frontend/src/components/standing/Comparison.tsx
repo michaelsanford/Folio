@@ -9,6 +9,7 @@ import { ComparisonRows } from "./ComparisonRows";
 import { Measures } from "./Measures";
 import { SourceLink } from "./SourceLink";
 import { textButton } from "./styles";
+import type { Navigate } from "../../utils/route";
 
 /** The notice Statistics Canada's Open Licence asks for, naming every source used. */
 function licenceText({ source, debt_share, saving_rate }: ComparisonResponse): string {
@@ -50,7 +51,7 @@ const NextGroup: React.FC<{ comparison: ComparisonResponse; birthYear: number }>
 export const Comparison: React.FC<{
   comparison: ComparisonResponse;
   about: AboutMe & { birth_year: number };
-  onNavigate: (tab: string) => void;
+  onNavigate: Navigate;
 }> = ({ comparison, about, onNavigate }) => {
   const canEdit = useCanEdit();
   const missing = untrackedText(comparison.untracked);

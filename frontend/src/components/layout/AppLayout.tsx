@@ -28,18 +28,8 @@ import { useMyAvatar } from "../../hooks/useAvatar";
 import { Avatar } from "../common/avatar/Avatar";
 import { ProfileModal } from "../profile/ProfileModal";
 import { onOpenProfile, type ProfileTab } from "../../utils/profileDialog";
+import type { NavTab } from "../../utils/route";
 import { Sidebar } from "./Sidebar";
-
-export type NavTab =
-  | "dashboard"
-  | "ledger"
-  | "budgeting"
-  | "goals"
-  | "loans"
-  | "ingestion"
-  | "rules"
-  | "investments"
-  | "accounts";
 
 interface AppLayoutProps {
   activeTab: NavTab;

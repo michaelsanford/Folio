@@ -12,8 +12,12 @@ from app.models.household import HouseholdMember
 from app.models.goal import Goal
 from app.models.investment import Holding, InvestmentActivity, Lot
 from app.models.account_valuation import AccountValuation
+from app.models.receipt import Receipt
+from app.models.reconciliation import Reconciliation
+from app.models.recurring_item import RecurringItem
 from app.models.snapshot import AccountBalanceSnapshot
 from app.models.statement_file import StatementFile
+from app.models.tag import TransactionTag
 from app.models.transaction import Transaction, TransactionSplit
 from app.models.account import (
     LIABILITY_TYPES,
@@ -443,6 +447,8 @@ def _delete_account_rows(db: Session, account: Account) -> None:
         Transaction.transfer_transaction_id.in_(own_txns),
     )
     delete_in_batches(db, TransactionSplit, TransactionSplit.transaction_id.in_(own_txns))
+    delete_in_batches(db, TransactionTag, TransactionTag.transaction_id.in_(own_txns))
+    delete_in_batches(db, Receipt, Receipt.transaction_id.in_(own_txns))
     delete_in_batches(db, Transaction, Transaction.account_id == account_id)
     delete_in_batches(db, AccountBalanceSnapshot, AccountBalanceSnapshot.account_id == account_id)
     delete_in_batches(db, AccountValuation, AccountValuation.account_id == account_id)
@@ -452,6 +458,8 @@ def _delete_account_rows(db: Session, account: Account) -> None:
     delete_in_batches(db, InvestmentActivity, InvestmentActivity.account_id == account_id)
     delete_in_batches(db, LoanPrepayment, LoanPrepayment.account_id == account_id)
     delete_in_batches(db, LoanTerm, LoanTerm.account_id == account_id)
+    delete_in_batches(db, RecurringItem, RecurringItem.account_id == account_id)
+    delete_in_batches(db, Reconciliation, Reconciliation.account_id == account_id)
     db.query(StatementFile).filter(StatementFile.account_id == account_id).update(
         {StatementFile.account_id: None}, synchronize_session=False
     )

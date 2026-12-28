@@ -15,7 +15,12 @@ from app.models.goal import Goal, GoalType
 from app.models.household import HouseholdMember
 from app.models.app_user import AppUser
 from app.models.investment import AssetClass, Holding, InvestmentActivity, Lot, PriceQuote, Security
+from app.models.contribution_room import ContributionRoom
+from app.models.receipt import Receipt
+from app.models.reconciliation import Reconciliation
+from app.models.recurring_item import RecurringItem
 from app.models.rule import CategorizationRule
+from app.models.tag import Tag, TransactionTag
 from app.models.snapshot import AccountBalanceSnapshot
 from app.models.transaction import Transaction, TransactionSplit, TransactionStatus
 from app.api.categories import seed_default_categories
@@ -75,6 +80,12 @@ def seed_canadian_demo_dataset(db: Session, force: bool = False) -> dict:
         db.execute(account_owners.delete())
         db.commit()
         for model in (
+            TransactionTag,
+            Receipt,
+            Tag,
+            ContributionRoom,
+            RecurringItem,
+            Reconciliation,
             TransactionSplit,
             Transaction,
             AccountBalanceSnapshot,

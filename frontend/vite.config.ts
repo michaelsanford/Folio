@@ -48,8 +48,8 @@ export default defineConfig({
           { src: '/screenshots/dashboard-wide.png', sizes: '1256x627', type: 'image/png', form_factor: 'wide', label: 'Household dashboard: net worth and accounts' },
           { src: '/screenshots/dashboard-narrow.png', sizes: '492x759', type: 'image/png', form_factor: 'narrow', label: 'Household dashboard on a phone' },
         ],
-        // Long-press / right-click shortcuts on the installed app. App.tsx
-        // reads ?view= once to pick the starting tab.
+        // Long-press / right-click shortcuts on the installed app. The app
+        // reads the view from the address (utils/route.ts).
         shortcuts: [
           { name: 'Ledger', url: '/?view=ledger', icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }] },
           { name: 'Budget', url: '/?view=budgeting', icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }] },

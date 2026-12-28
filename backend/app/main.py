@@ -24,6 +24,7 @@ configure_logging()
 
 from app.core.database import SessionLocal, get_db  # noqa: E402
 from app.core.db_retry import DbRetryMiddleware, is_write_conflict, write_conflict_response  # noqa: E402
+from app.core.household import current_household_id  # noqa: E402
 from app.core.migrations import run_migrations  # noqa: E402
 from app.core.security import (  # noqa: E402
     ORIGIN_FORBIDDEN_DETAIL,
@@ -130,6 +131,8 @@ async def lifespan(app: FastAPI):
 
 def seed_defaults_with(db: Session) -> None:
     """Add the default categories and rules that are missing (idempotent)."""
+    current_household_id(db)
+    db.commit()
     if seeding_needed(db):
         seed_default_categories(db)
         seed_default_rules(db)

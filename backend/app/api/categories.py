@@ -8,6 +8,7 @@ from app.core.visibility import unrestricted
 from app.models.budget import BudgetItem
 from app.models.category import Category, CategoryType
 from app.models.goal import join_category_ids, split_category_ids
+from app.models.recurring_item import RecurringItem
 from app.models.rule import CategorizationRule
 from app.models.transaction import TransactionSplit
 from app.schemas.category import CategoryCreate, CategoryUpdate, CategoryResponse
@@ -186,6 +187,9 @@ def delete_category(category_id: str, db: Session = Depends(get_db)):
                 for child in db.query(model).filter(model.category_id == category_id).all():
                     db.delete(child)
                     batch.changed()
+            for bill in db.query(RecurringItem).filter(RecurringItem.category_id == category_id).all():
+                bill.category_id = None
+                batch.changed()
             # Collections loaded earlier may still list what was just removed.
             db.expire(cat, ["splits", "rules", "budget_items"])
             db.delete(cat)

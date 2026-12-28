@@ -8,6 +8,7 @@ import { formatMoney, escapeHtml } from "../../utils/format";
 import type { DashboardAnalyticsResponse } from "../../types";
 import { loneText, primaryButton, section, sectionHeader, sectionSub, sectionTitle } from "../common/ui";
 import { chartTooltip } from "./chartTooltip";
+import type { Navigate } from "../../utils/route";
 
 let measureCanvas: HTMLCanvasElement | undefined;
 /** Width in pixels of a chart label, so the chart can leave room for it. */
@@ -21,7 +22,7 @@ function measureText(text: string, size: number, family: string): number {
 
 interface CashFlowSectionProps {
   analytics: DashboardAnalyticsResponse;
-  onNavigate: (tab: string) => void;
+  onNavigate: Navigate;
   className?: string;
 }
 

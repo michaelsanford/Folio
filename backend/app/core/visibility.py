@@ -13,7 +13,8 @@ and has a visibility (``AccountVisibility``):
 *viewer*. A ``do_orm_execute`` listener then adds ``with_loader_criteria`` to
 every ORM SELECT, restricting ``Account`` and every table that hangs off an
 account (transactions and their splits, balance snapshots, holdings,
-investment activity, statement files) to what the viewer may see. A statement
+investment activity, statement files, receipts, transaction tags, bills,
+reconciliations) to what the viewer may see. A statement
 file tied to no account (not imported yet, or covering several) could be about
 any of them, so only whoever uploaded it sees it. A hidden
 account is therefore simply absent: lists leave it out and lookups by id are
@@ -53,8 +54,12 @@ from app.models.account_valuation import AccountValuation
 from app.models.household import HouseholdMember
 from app.models.investment import Holding, InvestmentActivity
 from app.models.loan_term import LoanPrepayment, LoanTerm
+from app.models.receipt import Receipt
+from app.models.reconciliation import Reconciliation
+from app.models.recurring_item import RecurringItem
 from app.models.snapshot import AccountBalanceSnapshot
 from app.models.statement_file import StatementFile
+from app.models.tag import TransactionTag
 from app.models.transaction import Transaction, TransactionSplit
 
 DETAIL = "detail"
@@ -292,9 +297,15 @@ def _criteria(ids: tuple[str, ...], uploader: str, *, splits_joined: bool) -> li
     )
 
     options = [with_loader_criteria(Account, account, include_aliases=True)]
-    for model in (Transaction, AccountBalanceSnapshot, AccountValuation, Holding, InvestmentActivity, LoanTerm, LoanPrepayment):
+    for model in (
+        Transaction, AccountBalanceSnapshot, AccountValuation, Holding, InvestmentActivity,
+        LoanTerm, LoanPrepayment, RecurringItem, Reconciliation,
+    ):
         options.append(with_loader_criteria(model, child, include_aliases=True))
     options.append(with_loader_criteria(StatementFile, statement, include_aliases=True))
+    # Tags and receipts are seen with their transaction, as splits are.
+    for model in (Receipt, TransactionTag):
+        options.append(with_loader_criteria(model, split, include_aliases=True))
     if not splits_joined:
         options.append(with_loader_criteria(TransactionSplit, split, include_aliases=True))
     return options

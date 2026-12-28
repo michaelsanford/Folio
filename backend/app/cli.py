@@ -376,6 +376,7 @@ def main(argv: list[str] | None = None) -> int:
 def _clear_seeded_defaults(db: Session) -> None:
     """A fresh install seeds categories and rules; the export brings its own."""
     from app.models.category import Category
+    from app.models.household_unit import Household
     from app.models.rule import CategorizationRule
     from app.models.transaction import Transaction
 
@@ -384,6 +385,8 @@ def _clear_seeded_defaults(db: Session) -> None:
     db.query(CategorizationRule).delete(synchronize_session=False)
     db.commit()
     db.query(Category).delete(synchronize_session=False)
+    db.commit()
+    db.query(Household).delete(synchronize_session=False)
     db.commit()
 
 

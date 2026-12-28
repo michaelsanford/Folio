@@ -27,6 +27,7 @@ from app.core.visibility import unrestricted
 from app.models.budget import BudgetItem
 from app.models.category import Category
 from app.models.goal import Goal, join_category_ids, split_category_ids
+from app.models.recurring_item import RecurringItem
 from app.models.rule import CategorizationRule
 from app.models.transaction import Transaction, TransactionSplit
 
@@ -179,6 +180,10 @@ def merge_categories(db: Session, source_id: str, target_id: str) -> None:
 
             for rule in db.query(CategorizationRule).filter(CategorizationRule.category_id == source.id).all():
                 rule.category_id = target.id
+                batch.changed()
+
+            for bill in db.query(RecurringItem).filter(RecurringItem.category_id == source.id).all():
+                bill.category_id = target.id
                 batch.changed()
 
             target_items = {

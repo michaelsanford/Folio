@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, within } from "@testing-library/react";
 import React from "react";
-import { AppLayout, type NavTab } from "./AppLayout";
+import type { NavTab } from "../../utils/route";
+import { AppLayout } from "./AppLayout";
 import { ThemeProvider } from "../../context/ThemeContext";
 
 const Layout: React.FC<{ tab: NavTab; children: React.ReactNode }> = ({ tab, children }) => (

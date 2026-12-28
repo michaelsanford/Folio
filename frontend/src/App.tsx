@@ -1,7 +1,6 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ThemeProvider } from "./context/ThemeContext";
 import { AppLayout } from "./components/layout/AppLayout";
-import type { NavTab } from "./components/layout/AppLayout";
 import { ErrorBoundary } from "./components/common/ErrorBoundary";
 import { NotificationRegion } from "./components/common/NotificationRegion";
 import { ServerNotice } from "./components/common/ServerNotice";
@@ -24,7 +23,7 @@ import { useWakeOnReturn } from "./hooks/useWakeOnReturn";
 import { usePreferencesSync } from "./hooks/usePreferencesSync";
 import { useHiddenAccounts } from "./hooks/useHiddenAccounts";
 import { setHiddenAccounts } from "./utils/dashboardFilter";
-import { takeInitialView } from "./utils/initialView";
+import { forgetTyped, navigate, resetRoute, useRoute, type NavTab } from "./utils/route";
 import { clearPersonalPrefs } from "./utils/personalPrefs";
 import { clearSession, sessionEpoch, setSession } from "./utils/session";
 import { useCanEdit, useSession } from "./hooks/useSession";
@@ -139,7 +138,6 @@ function initialAuthState(): AuthState {
 }
 
 function AppContent() {
-  // Read ?preview-splash before takeInitialView() strips query params from the URL.
   const [previewSplashMs] = useState<number | null>(() =>
     typeof window === "undefined" ? null : parsePreviewSplashMs(window.location.search)
   );
@@ -147,7 +145,7 @@ function AppContent() {
   const [hadInitialHint] = useState(() => readSessionHint() !== null);
   const [splashExited, setSplashExited] = useState(false);
 
-  const [chosenTab, setActiveTab] = useState<NavTab>(takeInitialView);
+  const { view: chosenTab } = useRoute();
   // Every account the server returns, including others' "totals only" ones
   // (redacted). Views that pick or open accounts get only the full ones.
   const [allAccounts, setAccounts] = useState<Account[]>([]);
@@ -399,6 +397,7 @@ function AppContent() {
       // Private mode: nothing was stored.
     }
     clearPersonalPrefs();
+    forgetTyped();
   }, []);
 
   useEffect(() => {
@@ -431,6 +430,7 @@ function AppContent() {
     try {
       await api.auth.logout();
       endSession();
+      resetRoute();
     } catch (err) {
       // The session is still good, so never look signed out: say so and offer another try.
       // (A 401 means it had already ended, and has switched to the sign-in screen.)
@@ -482,9 +482,7 @@ function AppContent() {
           <OAuthConsentView
             search={typeof window !== "undefined" ? window.location.search : ""}
             onCancelToApp={() => {
-              if (typeof window !== "undefined") {
-                window.history.replaceState(null, "", "/");
-              }
+              navigate("dashboard", {}, { replace: true });
               setIsOAuthAuthorize(false);
             }}
           />
@@ -494,7 +492,7 @@ function AppContent() {
       mainView = (
         <AppLayout
           activeTab={activeTab}
-          onTabChange={(tab) => setActiveTab(tab)}
+          onTabChange={navigate}
           accounts={allAccounts}
           fxRates={fxRates}
           householdMembers={householdMembers}
@@ -542,13 +540,13 @@ function AppContent() {
               </div>
               <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                 <button
-                  onClick={() => setActiveTab("ingestion")}
+                  onClick={() => navigate("ingestion")}
                   className={`flex-1 sm:flex-none ${secondaryButton}`}
                 >
                   Import statement
                 </button>
                 <button
-                  onClick={() => setActiveTab("accounts")}
+                  onClick={() => navigate("accounts")}
                   className={`flex-1 sm:flex-none ${secondaryButton}`}
                 >
                   Add account
@@ -580,7 +578,7 @@ function AppContent() {
                   }}
                   accounts={allAccounts}
                   fxRates={fxRates}
-                  onNavigate={(tab) => setActiveTab(tab as NavTab)}
+                  onNavigate={navigate}
                   hiddenAccountIds={hiddenAccounts}
                   onHiddenAccountsChange={setHiddenAccounts}
                 />
@@ -622,7 +620,7 @@ function AppContent() {
                 <InvestmentsView
                   accounts={accounts}
                   onDataModified={loadAllData}
-                  onImportHoldings={() => setActiveTab("ingestion")}
+                  onImportHoldings={() => navigate("ingestion")}
                 />
               )}
 

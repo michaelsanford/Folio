@@ -5,12 +5,13 @@ import { updateAboutMe, useAboutMe } from "../../utils/aboutMe";
 import { section, sectionHeader, sectionTitle } from "../common/ui";
 import { AccountsList } from "./AccountsList";
 import { AccountsPicture } from "./AccountsPicture";
+import type { Navigate } from "../../utils/route";
 
 interface AccountsSectionProps {
   accounts: Account[];
   hiddenAccountIds: readonly string[];
   fxRates?: FxRates;
-  onNavigate: (tab: string) => void;
+  onNavigate: Navigate;
 }
 
 const VIEWS = [

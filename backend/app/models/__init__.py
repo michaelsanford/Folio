@@ -16,6 +16,12 @@ from app.models.period_closure import PeriodClosure
 from app.models.fx_rate import FxRate
 from app.models.mcp_oauth import McpToken, OAuthAuthCode, OAuthClient
 from app.models.sign_in_attempt import SignInAttempt
+from app.models.household_unit import Household
+from app.models.tag import Tag, TransactionTag
+from app.models.receipt import Receipt
+from app.models.contribution_room import ContributionRoom
+from app.models.recurring_item import Cadence, RecurringItem, RecurringStatus
+from app.models.reconciliation import Reconciliation
 from app.models.investment import (
     AssetClass,
     Holding,
@@ -28,6 +34,15 @@ from app.models.investment import (
 
 __all__ = [
     "Base",
+    "Household",
+    "Tag",
+    "TransactionTag",
+    "Receipt",
+    "ContributionRoom",
+    "Cadence",
+    "RecurringItem",
+    "RecurringStatus",
+    "Reconciliation",
     "FxRate",
     "Account",
     "AccountType",

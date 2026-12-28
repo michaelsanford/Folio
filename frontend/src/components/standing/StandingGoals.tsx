@@ -9,6 +9,7 @@ import { secondaryButton } from "../common/ui";
 import { goalPace } from "./goalPace";
 import { subTitle, textButton } from "./styles";
 import { useFresh } from "./useFresh";
+import type { Navigate } from "../../utils/route";
 
 const SHOWN = 4;
 
@@ -98,7 +99,7 @@ const GoalItem: React.FC<{ goal: Goal; cashMonths: number | null }> = ({ goal, c
 export const StandingGoals: React.FC<{
   analytics: DashboardAnalyticsResponse;
   cashMonths: number | null;
-  onNavigate: (tab: string) => void;
+  onNavigate: Navigate;
 }> = ({ analytics, cashMonths, onNavigate }) => {
   const canEdit = useCanEdit();
   const { data: goals, error, retry } = useFresh(() => api.goals.getGoals(), "goals", analytics);

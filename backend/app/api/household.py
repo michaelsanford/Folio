@@ -8,6 +8,7 @@ from app.core.period_lock import open_period
 from app.core.visibility import unrestricted
 from app.models.account import account_owners
 from app.models.app_user import AppUser
+from app.models.contribution_room import ContributionRoom
 from app.models.goal import Goal
 from app.models.household import HouseholdMember
 from app.models.transaction import Transaction
@@ -135,6 +136,7 @@ def delete_household_member(
         )
     db.query(AppUser).filter(AppUser.member_id == member_id).update({AppUser.member_id: None})
     db.query(Goal).filter(Goal.owner_member_id == member_id).update({Goal.owner_member_id: None})
+    db.query(ContributionRoom).filter(ContributionRoom.member_id == member_id).delete()
 
     # Their accounts stay; only the ownership links go (explicitly, rather
     # than relying on the database's ON DELETE actions).

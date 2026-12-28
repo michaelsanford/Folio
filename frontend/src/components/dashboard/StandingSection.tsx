@@ -10,13 +10,14 @@ import { Comparison } from "../standing/Comparison";
 import { StandingGoals } from "../standing/StandingGoals";
 import { textButton } from "../standing/styles";
 import { useFresh } from "../standing/useFresh";
+import type { Navigate } from "../../utils/route";
 
 export interface StandingSectionProps {
   analytics: DashboardAnalyticsResponse;
   accounts: Account[];
   /** How many accounts the dashboard's filter leaves out; the comparison pauses unless 0. */
   hiddenCount: number;
-  onNavigate: (tab: string) => void;
+  onNavigate: Navigate;
   /** The net worth line chart, behind "Show history". */
   history: React.ReactNode;
 }

@@ -52,6 +52,7 @@ const bootstrap: BootstrapResponse = {
 describe("App data loading", () => {
   beforeEach(() => {
     localStorage.clear();
+    window.history.replaceState(null, "", "/");
     vi.spyOn(api.auth, "getStatus").mockResolvedValue({
       authenticated: true,
       auth_required: true,
@@ -67,6 +68,19 @@ describe("App data loading", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("puts each view in the address, so Back returns to the one before", async () => {
+    render(<App />);
+    fireEvent.click((await screen.findAllByRole("button", { name: "Goals" }))[0]);
+    expect(await screen.findByRole("heading", { level: 1, name: "Goals" })).toBeDefined();
+    expect(window.location.search).toBe("?view=goals");
+
+    act(() => {
+      window.history.replaceState(null, "", "/");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expect(await screen.findByRole("heading", { level: 1, name: "Dashboard" })).toBeDefined();
   });
 
   it("loads the shell with one bootstrap request and renders the lazy dashboard", async () => {
@@ -120,6 +134,7 @@ describe("App start-up", () => {
 
   beforeEach(() => {
     localStorage.clear();
+    window.history.replaceState(null, "", "/");
     startupPolicy.baseDelayMs = 1;
     startupPolicy.maxDelayMs = 1;
     vi.spyOn(api, "getBootstrap").mockResolvedValue(bootstrap);
@@ -324,6 +339,7 @@ describe("App when one person follows another on the same tab", () => {
 
   beforeEach(() => {
     localStorage.clear();
+    window.history.replaceState(null, "", "/");
     sessionStorage.clear();
     setHiddenAccounts([]);
     setAvatarPref(null);
@@ -366,6 +382,7 @@ describe("App when one person follows another on the same tab", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     localStorage.clear();
+    window.history.replaceState(null, "", "/");
     setHiddenAccounts([]);
     setAvatarPref(null);
     setTableColumns({});
@@ -524,6 +541,7 @@ describe("Demo data", () => {
   const empty: BootstrapResponse = { ...bootstrap, accounts: [] };
   beforeEach(() => {
     localStorage.clear();
+    window.history.replaceState(null, "", "/");
     vi.spyOn(api.auth, "getStatus").mockResolvedValue({
       authenticated: true,
       auth_required: true,

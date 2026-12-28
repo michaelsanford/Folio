@@ -10,13 +10,14 @@ import { NetWorthHistory } from "./NetWorthHistory";
 import { StandingSection } from "./StandingSection";
 import { ThisMonth } from "./ThisMonth";
 import { TopCategories } from "./TopCategories";
+import type { Navigate } from "../../utils/route";
 
 interface DashboardViewProps {
   analytics: DashboardAnalyticsResponse | null;
   accounts: Account[];
   /** Household currency per unit of each currency, to draw foreign accounts to scale. */
   fxRates?: FxRates;
-  onNavigate: (tab: string) => void;
+  onNavigate: Navigate;
   /** Accounts left out of every figure (persisted as a preference). */
   hiddenAccountIds?: readonly string[];
   onHiddenAccountsChange?: (ids: string[]) => void;

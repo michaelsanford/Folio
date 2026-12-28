@@ -26,7 +26,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, date, datetime, time, timedelta
 
-from sqlalchemy import case, func, literal, or_, select, update
+from sqlalchemy import case, delete, func, literal, or_, select, update
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.orm.attributes import set_committed_value
 
@@ -37,6 +37,8 @@ from app.core.visibility import unrestricted
 from app.models.account import INVESTMENT_ACCOUNT_TYPES, Account
 from app.models.category import Category
 from app.models.household import HouseholdMember
+from app.models.receipt import Receipt
+from app.models.tag import TransactionTag
 from app.models.transaction import Transaction, TransactionSplit
 from app.schemas.transaction import TransactionCreate, TransactionSplitCreate, TransactionUpdate
 
@@ -410,6 +412,9 @@ def delete_transaction(db: Session, transaction_id: str) -> None:
     # The serverless database has no ON DELETE SET NULL: clear the partner's
     # pointer here so it stops counting as a transfer.
     _detach_partners(db, [txn])
+    # Nor ON DELETE CASCADE.
+    for model in (TransactionTag, Receipt):
+        db.execute(delete(model).where(model.transaction_id == txn.id))
     db.delete(txn)
     db.flush()
     apply_balance_deltas(db, {account: -contribution})

@@ -211,6 +211,11 @@ class Account(AttributedMixin, Base):
     # AccountVisibility value; NULL means HOUSEHOLD.
     visibility = Column(String(16), nullable=True)
     is_active = Column(Boolean, nullable=False, default=True)
+    # The day it was closed: net worth still counts it in the months before.
+    # NULL while open, and on accounts made inactive before 0014.
+    closed_on = Column(Date, nullable=True)
+    # Credit cards: the day of the month the payment is due (1-31). NULL: unknown.
+    payment_due_day = Column(Integer, nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc), nullable=False)
 
