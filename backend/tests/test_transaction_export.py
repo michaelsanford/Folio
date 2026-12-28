@@ -15,7 +15,7 @@ from app.services import tags
 from app.services.ledger import export
 from tests.b_query_counter import count_queries
 from tests.test_account_visibility import household  # noqa: F401 - fixture
-from tests.test_people_and_roles import as_person, invited  # noqa: F401 - fixture
+from tests.test_people_and_roles import as_person  # noqa: F401 - fixture
 
 
 def _add(db, account_id, payee, amount, day=1, splits=None, **fields):

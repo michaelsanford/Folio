@@ -18,7 +18,7 @@ from app.models.user_preference import UserPreference
 from app.core.household import current_household_id
 from app.services.archive.export import export_database, import_database
 from tests.test_account_visibility import household  # noqa: F401 - fixture
-from tests.test_people_and_roles import as_person, invited  # noqa: F401 - fixture
+from tests.test_people_and_roles import as_person  # noqa: F401 - fixture
 
 ALEX, BLAIR = "cognito:alex-sub", "cognito:blair-sub"
 

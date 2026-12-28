@@ -13,7 +13,7 @@ from app.services.ledger.transactions import recalculate_account_balances
 from tests.test_account_visibility import household  # noqa: F401 - fixture
 from tests.test_mcp_tool_fixes import _call
 from tests.test_mcp_tools import mcp_env  # noqa: F401 - fixture
-from tests.test_people_and_roles import as_person, invited  # noqa: F401 - fixture
+from tests.test_people_and_roles import as_person  # noqa: F401 - fixture
 
 END_OF_MARCH = "2026-03-31"
 
