@@ -1,65 +1,37 @@
-import re
 import uuid
+from dataclasses import asdict
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session, joinedload
 from app.core.batching import batched_commits
 from app.core.database import get_db
 from app.core.visibility import unrestricted
 from app.models.budget import BudgetItem
-from app.models.category import Category, CategoryType
+from app.models.category import Category
 from app.models.goal import join_category_ids, split_category_ids
 from app.models.recurring_item import RecurringItem
 from app.models.rule import CategorizationRule
 from app.models.transaction import TransactionSplit
-from app.schemas.category import CategoryCreate, CategoryUpdate, CategoryResponse
-from app.services.categories.merge import closed_year_refusal, closed_year_using, goals_excluding
+from app.schemas.category import (
+    CategoryCreate,
+    CategoryMergeRequest,
+    CategoryResponse,
+    CategoryUpdate,
+    CategoryUsageResponse,
+    MergePreviewResponse,
+)
+from app.services.categories.defaults import DEFAULT_CATEGORIES, is_built_in
+from app.services.categories.merge import (
+    HIDDEN_ACCOUNTS_NOTE,
+    category_usage,
+    closed_year_refusal,
+    closed_year_using,
+    goals_excluding,
+    merge_categories,
+    preview_merge,
+)
+from app.services.categories.names import BLANK_NAME_MESSAGE, clashing_category, slugify
 
 router = APIRouter(prefix="/categories", tags=["Categories"])
-
-# Flat: categories have no subcategories. Each has one colour and one icon
-# (core/category_style.py). Seeding matches on slug, so renaming a default here
-# never renames a household's existing category.
-_E, _I, _T = CategoryType.EXPENSE, CategoryType.INCOME, CategoryType.TRANSFER
-DEFAULT_CATEGORIES = [
-    # Income
-    {"name": "Salary and paycheques", "slug": "salary", "color": "green", "icon": "banknote", "type": _I},
-    {"name": "Investment dividends", "slug": "investments", "color": "green", "icon": "trending-up", "type": _I},
-    {"name": "Government benefits (CRA, CCB, CPP)", "slug": "government-benefits", "color": "teal", "icon": "landmark", "type": _I},
-    {"name": "Other income", "slug": "other-income", "color": "green", "icon": "piggy-bank", "type": _I},
-    # Housing and utilities
-    {"name": "Mortgage principal", "slug": "mortgage-principal", "color": "indigo", "icon": "house", "type": _E},
-    {"name": "Mortgage interest", "slug": "mortgage-interest", "color": "indigo", "icon": "percent", "type": _E},
-    {"name": "Property tax and insurance", "slug": "escrow", "color": "indigo", "icon": "building-2", "type": _E},
-    {"name": "Utilities", "slug": "utilities", "color": "sky", "icon": "zap", "type": _E},
-    {"name": "Internet and mobile phone", "slug": "telecom", "color": "cyan", "icon": "wifi", "type": _E},
-    {"name": "Home maintenance and repairs", "slug": "home-maintenance", "color": "brown", "icon": "wrench", "type": _E, "is_rollover": True},
-    # Transportation
-    {"name": "Vehicle loan principal", "slug": "vehicle-loan-principal", "color": "blue", "icon": "car", "type": _E},
-    {"name": "Vehicle loan interest", "slug": "vehicle-loan-interest", "color": "blue", "icon": "percent", "type": _E},
-    {"name": "Gas and fuel", "slug": "fuel", "color": "blue", "icon": "fuel", "type": _E},
-    {"name": "Transit, tolls and rideshare", "slug": "transportation", "color": "blue", "icon": "bus", "type": _E},
-    {"name": "Auto insurance", "slug": "auto-insurance", "color": "blue", "icon": "shield", "type": _E},
-    {"name": "Auto maintenance and service", "slug": "auto-maintenance", "color": "blue", "icon": "wrench", "type": _E, "is_rollover": True},
-    # Food and dining
-    {"name": "Groceries", "slug": "groceries", "color": "olive", "icon": "shopping-cart", "type": _E},
-    {"name": "Restaurants and takeout", "slug": "restaurants", "color": "magenta", "icon": "utensils", "type": _E, "is_rollover": True},
-    {"name": "Coffee shops", "slug": "coffee-shops", "color": "brown", "icon": "coffee", "type": _E},
-    {"name": "Fast food", "slug": "fast-food", "color": "magenta", "icon": "utensils", "type": _E},
-    {"name": "Beer, wine and liquor", "slug": "alcohol-bars", "color": "plum", "icon": "party-popper", "type": _E},
-    # Personal and lifestyle
-    {"name": "Shopping", "slug": "shopping", "color": "violet", "icon": "shopping-bag", "type": _E, "is_rollover": True},
-    {"name": "Subscriptions and streaming", "slug": "subscriptions", "color": "violet", "icon": "tv", "type": _E},
-    {"name": "Health and medical", "slug": "health-medical", "color": "teal", "icon": "heart-pulse", "type": _E},
-    {"name": "Childcare and daycare", "slug": "childcare", "color": "sky", "icon": "baby", "type": _E, "is_rollover": True},
-    {"name": "Education and tuition", "slug": "education", "color": "indigo", "icon": "graduation-cap", "type": _E},
-    {"name": "Pets and vet", "slug": "pets", "color": "brown", "icon": "paw-print", "type": _E, "is_rollover": True},
-    {"name": "Travel and vacation", "slug": "travel", "color": "cyan", "icon": "plane", "type": _E, "is_rollover": True},
-    {"name": "Bank fees and charges", "slug": "bank-fees", "color": "slate", "icon": "receipt-text", "type": _E},
-    # Transfers
-    {"name": "Credit card payment", "slug": "cc-payment", "color": "slate", "icon": "credit-card", "type": _T},
-    {"name": "Account transfer", "slug": "internal-transfer", "color": "slate", "icon": "repeat", "type": _T},
-]
-
 
 DEFAULT_CATEGORY_NAMESPACE = uuid.UUID("7f3b8c2a-9e1d-4a6b-8c5e-2f4a6b8c9d0e")
 
@@ -90,9 +62,23 @@ def seed_default_categories(db: Session):
     db.commit()
 
 
-def slugify(text: str) -> str:
-    cleaned = re.sub(r"[^\w\s-]", "", text).strip().lower()
-    return re.sub(r"[-\s]+", "-", cleaned)
+def _checked_name(db: Session, name: str, *, ignore_id: str | None = None, current: str | None = None) -> str:
+    """The trimmed name, refused if it is blank or another category has it.
+
+    ``current`` is the name being replaced: names that already clash (from
+    before this rule) may still have their case or punctuation tidied.
+    """
+    cleaned = name.strip()
+    if not slugify(cleaned):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=BLANK_NAME_MESSAGE)
+    if current is None or slugify(cleaned) != slugify(current):
+        clash = clashing_category(db, cleaned, ignore_id=ignore_id)
+        if clash is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"A category called \u201c{clash.name}\u201d already exists.",
+            )
+    return cleaned
 
 
 @router.get("", response_model=list[CategoryResponse])
@@ -103,13 +89,14 @@ def list_categories(db: Session = Depends(get_db)):
 
 @router.post("", response_model=CategoryResponse, status_code=status.HTTP_201_CREATED)
 def create_category(cat_in: CategoryCreate, db: Session = Depends(get_db)):
-    slug = cat_in.slug or slugify(cat_in.name)
+    name = _checked_name(db, cat_in.name)
+    slug = cat_in.slug or slugify(name)
     existing = db.query(Category).filter(Category.slug == slug).first()
     if existing:
         slug = f"{slug}-{uuid.uuid4().hex[:6]}"
 
     cat = Category(
-        name=cat_in.name,
+        name=name,
         slug=slug,
         icon=cat_in.icon,
         color=cat_in.color,
@@ -131,12 +118,52 @@ def update_category(category_id: str, cat_in: CategoryUpdate, db: Session = Depe
         raise HTTPException(status_code=404, detail="Category not found")
 
     update_data = cat_in.model_dump(exclude_unset=True)
+    # An unchanged name is left alone, so other settings stay editable on
+    # categories whose names already clash.
+    name = update_data.pop("name", None)
+    if name is not None and name.strip() != cat.name.strip():
+        update_data["name"] = _checked_name(db, name, ignore_id=cat.id, current=cat.name)
     for field, val in update_data.items():
         setattr(cat, field, val)
 
     db.commit()
     db.refresh(cat)
     return cat
+
+
+def _existing(db: Session, category_id: str) -> Category:
+    cat = db.query(Category).filter(Category.id == category_id).first()
+    if not cat:
+        raise HTTPException(status_code=404, detail="Category not found")
+    return cat
+
+
+@router.get("/{category_id}/usage", response_model=CategoryUsageResponse)
+def get_category_usage(category_id: str, db: Session = Depends(get_db)):
+    """What deleting the category would affect, as far as the person can see."""
+    cat = _existing(db, category_id)
+    return CategoryUsageResponse(
+        **asdict(category_usage(db, category_id)),
+        built_in=is_built_in(cat),
+        note=HIDDEN_ACCOUNTS_NOTE,
+    )
+
+
+@router.get("/{category_id}/merge-preview", response_model=MergePreviewResponse)
+def get_merge_preview(category_id: str, target_id: str, db: Session = Depends(get_db)):
+    preview = preview_merge(db, category_id, target_id)
+    return MergePreviewResponse(
+        **preview,
+        built_in=is_built_in(_existing(db, category_id)),
+        note=HIDDEN_ACCOUNTS_NOTE,
+    )
+
+
+@router.post("/{category_id}/merge", response_model=CategoryResponse)
+def merge_category(category_id: str, merge_in: CategoryMergeRequest, db: Session = Depends(get_db)):
+    """Move everything that uses the category into the target, then delete it."""
+    merge_categories(db, category_id, merge_in.target_id)
+    return _existing(db, merge_in.target_id)
 
 
 def _remove_from_goal_exclusions(db: Session, category_id: str) -> int:

@@ -3,6 +3,8 @@ import type {
   AccountValuation,
   AccountValuationInput,
   Category,
+  CategoryMergePreview,
+  CategoryUsage,
   Transaction,
   TransactionCreateInput,
   TransactionListResponse,
@@ -705,6 +707,14 @@ export const api = {
     }),
   deleteCategory: (id: string) =>
     request<void>(`/categories/${id}`, { method: "DELETE" }),
+  getCategoryUsage: (id: string) => request<CategoryUsage>(`/categories/${id}/usage`),
+  previewCategoryMerge: (id: string, targetId: string) =>
+    request<CategoryMergePreview>(`/categories/${id}/merge-preview?target_id=${encodeURIComponent(targetId)}`),
+  mergeCategory: (id: string, targetId: string) =>
+    request<Category>(`/categories/${id}/merge`, {
+      method: "POST",
+      body: JSON.stringify({ target_id: targetId }),
+    }),
 
   // Transactions & Splits
   getTransactions: (params?: {

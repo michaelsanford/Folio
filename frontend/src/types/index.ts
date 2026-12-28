@@ -205,6 +205,32 @@ export interface Category {
   updated_at: string;
 }
 
+/** What uses a category, as far as the person can see. */
+export interface CategoryUsage {
+  transactions: number;
+  categorization_rules: number;
+  budget_lines: number;
+  goals: number;
+  blocked_by_closed_year: number | null;
+  built_in: boolean;
+  /** What the counts leave out; always sent. */
+  note: string;
+}
+
+export interface MergeCategorySummary {
+  id: string;
+  name: string;
+  is_budgeted: boolean;
+  is_rollover: boolean;
+}
+
+export interface CategoryMergePreview extends CategoryUsage {
+  source: MergeCategorySummary;
+  target: MergeCategorySummary;
+  /** Months where both have a budget line, so the amounts are added. */
+  budget_lines_combined: number;
+}
+
 export type TransactionStatus = "PENDING" | "CLEARED" | "RECONCILED";
 
 export interface TransactionSplit {

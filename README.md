@@ -77,6 +77,7 @@ flowchart TD
 - **Tier 1 — Deterministic Rules Engine**:
   - Evaluates user-defined and default rules using `EXACT`, `STARTS_WITH`, `CONTAINS`, and safe bounded `REGEX` pattern matching across both merchant payees and bank memo/notes (`Description 2`).
   - Your own rules, written or learned, run before the built-in ones, so correcting a payee sticks. Within each group the priority decides (1 first).
+  - Under **Rules** you can create, edit, turn off or delete a rule, and limit it to one account. Changes apply to what is classified from then on; transactions already categorized stay as they are.
   - `CONTAINS` matches from the start of a word: `ESSO` matches `ESSO1234` but not `CAFE ESPRESSO`. A pattern of five characters or fewer must also end the word (`MOBIL` does not match `MOBILE`), apart from a plural `S` or a glued `COM`. To match inside a word, use `REGEX`.
   - A learned pattern always comes from the statement's own wording. Accepting what a built-in rule suggested learns nothing new.
   - Prioritized by numeric rank (lower number = higher priority).
@@ -207,7 +208,7 @@ Folio provides statutory tracking for Canadian tax-advantaged accounts:
 
 ### 4. Envelope Budgeting & Cash Flow Trajectory Forecasting
 
-- **Categories**: a flat list (no subcategories), each with a colour and an icon.
+- **Categories**: a flat list (no subcategories), each with a colour and an icon. Names are unique, ignoring case, spacing and punctuation. Under **Rules > Categories** you can add categories of any type, rename and restyle them, merge one into another of the same type, or delete one; merging and deleting first show what will change. A category used in a closed year can't be merged or deleted.
 
 - **Envelope Budgeting with Rollovers**:
   - Category-by-category rollover toggle (`is_rollover`).

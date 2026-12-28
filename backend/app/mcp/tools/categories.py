@@ -9,22 +9,22 @@ from mcp.types import ToolAnnotations
 from sqlalchemy.orm import Session
 
 from app.api.categories import (
-    DEFAULT_CATEGORIES,
     create_category as api_create_category,
     delete_category as api_delete_category,
-    slugify,
     update_category as api_update_category,
 )
 from app.core.category_style import DEFAULT_COLOR, DEFAULT_ICON, CategoryColor, CategoryIcon
 from app.mcp.context import mcp_db_session, run_mcp_tool, serialize_value
 from app.models.category import Category
 from app.schemas.category import CategoryCreate, CategoryResponse, CategoryUpdate
+from app.services.categories.defaults import is_built_in
 from app.services.categories.merge import (
     HIDDEN_ACCOUNTS_NOTE,
     category_usage,
     merge_categories as merge,
     preview_merge,
 )
+from app.services.categories.names import BLANK_NAME_MESSAGE, clashing_category, slugify
 
 WRITE_SAFE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
 # Changes existing values in place, so it isn't "only additive".
@@ -33,31 +33,18 @@ WRITE_DESTRUCTIVE = ToolAnnotations(readOnlyHint=False, destructiveHint=True, id
 
 CategoryKind = Literal["EXPENSE", "INCOME", "TRANSFER"]
 
-_BUILT_IN_SLUGS = frozenset(definition["slug"] for definition in DEFAULT_CATEGORIES)
 _BUILT_IN_NOTE = "This is a built-in category: Folio may add it again, empty, after a restart or update."
 
 
 def _clean_name(name: str) -> str:
     cleaned = name.strip()
     if not slugify(cleaned):
-        raise ValueError("A category name needs at least one letter or number.")
+        raise ValueError(BLANK_NAME_MESSAGE)
     return cleaned
 
 
 def _notes(category: Category) -> list[str]:
-    return [HIDDEN_ACCOUNTS_NOTE, *([_BUILT_IN_NOTE] if category.slug in _BUILT_IN_SLUGS else [])]
-
-
-def _clashing(db: Session, name: str, *, ignore_id: str | None = None) -> Category | None:
-    """Another category with this name, ignoring case, spacing and punctuation.
-
-    Compares current names: a stored slug keeps the name a category started with.
-    """
-    wanted = slugify(name)
-    for category in db.query(Category).all():
-        if category.id != ignore_id and slugify(category.name) == wanted:
-            return category
-    return None
+    return [HIDDEN_ACCOUNTS_NOTE, *([_BUILT_IN_NOTE] if is_built_in(category) else [])]
 
 
 def _existing(db: Session, category_id: str) -> Category:
@@ -91,7 +78,7 @@ def register_category_tools(mcp: MCPServer) -> None:
         def work():
             with mcp_db_session(write=True) as (db, _principal):
                 cleaned = _clean_name(name)
-                clash = _clashing(db, cleaned)
+                clash = clashing_category(db, cleaned)
                 if clash is not None:
                     raise _already_exists(clash)
                 return serialize_value(
@@ -144,7 +131,7 @@ def register_category_tools(mcp: MCPServer) -> None:
                 _existing(db, category_id)
                 if name is not None:
                     changes["name"] = _clean_name(name)
-                    clash = _clashing(db, changes["name"], ignore_id=category_id)
+                    clash = clashing_category(db, changes["name"], ignore_id=category_id)
                     if clash is not None:
                         raise _already_exists(clash)
                 if not changes:

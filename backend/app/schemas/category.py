@@ -56,3 +56,35 @@ class CategoryResponse(CategoryBase):
     def _known_icon(cls, value: object) -> object:
         return value if value in CATEGORY_ICONS else DEFAULT_ICON
 
+
+class CategoryUsageResponse(BaseModel):
+    """What uses a category, as far as the person can see."""
+
+    transactions: int
+    categorization_rules: int
+    budget_lines: int
+    goals: int
+    # The latest closed year, when a transaction in a closed year uses it.
+    blocked_by_closed_year: int | None
+    # A built-in category may be added again, empty, after a restart.
+    built_in: bool
+    # Says what the counts leave out; always sent (services/categories/merge.py).
+    note: str
+
+
+class MergeCategorySummary(BaseModel):
+    id: str
+    name: str
+    is_budgeted: bool
+    is_rollover: bool
+
+
+class MergePreviewResponse(CategoryUsageResponse):
+    source: MergeCategorySummary
+    target: MergeCategorySummary
+    # Months where both have a budget line, so the amounts are added.
+    budget_lines_combined: int
+
+
+class CategoryMergeRequest(BaseModel):
+    target_id: str

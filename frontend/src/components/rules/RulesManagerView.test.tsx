@@ -86,6 +86,8 @@ const mockEvaluationResult: ClassificationResult = {
 describe("RulesManagerView & Auto-Classification Engine", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    // The open section lives in the address.
+    window.history.replaceState(null, "", "/?view=rules");
     vi.spyOn(api, "getRules").mockResolvedValue(mockRules);
     vi.spyOn(api.classification, "getStatus").mockResolvedValue(mockStatus);
     vi.spyOn(api.classification, "evaluate").mockResolvedValue(mockEvaluationResult);
@@ -98,7 +100,7 @@ describe("RulesManagerView & Auto-Classification Engine", () => {
   it("renders Active Rules tab by default and displays configured rules", async () => {
     render(<RulesManagerView categories={mockCategories} accounts={mockAccounts} />);
 
-    expect(screen.getByText("Rules")).toBeDefined();
+    expect(screen.getByText("Rules and categories")).toBeDefined();
     expect(screen.getByText("Active rules")).toBeDefined();
     expect(screen.getByText("Classification engine")).toBeDefined();
 
@@ -297,7 +299,7 @@ describe("RulesManagerView & Auto-Classification Engine", () => {
 
     it("is busy while loading, sets the page title and has an h1", async () => {
       render(<RulesManagerView categories={mockCategories} accounts={mockAccounts} />);
-      expect(screen.getByRole("heading", { level: 1, name: "Rules" })).toBeDefined();
+      expect(screen.getByRole("heading", { level: 1, name: "Rules and categories" })).toBeDefined();
       expect(document.title).toBe("Rules · Folio");
       expect(document.querySelector("section[aria-busy='true']")).not.toBeNull();
       await screen.findByRole("table");
