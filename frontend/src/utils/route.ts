@@ -21,6 +21,7 @@ const NAV_TABS = [
   "rules",
   "investments",
   "accounts",
+  "reports",
 ] as const;
 
 export type NavTab = (typeof NAV_TABS)[number];
@@ -41,6 +42,9 @@ const PUBLIC_KEYS = [
   "section",
   "group",
   "item",
+  "kind",
+  "range",
+  "compare",
 ] as const;
 /** Typed by the person: kept in this tab only. */
 const PRIVATE_KEYS = ["q", "min", "max"] as const;

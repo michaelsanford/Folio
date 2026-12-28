@@ -21,7 +21,8 @@ Folio combines high-density desktop statement parsing and data entry with respon
   - [8. Interactive Ledger & Transfer Pairing](#8-interactive-ledger--transfer-pairing)
   - [9. Tags](#9-tags)
   - [10. Receipts](#10-receipts)
-  - [11. Built-in Canadian Demo Dataset](#11-built-in-canadian-demo-dataset)
+  - [11. Reports](#11-reports)
+  - [12. Built-in Canadian Demo Dataset](#12-built-in-canadian-demo-dataset)
 - [Accessibility](#accessibility)
 - [Architecture](#architecture)
   - [Performance Notes](#performance-notes)
@@ -135,6 +136,7 @@ Folio is architected for Canadian legal, tax, and banking realities:
     - **Closed accounts** at the foot of the Accounts page offers **Reopen**, **View transactions** and delete. Importing a file that matches a closed account asks you to reopen it instead of creating a second one.
   - Granular household member filtering across the ledger, account balances, and goal tracking.
   - **Dashboard account filter**: choose which accounts the dashboard counts. Quick filters cover whole families (chequing and savings, credit cards, loans and lines, registered, investments, property) and appear only for families you have; a menu picks single accounts. Every figure follows the selection: net worth and its history, income, spending, cash flow and top categories. The choice is saved with your preferences, and new accounts are counted until you hide them.
+  - **Dashboard months**: step back to any past month's income, expenses, savings, cash flow and top categories. Net worth, accounts and goals always show today.
   - Member relationships: Self, Partner or spouse, Dependent or child, Roommate or housemate, and Other.
 
 - **Canadian Mortgage Mathematics**:
@@ -372,7 +374,17 @@ Folio provides statutory tracking for Canadian tax-advantaged accounts:
 
 ---
 
-### 11. Built-in Canadian Demo Dataset
+### 11. Reports
+
+- Spending or income over any dates, grouped by category, payee, person, account or [tag](#9-tags), and narrowed by account, category, person or tag. The choices are kept in the address, so a report can be bookmarked.
+- Compared with the same dates a year earlier (the default), the period just before, or nothing, with a chart by month. *This year* and *This month* end today, so both sides cover as many days.
+- Refunds lower their category and transfers between accounts are left out. A transaction with two tags counts in both, so the tags add up to more than the total.
+- Each group opens its transactions in the ledger. The ledger can list more than the report counts there: it also shows transfers and money in the other direction.
+- Reports cover only accounts you can see in detail. The dashboard also counts accounts others share as totals only, so its figures can be higher.
+
+---
+
+### 12. Built-in Canadian Demo Dataset
 
 Folio includes a comprehensive Canadian household demo dataset that can be loaded on first launch or generated via `POST /api/maintenance/seed-demo-data`:
 
@@ -952,7 +964,7 @@ Open **Your profile → AI & MCP** in Folio for copy-ready setup commands tailor
 
 Tools marked ✎ change data: they need the `mcp:write` scope and an owner or member role. Tools marked ⧉ preview by default and change data only when told to (`confirm=true` or `dry_run=false`); the preview works with read-only access.
 
-- **Overview**: `get_dashboard_summary`, `analyze_spending` (totals by category, payee, member, account or month over any dates; counts only accounts you can see), `list_household_members`, `list_closed_years`
+- **Overview**: `get_dashboard_summary`, `analyze_spending` (totals by category, payee, member, account, tag or month over any dates, with a comparison to an earlier period; counts only accounts you can see), `list_household_members`, `list_closed_years`
 - **Accounts & loans**: `list_accounts`, `get_account_details`, `upsert_account` ✎, `get_loan_amortization`, `estimate_loan_payment`, `manage_loan_prepayment` ✎ (`action="delete"` ⧉), `manage_loan_term` ✎ (listing terms and drafting a renewal are read-only), `manage_asset_value` ✎ (past values of a home, vehicle or other asset; `action="delete"` ⧉)
 - **Transactions**: `search_transactions`, `get_transaction`, `create_transaction` ✎, `update_transaction` ✎, `delete_transaction` ⧉, `batch_categorize_transactions` ✎, `manage_transfer_link` ✎, `import_transactions` ⧉ (up to 500 rows; skips what is already imported), `list_tags`. The transaction tools understand tags. Receipts can't be read or uploaded over MCP.
 - **Categories**: `list_categories`, `create_category` ✎, `update_category` ✎, `delete_category` ⧉, `merge_categories` ⧉

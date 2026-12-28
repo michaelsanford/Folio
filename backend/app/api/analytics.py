@@ -1,9 +1,14 @@
-from fastapi import APIRouter, Depends, Query
+from datetime import date
+
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.schemas.analytics import DashboardAnalyticsResponse
 from app.schemas.comparison import AgeGroup, ComparisonResponse, FamilyType, Region
+from app.schemas.report import ReportGroupBy, ReportResponse
 from app.services.analytics.engine import get_dashboard_analytics
+from app.services.analytics.reports import get_report
+from app.services.analytics.spending import Compare, Kind, NotFound
 from app.services.comparison.engine import get_comparison
 
 router = APIRouter(prefix="/analytics", tags=["Analytics"])
@@ -11,14 +16,49 @@ router = APIRouter(prefix="/analytics", tags=["Analytics"])
 
 @router.get("/dashboard", response_model=DashboardAnalyticsResponse)
 def get_dashboard(
-    year: int | None = Query(None, description="Target year"),
-    month: int | None = Query(None, description="Target month (1-12)"),
+    year: int | None = Query(None, ge=2000, le=2100, description="Target year; needs a month"),
+    month: int | None = Query(None, ge=1, le=12, description="Target month (1-12), of this year without one"),
     exclude_account_id: list[str] = Query(
         default_factory=list, max_length=100, description="Accounts to leave out of every figure"
     ),
     db: Session = Depends(get_db),
 ):
+    if year is not None and month is None:
+        raise HTTPException(422, "Choose a month as well as a year.")
     return get_dashboard_analytics(db, year, month, exclude_account_ids=exclude_account_id)
+
+
+@router.get("/report", response_model=ReportResponse)
+def get_spending_report(
+    start: date = Query(..., description="First day, YYYY-MM-DD"),
+    end: date = Query(..., description="Last day, YYYY-MM-DD, included"),
+    group_by: ReportGroupBy = "category",
+    kind: Kind = "expense",
+    compare: Compare | None = None,
+    account_id: str | None = None,
+    category_id: str | None = Query(None, description='A category id or "uncategorized"'),
+    member_id: str | None = Query(None, description='A household member id or "unassigned"'),
+    tag_id: str | None = None,
+    db: Session = Depends(get_db),
+):
+    """Income or spending over a date range, over the accounts the person sees in detail."""
+    try:
+        return get_report(
+            db,
+            start,
+            end,
+            group_by,
+            kind=kind,
+            compare=compare,
+            account_id=account_id,
+            category_id=category_id,
+            member_id=member_id,
+            tag_id=tag_id,
+        )
+    except NotFound as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @router.get("/comparison", response_model=ComparisonResponse)

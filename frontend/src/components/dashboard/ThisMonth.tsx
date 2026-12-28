@@ -4,62 +4,87 @@ import { formatPercent } from "../../utils/format";
 import type { CashFlowSummary } from "../../types";
 import { section, sectionHeader, sectionTitle } from "../common/ui";
 import { ChangeLine } from "./ChangeLine";
+import { monthName } from "./month";
 
 const tile = "flex flex-col items-end gap-1";
 
-/** Income, expenses and net savings this month, each next to the same days last month. */
-export const ThisMonth: React.FC<{ cashFlow: CashFlowSummary }> = ({ cashFlow }) => {
+interface ThisMonthProps {
+  cashFlow: CashFlowSummary;
+  /** The past month the figures are of; `undefined` for the current one. */
+  month?: string;
+  /** The month switcher, beside the heading. */
+  switcher?: React.ReactNode;
+  /** What is being loaded or went wrong, above the figures. */
+  notice?: React.ReactNode;
+  busy?: boolean;
+}
+
+/**
+ * Income, expenses and net savings for one month. The current month is compared
+ * with the same days of the month before, a past one with all of it.
+ */
+export const ThisMonth: React.FC<ThisMonthProps> = ({ cashFlow, month, switcher, notice, busy = false }) => {
+  const pastName = month ? monthName(month) : undefined;
   // Absent on a server that doesn't work out the earlier period.
   const previous = cashFlow.previous ?? null;
   return (
     <section className={section} aria-labelledby="this-month">
-      <h2 id="this-month" className={`${sectionTitle} ${sectionHeader}`}>
-        This month
-      </h2>
-      <Stats className="text-main">
-        <div className={tile}>
-          <Stat label="Income" value={cashFlow.total_income} caption="Everything that came in" />
-          {previous && (
-            <ChangeLine
-              label="Income"
-              current={cashFlow.total_income}
-              previous={previous.total_income}
-              period={previous}
-              goodWhen="up"
-            />
-          )}
-        </div>
-        <div className={tile}>
-          <Stat label="Expenses" value={cashFlow.total_expenses} caption="Fixed and variable" />
-          {previous && (
-            <ChangeLine
-              label="Expenses"
-              current={cashFlow.total_expenses}
-              previous={previous.total_expenses}
-              period={previous}
-              goodWhen="down"
-            />
-          )}
-        </div>
-        <div className={tile}>
-          <Stat
-            label="Net savings"
-            value={cashFlow.net_savings}
-            signed
-            caption={<span className="tabular-nums">{formatPercent(cashFlow.savings_rate)} of income</span>}
-          />
-          {previous && (
-            <ChangeLine
+      <div className={`flex flex-wrap items-center justify-between gap-x-4 gap-y-2 ${sectionHeader}`}>
+        <h2 id="this-month" className={sectionTitle}>
+          {pastName ?? "This month"}
+        </h2>
+        {switcher}
+      </div>
+      {notice}
+      <div aria-busy={busy}>
+        <Stats className="text-main">
+          <div className={tile}>
+            <Stat label="Income" value={cashFlow.total_income} caption="Everything that came in" />
+            {previous && (
+              <ChangeLine
+                label="Income"
+                current={cashFlow.total_income}
+                previous={previous.total_income}
+                period={previous}
+                month={pastName}
+                goodWhen="up"
+              />
+            )}
+          </div>
+          <div className={tile}>
+            <Stat label="Expenses" value={cashFlow.total_expenses} caption="Fixed and variable" />
+            {previous && (
+              <ChangeLine
+                label="Expenses"
+                current={cashFlow.total_expenses}
+                previous={previous.total_expenses}
+                period={previous}
+                month={pastName}
+                goodWhen="down"
+              />
+            )}
+          </div>
+          <div className={tile}>
+            <Stat
               label="Net savings"
-              current={cashFlow.net_savings}
-              previous={previous.net_savings}
-              period={previous}
-              goodWhen="up"
-              showPercentage={false}
+              value={cashFlow.net_savings}
+              signed
+              caption={<span className="tabular-nums">{formatPercent(cashFlow.savings_rate)} of income</span>}
             />
-          )}
-        </div>
-      </Stats>
+            {previous && (
+              <ChangeLine
+                label="Net savings"
+                current={cashFlow.net_savings}
+                previous={previous.net_savings}
+                period={previous}
+                month={pastName}
+                goodWhen="up"
+                showPercentage={false}
+              />
+            )}
+          </div>
+        </Stats>
+      </div>
     </section>
   );
 };

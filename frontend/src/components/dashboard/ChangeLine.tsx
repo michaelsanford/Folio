@@ -12,6 +12,8 @@ interface ChangeLineProps {
   current: number;
   previous: number;
   period: PreviousCashFlow;
+  /** The name of the past month the figure is of; `undefined` for the current one. */
+  month?: string;
   /** The direction that is good news; it picks the colour, never the arrow. */
   goodWhen: "up" | "down";
   /** Off for net savings: a percentage misleads near or below zero. */
@@ -19,14 +21,15 @@ interface ChangeLineProps {
 }
 
 /**
- * How a figure compares with the same days a month earlier, like a stock
- * quote: ▲ $420 (8.2%) vs Nov 1–25. Pressing it shows both amounts.
+ * How a figure compares with the month before (the same days of it, or all of
+ * it), like a stock quote: ▲ $420 (8.2%) vs Nov 1–25. Pressing it shows both amounts.
  */
 export const ChangeLine: React.FC<ChangeLineProps> = ({
   label,
   current,
   previous,
   period,
+  month,
   goodWhen,
   showPercentage = true,
 }) => {
@@ -34,7 +37,7 @@ export const ChangeLine: React.FC<ChangeLineProps> = ({
   const [open, setOpen] = useState(false);
   const detailsId = useId();
 
-  if (!period.has_records) return <p className="min-h-11 md:min-h-8 flex items-center text-sm text-sub">Nothing to compare yet</p>;
+  if (!period.has_records) return <p className="min-h-11 md:min-h-8 flex items-center text-sm text-sub">{month ? "Nothing to compare" : "Nothing to compare yet"}</p>;
 
   const { direction, amount, percentage } = changeBetween(current, previous);
   const versus = periodLabel(period);
@@ -77,7 +80,7 @@ export const ChangeLine: React.FC<ChangeLineProps> = ({
       <div id={detailsId} hidden={!open} className="w-full max-w-72 pt-1 pb-2">
         <Figures
           items={[
-            { label: "This month so far", value: current, strong: true },
+            { label: month ?? "This month so far", value: current, strong: true },
             { label: versus, value: previous },
           ]}
         />

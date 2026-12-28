@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useRef } from "react";
 import { useCanEdit } from "../../hooks/useSession";
 import type { Account, DashboardAnalyticsResponse, FxRates } from "../../types";
 import { loneText, pageStack, primaryButton, secondaryButton, sectionTitle } from "../common/ui";
@@ -10,6 +10,8 @@ import { NetWorthHistory } from "./NetWorthHistory";
 import { StandingSection } from "./StandingSection";
 import { ThisMonth } from "./ThisMonth";
 import { TopCategories } from "./TopCategories";
+import { MonthSwitcher, type MonthButton } from "./MonthSwitcher";
+import { monthName } from "./month";
 import type { Navigate } from "../../utils/route";
 
 interface DashboardViewProps {
@@ -23,7 +25,15 @@ interface DashboardViewProps {
   /** Accounts left out of every figure (persisted as a preference). */
   hiddenAccountIds?: readonly string[];
   onHiddenAccountsChange?: (ids: string[]) => void;
-  /** Why the figures could not be loaded; shown with a Retry button when there are no figures yet. */
+  /** The past month chosen; `undefined` for the current one. */
+  month?: string;
+  /** The month `analytics` is of, which trails `month` while the new one loads. */
+  figuresMonth?: string;
+  /** The figures on screen are about to be replaced. */
+  updating?: boolean;
+  /** Without it there is no month switcher. */
+  onMonthChange?: (month: string | undefined) => void;
+  /** Why the figures could not be loaded; shown with a Retry button. */
   error?: string | null;
   onRetry?: () => void;
 }
@@ -36,9 +46,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigate,
   hiddenAccountIds = [],
   onHiddenAccountsChange,
+  month,
+  figuresMonth,
+  updating = false,
+  onMonthChange,
   error = null,
   onRetry,
 }) => {
+  const pressed = useRef<MonthButton | null>(null);
+  const switcher = onMonthChange && <MonthSwitcher month={month} onChange={onMonthChange} pressedRef={pressed} />;
   useEffect(() => {
     const previous = document.title;
     document.title = "Dashboard · Folio";
@@ -54,6 +70,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     return (
       <div className={`max-w-[1440px] mx-auto ${pageStack}`}>
         <h1 className="text-3xl md:text-4xl leading-tight font-semibold text-main">Dashboard</h1>
+        {switcher}
         <div role="alert" className="px-4 py-12 text-center">
           <div className={sectionTitle}>Couldn't load the dashboard</div>
           <p className="mt-2 text-base text-sub max-w-md mx-auto break-words">{error}</p>
@@ -73,6 +90,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     return (
       <div className={`max-w-[1440px] mx-auto ${pageStack}`}>
         <h1 className="sr-only">Dashboard</h1>
+        {switcher}
         <div role="status" aria-busy="true" className={`flex items-center justify-center h-64 ${loneText}`}>
           <div className="animate-spin rounded-full h-5 w-5 border-2 border-subtle border-t-[var(--accent-primary)] mr-3"></div>
           Loading dashboard
@@ -87,6 +105,52 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const namedAccounts = [...accounts, ...closedAccounts];
   const allHidden = accounts.length > 0 && hiddenCount === accounts.length;
 
+  const elsewhere = Boolean(month || figuresMonth);
+  const stillShown = `The figures below are still for ${monthName(figuresMonth)}.`;
+  const loading = !error && (updating || month !== figuresMonth);
+  const notice = onMonthChange && (
+    <>
+      {error && (
+        <div role="alert" className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-base md:text-sm text-main">
+          <span className="min-w-0 break-words">
+            {month === figuresMonth
+              ? "Couldn't update these figures, so they may be out of date."
+              : `Couldn't load ${monthName(month)}. ${stillShown}`}{" "}
+            {error}
+          </span>
+          {onRetry && (
+            <button
+              type="button"
+              onClick={(event) => {
+                // The alert goes away: hand the focus to the switcher.
+                event.currentTarget
+                  .closest("section")
+                  ?.querySelector<HTMLButtonElement>('[aria-label="Previous month"]')
+                  ?.focus();
+                onRetry();
+              }}
+              className={secondaryButton}
+            >
+              Retry
+            </button>
+          )}
+        </div>
+      )}
+      {/* Always present, so a screen reader hears it change. */}
+      <p role="status" className="mb-2 min-h-5 text-sm text-sub break-words">
+        {loading ? (
+          month === figuresMonth ? (
+            "Updating these figures…"
+          ) : (
+            `Loading ${monthName(month)}. ${stillShown}`
+          )
+        ) : (
+          !error && <span className="sr-only">Showing {monthName(month)}</span>
+        )}
+      </p>
+    </>
+  );
+
   return (
     <div className={`max-w-[1440px] mx-auto ${pageStack}`}>
       <DashboardHeader
@@ -95,6 +159,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         namedAccounts={namedAccounts}
         hiddenCount={hiddenCount}
         onHiddenAccountsChange={onHiddenAccountsChange}
+        elsewhere={elsewhere}
       />
 
       {onHiddenAccountsChange && (
@@ -145,10 +210,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
       {!noAccounts && !allHidden && (
         <>
-          <ThisMonth cashFlow={analytics.monthly_cash_flow} />
+          <ThisMonth
+            cashFlow={analytics.monthly_cash_flow}
+            month={figuresMonth}
+            switcher={switcher}
+            notice={notice}
+            busy={loading}
+          />
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-12 lg:gap-16">
-            <CashFlowSection analytics={analytics} onNavigate={onNavigate} className="lg:col-span-2" />
-            <TopCategories categories={analytics.category_spending} />
+            <CashFlowSection
+              analytics={analytics}
+              month={figuresMonth}
+              onNavigate={onNavigate}
+              className="lg:col-span-2"
+            />
+            <TopCategories categories={analytics.category_spending} month={figuresMonth} />
           </div>
           <StandingSection
             analytics={analytics}

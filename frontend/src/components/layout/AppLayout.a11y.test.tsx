@@ -39,6 +39,16 @@ describe("AppLayout accessibility", () => {
     expect(menu.getByRole("button", { name: "Ledger" }).getAttribute("aria-current")).toBe("page");
   });
 
+  it("keeps the same five tabs on phones, with Reports in the menu", () => {
+    render(<Layout tab="dashboard"><h1>Dashboard</h1></Layout>);
+    const bottom = within(screen.getByRole("navigation", { name: "Primary" }));
+    expect(bottom.getAllByRole("button").map((b) => b.textContent)).toEqual([
+      "Dashboard", "Accounts", "Ledger", "Budget", "Goals",
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Toggle navigation menu" }));
+    expect(within(document.getElementById("mobile-menu")!).getByRole("button", { name: "Reports" })).toBeTruthy();
+  });
+
   it("lets bottom-nav labels wrap rather than clip", () => {
     render(<Layout tab="dashboard"><h1>Dashboard</h1></Layout>);
     const nav = screen.getByRole("navigation", { name: "Primary" });

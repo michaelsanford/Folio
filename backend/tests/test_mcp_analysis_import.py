@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from app.core.actor import Actor
 from app.core.config import settings
 from app.core.database import get_db
+from app.core.household import current_household_id
 from app.core.security import require_auth
 from app.main import app, mount_mcp_routes
 from app.mcp.tools.imports import MAX_IMPORT_ROWS
@@ -23,6 +24,7 @@ from app.models.household import HouseholdMember
 from app.models.period_closure import PeriodClosure
 from app.models.rule import CategorizationRule
 from app.models.snapshot import AccountBalanceSnapshot
+from app.models.tag import Tag, TransactionTag
 from app.models.transaction import Transaction, TransactionSplit
 from app.services.mcp.oauth_service import create_pat
 
@@ -236,6 +238,58 @@ def test_filters_grouping_and_limit(busy_march):
     assert capped["other"]["transaction_count"] + sum(
         g["transaction_count"] for g in capped["groups"]
     ) == capped["transaction_count"]
+
+
+def test_tags_group_and_filter(busy_march):
+    h = busy_march
+    grocer = h.db.query(Transaction).filter(Transaction.raw_payee == "Grocer", Transaction.transaction_date == datetime(2026, 3, 1)).first()
+    home_id = current_household_id(h.db)
+    trip, claim = (Tag(name=n, name_key=n.lower(), household_id=home_id) for n in ("Trip", "Claim"))
+    h.db.add_all([trip, claim])
+    h.db.flush()
+    h.db.add_all([TransactionTag(transaction_id=grocer.id, tag_id=t.id, household_id=home_id) for t in (trip, claim)])
+    h.db.commit()
+
+    plain = ok(h.client, h.alex_token, "analyze_spending", **MARCH)
+    assert "groups_overlap" not in plain and "previous_total" not in plain
+
+    tags = ok(h.client, h.alex_token, "analyze_spending", group_by="tag", **MARCH)
+    assert tags["groups_overlap"] is True and tags["total"] == plain["total"]
+    assert tags["rounding_adjustment"] == 0
+    by_label = {g["label"]: g["total"] for g in tags["groups"]}
+    assert by_label["Trip"] == by_label["Claim"] == 100.10
+    assert Decimal(str(by_label["Untagged"])) == Decimal(str(plain["total"])) - Decimal("100.10")
+
+    for tag in ("TRIP", trip.id):
+        assert ok(h.client, h.alex_token, "analyze_spending", tag=tag, **MARCH)["total"] == 100.10
+    assert "Tag not found" in error(h.client, h.alex_token, "analyze_spending", tag="nope", **MARCH)
+
+
+@pytest.mark.parametrize("compare_to", ["previous_year", "previous_period"])
+def test_compare_to_matches_the_report(busy_march, compare_to):
+    h = busy_march
+    result = ok(h.client, h.alex_token, "analyze_spending", compare_to=compare_to, **MARCH)
+    report = h.client.get(
+        "/api/analytics/report",
+        params={"start": "2026-03-01", "end": "2026-03-31", "compare": compare_to},
+    ).json()
+    keys = ("total", "previous_total", "previous_start", "previous_end", "previous_has_records")
+    assert {k: result[k] for k in keys} == {k: report[k] for k in keys}
+    assert [(g["id"], g["total"], g["previous_total"]) for g in result["groups"]] == [
+        (g["id"], g["total"], g["previous_total"]) for g in report["groups"]
+    ]
+
+
+def test_compare_by_month_matches_by_position(busy_march):
+    h = busy_march
+    result = ok(
+        h.client, h.alex_token, "analyze_spending", group_by="month", compare_to="previous_period",
+        start_date="2026-03-01", end_date="2026-04-30", account_id=h.joint,
+    )
+    assert [(g["id"], g["total"], g["previous_month"], g["previous_total"]) for g in result["groups"]][1] == (
+        "2026-04", 2000.0, "2026-02", 1000.0
+    )
+    assert result["previous_total"] == 1000.0
 
 
 def test_date_range_is_inclusive_and_months_break_down(busy_march):

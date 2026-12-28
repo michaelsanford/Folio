@@ -4,13 +4,14 @@ import { Money } from "../common/Money";
 import { formatPercent } from "../../utils/format";
 import type { CategorySpendPoint } from "../../types";
 import { loneText, scrollList, section, sectionHeader, sectionSub, sectionTitle } from "../common/ui";
+import { monthName } from "./month";
 
-/** This month's spending by category, largest first. */
-export const TopCategories: React.FC<{ categories: CategorySpendPoint[] }> = ({ categories }) => (
+/** A month's spending by category, largest first. `month` is a past one; without it, the current month. */
+export const TopCategories: React.FC<{ categories: CategorySpendPoint[]; month?: string }> = ({ categories, month }) => (
   <section className={`${section} flex flex-col`}>
     <div className={sectionHeader}>
       <h2 className={sectionTitle}>Top categories</h2>
-      <p className={sectionSub}>Spending this month</p>
+      <p className={sectionSub}>Spending {month ? `in ${monthName(month)}` : "this month"}</p>
     </div>
     <div className={`money-stack flex-1 flex flex-col gap-5 md:overflow-y-auto md:max-h-72 ${scrollList}`}>
       {categories.length > 0 ? (
@@ -46,7 +47,7 @@ export const TopCategories: React.FC<{ categories: CategorySpendPoint[] }> = ({ 
         ))
       ) : (
         <div className={`h-full py-8 flex items-center justify-center text-center ${loneText}`}>
-          No spending this month
+          No spending {month ? `in ${monthName(month)}` : "this month"}
         </div>
       )}
     </div>

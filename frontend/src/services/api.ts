@@ -58,6 +58,8 @@ import type {
   RoomPlan,
   RoomPlanName,
   CashFlowForecastResponse,
+  ReportParams,
+  ReportResponse,
   Bill,
   BillDecision,
   BillInput,
@@ -1119,8 +1121,23 @@ export const api = {
   getComparison: (group: { age_group: AgeGroup; region: ComparisonRegion; family_type: FamilyType }) =>
     request<ComparisonResponse>(`/analytics/comparison?${new URLSearchParams(group)}`),
 
-  getDashboardAnalytics: (excludeAccountIds: readonly string[] = []) =>
-    request<DashboardAnalyticsResponse>(`/analytics/dashboard${excludeQuery(excludeAccountIds)}`),
+  /** `month` is "YYYY-MM"; without one, the current month. */
+  getDashboardAnalytics: (excludeAccountIds: readonly string[] = [], month?: string) => {
+    const query = new URLSearchParams(excludeQuery(excludeAccountIds));
+    if (month) {
+      query.set("year", String(Number(month.slice(0, 4))));
+      query.set("month", String(Number(month.slice(5, 7))));
+    }
+    const qs = query.toString();
+    return request<DashboardAnalyticsResponse>(`/analytics/dashboard${qs ? `?${qs}` : ""}`);
+  },
+
+  /** Income or spending over a date range, by group and by month. */
+  getReport: (params: ReportParams) => {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) if (value) query.set(key, value);
+    return request<ReportResponse>(`/analytics/report?${query}`);
+  },
 
   // Investments
   getHoldings: (accountId?: string, asOf?: string) => {

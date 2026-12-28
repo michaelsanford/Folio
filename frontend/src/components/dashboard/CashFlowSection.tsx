@@ -9,6 +9,7 @@ import type { DashboardAnalyticsResponse } from "../../types";
 import { loneText, primaryButton, section, sectionHeader, sectionSub, sectionTitle } from "../common/ui";
 import { chartTooltip } from "./chartTooltip";
 import type { Navigate } from "../../utils/route";
+import { monthName } from "./month";
 
 let measureCanvas: HTMLCanvasElement | undefined;
 /** Width in pixels of a chart label, so the chart can leave room for it. */
@@ -23,23 +24,27 @@ function measureText(text: string, size: number, family: string): number {
 interface CashFlowSectionProps {
   analytics: DashboardAnalyticsResponse;
   onNavigate: Navigate;
+  /** The past month the figures are of; `undefined` for the current one. */
+  month?: string;
   className?: string;
 }
 
-/** Where this month's income went, as a flow. */
-export const CashFlowSection: React.FC<CashFlowSectionProps> = ({ analytics, onNavigate, className }) => {
+/** Where a month's income went, as a flow. */
+export const CashFlowSection: React.FC<CashFlowSectionProps> = ({ analytics, onNavigate, month, className }) => {
   const chartTheme = useChartTheme();
   const canEdit = useCanEdit();
   const isPhone = useIsPhone();
   const { monthly_cash_flow, category_spending, sankey } = analytics;
 
   const money = (v: number) => formatMoney(v, { cents: false });
+  const pastName = month ? monthName(month) : undefined;
+  const when = pastName ? `in ${pastName}` : "this month";
   const topCategories = category_spending
     .slice(0, 5)
     .map((c) => `${c.category_name} ${money(c.amount)}`)
     .join(", ");
   const cashFlowSummary =
-    `This month, income ${money(monthly_cash_flow.total_income)} and expenses ${money(monthly_cash_flow.total_expenses)}` +
+    `${pastName ?? "This month"}, income ${money(monthly_cash_flow.total_income)} and expenses ${money(monthly_cash_flow.total_expenses)}` +
     (topCategories ? `. Largest categories: ${topCategories}` : "");
 
   // Cash flow: the one place category colours appear. Income leads in the accent,
@@ -123,13 +128,15 @@ export const CashFlowSection: React.FC<CashFlowSectionProps> = ({ analytics, onN
     <section className={`${section} ${className ?? ""}`}>
       <div className={sectionHeader}>
         <h2 className={sectionTitle}>Cash flow</h2>
-        <p className={sectionSub}>Where this month's income went</p>
+        <p className={sectionSub}>
+          {pastName ? `Where income went in ${pastName}` : "Where this month's income went"}
+        </p>
       </div>
       {sankey.links.length > 0 ? (
         <LazyChart option={sankeyOptions} ariaLabel={cashFlowSummary} className={sankeyLabelLines > 1 ? "h-[28rem]" : "h-80"} />
       ) : (
         <div className={`h-80 px-4 flex flex-col items-center justify-center gap-4 text-center ${loneText}`}>
-          <p>No income or spending recorded this month</p>
+          <p>No income or spending recorded {when}</p>
           {canEdit && (
             <button
               onClick={() => onNavigate("ingestion")}

@@ -1526,3 +1526,74 @@ export interface PreferencesResponse {
   preferences: UiPreferences;
   updated_at: string | null;
 }
+
+// ---------------------------------------------------------------- Reports
+
+export type ReportGroupBy = "category" | "payee" | "member" | "account" | "tag";
+export type ReportKind = "expense" | "income";
+/** previous_year: the same dates a year earlier. previous_period: the same length of time just before. */
+export type ReportCompare = "previous_year" | "previous_period";
+
+export interface ReportParams {
+  /** First and last day, YYYY-MM-DD, both included. */
+  start: string;
+  end: string;
+  group_by: ReportGroupBy;
+  kind: ReportKind;
+  compare?: ReportCompare;
+  account_id?: string;
+  /** A category id or "uncategorized". */
+  category_id?: string;
+  /** A member id or "unassigned". */
+  member_id?: string;
+  tag_id?: string;
+}
+
+export interface ReportGroup {
+  /** An id, a payee's name, or "uncategorized", "unassigned" or "untagged". */
+  id: string;
+  label: string;
+  /** Categories and tags only. */
+  color: string | null;
+  icon: string | null;
+  /** Positive for normal spending or income; a refund lowers it and can make it negative. */
+  total: number;
+  /** Null when not comparing. */
+  previous_total: number | null;
+  transaction_count: number;
+  /** Null when the total is zero or less. */
+  share_percent: number | null;
+}
+
+export interface ReportMonth {
+  /** "YYYY-MM". Every month of the range is there, empty ones too. */
+  month: string;
+  total: number;
+  /** The month it is compared with, position by position; null when there is none. */
+  previous_month: string | null;
+  previous_total: number | null;
+}
+
+export interface ReportResponse {
+  start: string;
+  end: string;
+  kind: ReportKind;
+  group_by: ReportGroupBy;
+  /** The dates compared with; null when not comparing. */
+  previous_start: string | null;
+  previous_end: string | null;
+  total: number;
+  previous_total: number | null;
+  transaction_count: number;
+  /** Largest first, at most 200, including groups that only the earlier dates have. */
+  groups: ReportGroup[];
+  /** What the listed groups leave out, summed. */
+  other: { group_count: number; total: number; previous_total: number | null } | null;
+  /** Tags: a transaction with two tags counts in both, so groups add up to more than the total. */
+  groups_overlap: boolean;
+  months: ReportMonth[];
+  /** False when nothing at all was recorded in the earlier dates. */
+  previous_has_records: boolean | null;
+  currency: string;
+  unconverted_currencies: string[];
+}

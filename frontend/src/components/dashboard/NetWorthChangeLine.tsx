@@ -7,6 +7,8 @@ import type { Account, NetWorthChange } from "../../types";
 interface NetWorthChangeLineProps {
   change: NetWorthChange;
   accounts: Account[];
+  /** Another month's figures are on the page, so name the month this is since. */
+  elsewhere?: boolean;
 }
 
 /**
@@ -14,7 +16,7 @@ interface NetWorthChangeLineProps {
  * unknown isn't in the figure, or all of it would read as a gain: the line
  * says how many are left out, and pressing that names them.
  */
-export const NetWorthChangeLine: React.FC<NetWorthChangeLineProps> = ({ change, accounts }) => {
+export const NetWorthChangeLine: React.FC<NetWorthChangeLineProps> = ({ change, accounts, elsewhere = false }) => {
   const [open, setOpen] = useState(false);
   const listId = useId();
   const count = change.left_out_account_ids.length;
@@ -25,7 +27,8 @@ export const NetWorthChangeLine: React.FC<NetWorthChangeLineProps> = ({ change, 
 
   return (
     <div className="mt-2 text-sm text-sub sm:max-w-60">
-      <Money value={change.amount} signed cents={false} /> vs last month
+      <Money value={change.amount} signed cents={false} />{" "}
+      {elsewhere ? `since the end of ${lastMonth}` : "vs last month"}
       {count > 0 && (
         <>
           <button

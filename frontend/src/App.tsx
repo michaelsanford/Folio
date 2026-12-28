@@ -23,7 +23,16 @@ import { useWakeOnReturn } from "./hooks/useWakeOnReturn";
 import { usePreferencesSync } from "./hooks/usePreferencesSync";
 import { useHiddenAccounts } from "./hooks/useHiddenAccounts";
 import { setHiddenAccounts } from "./utils/dashboardFilter";
-import { forgetTyped, navigate, resetRoute, useRoute, type NavTab } from "./utils/route";
+import {
+  forgetTyped,
+  navigate,
+  parseRoute,
+  resetRoute,
+  setRouteParams,
+  useRoute,
+  type NavTab,
+} from "./utils/route";
+import { pastMonth } from "./components/dashboard/month";
 import { clearPersonalPrefs } from "./utils/personalPrefs";
 import { clearSession, sessionEpoch, setSession } from "./utils/session";
 import { useCanEdit, useSession } from "./hooks/useSession";
@@ -63,6 +72,9 @@ const RulesManagerView = lazy(() =>
 );
 const AccountsManagerView = lazy(() =>
   import("./components/accounts/AccountsManagerView").then((m) => ({ default: m.AccountsManagerView }))
+);
+const ReportsView = lazy(() =>
+  import("./components/reports/ReportsView").then((m) => ({ default: m.ReportsView }))
 );
 const HouseholdModal = lazy(() =>
   import("./components/household/HouseholdModal").then((m) => ({ default: m.HouseholdModal }))
@@ -146,7 +158,7 @@ function AppContent() {
   const [hadInitialHint] = useState(() => readSessionHint() !== null);
   const [splashExited, setSplashExited] = useState(false);
 
-  const { view: chosenTab } = useRoute();
+  const { view: chosenTab, params: routeParams } = useRoute();
   // Every account the server returns, including others' "totals only" ones
   // (redacted). Views that pick or open accounts get only the full ones.
   const [allAccounts, setAccounts] = useState<Account[]>([]);
@@ -157,7 +169,8 @@ function AppContent() {
   const closedAccounts = useMemo(() => accounts.filter((a) => !isOpenAccount(a)), [accounts]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [householdMembers, setHouseholdMembers] = useState<HouseholdMember[]>([]);
-  const [analytics, setAnalytics] = useState<DashboardAnalyticsResponse | null>(null);
+  // The dashboard's figures, with the month they are of (undefined: the current one).
+  const [analytics, setAnalytics] = useState<{ data: DashboardAnalyticsResponse; month?: string } | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
   // The profile's appearance settings from bootstrap: undefined until it has
@@ -177,6 +190,7 @@ function AppContent() {
   const [demoDataAvailable, setDemoDataAvailable] = useState(false);
   // Set after edits that change analytics; the dashboard refetches when next shown.
   const [isAnalyticsStale, setIsAnalyticsStale] = useState(false);
+  const [analyticsAttempt, setAnalyticsAttempt] = useState(0);
   // Accounts the dashboard leaves out; read through a ref so loaders stay stable.
   const hiddenAccounts = useHiddenAccounts();
   const hiddenRef = useRef(hiddenAccounts);
@@ -192,6 +206,8 @@ function AppContent() {
   const canEdit = useCanEdit();
   // A link can still ask for a view that only editors have.
   const activeTab: NavTab = canEdit || !EDITOR_TABS.has(chosenTab) ? chosenTab : "dashboard";
+  // The past month the dashboard is asked to show, if any.
+  const month = activeTab === "dashboard" ? pastMonth(routeParams.month) : undefined;
   // Appearance settings follow the signed-in user (stored in their profile).
   usePreferencesSync(authStatus.confirmed && authStatus.authenticated && profilePrefs !== undefined, profilePrefs);
   const isLocked = !authStatus.is_loading && authStatus.auth_required && !authStatus.authenticated;
@@ -284,14 +300,20 @@ function AppContent() {
   const applyBootstrap = useCallback((data: BootstrapResponse) => {
     setAccounts(data.accounts);
     setCategories(data.categories);
-    setAnalytics(data.analytics);
+    // The bootstrap figures are the current month's. When the address asks for
+    // another one, leave what is on screen and fetch that month again instead.
+    const address = parseRoute(window.location.search);
+    const elsewhere = address.view === "dashboard" && pastMonth(address.params.month) !== undefined;
+    if (!elsewhere) setAnalytics({ data: data.analytics });
     setHouseholdMembers(data.household_members);
     setLimits({ ...DEFAULT_LIMITS, ...data.limits });
     setFxRates(data.fx_rates);
     setDemoDataAvailable(data.demo_data_available ?? false);
     setSession(data.me, data.people, data.closed_through_year ?? null, !!data.mcp_enabled);
     setProfilePrefs((prev) => (prev === undefined ? (data.preferences ?? null) : prev));
-    setIsAnalyticsStale(false);
+    setIsAnalyticsStale(elsewhere);
+    // A reply already on its way may predate this data: ask again.
+    if (elsewhere) setAnalyticsAttempt((n) => n + 1);
     setLoadFailed(false);
   }, []);
 
@@ -344,16 +366,18 @@ function AppContent() {
   }, [hiddenKey, analyticsKey]);
 
   const [analyticsError, setAnalyticsError] = useState<string | null>(null);
-  const [analyticsAttempt, setAnalyticsAttempt] = useState(0);
+  const analyticsOutdated = isAnalyticsStale || (analytics ? analytics.month !== month : month !== undefined);
   useEffect(() => {
-    if (activeTab !== "dashboard" || !isAnalyticsStale) return;
-    let cancelled = false;
     setAnalyticsError(null);
-    api
-      .getDashboardAnalytics(hiddenRef.current)
-      .then((anl) => {
+    if (activeTab !== "dashboard" || isLoading || !analyticsOutdated) return;
+    let cancelled = false;
+    const request = month
+      ? api.getDashboardAnalytics(hiddenRef.current, month)
+      : api.getDashboardAnalytics(hiddenRef.current);
+    request
+      .then((data) => {
         if (cancelled) return;
-        setAnalytics(anl);
+        setAnalytics({ data, month });
         setIsAnalyticsStale(false);
       })
       .catch((err) => {
@@ -363,9 +387,9 @@ function AppContent() {
     return () => {
       cancelled = true;
     };
-    // analyticsKey: a newer selection restarts the fetch and drops the older reply;
-    // analyticsAttempt: Retry runs it again.
-  }, [activeTab, isAnalyticsStale, analyticsKey, analyticsAttempt]);
+    // month and analyticsKey: a newer choice restarts the fetch and drops the older reply;
+    // analyticsAttempt: Retry, or newer data, runs it again.
+  }, [activeTab, isLoading, month, analyticsOutdated, analyticsKey, analyticsAttempt]);
 
   /**
    * The session is over, whether it expired or the person signed out: forget
@@ -575,7 +599,11 @@ function AppContent() {
               {isLoading && !showStartupSplash && <ShellLoading />}
               {!isLoading && activeTab === "dashboard" && (
                 <DashboardView
-                  analytics={analytics}
+                  analytics={analytics?.data ?? null}
+                  month={month}
+                  figuresMonth={analytics ? analytics.month : month}
+                  updating={analytics !== null && analyticsOutdated && !analyticsError}
+                  onMonthChange={(next) => setRouteParams({ month: next })}
                   error={analyticsError}
                   onRetry={() => {
                     setIsAnalyticsStale(true);
@@ -613,6 +641,10 @@ function AppContent() {
 
               {!isLoading && activeTab === "budgeting" && (
                 <BudgetingView categories={categories} onCategoriesModified={loadAllData} />
+              )}
+
+              {!isLoading && activeTab === "reports" && (
+                <ReportsView accounts={allAccounts} categories={categories} householdMembers={householdMembers} />
               )}
 
               {!isLoading && activeTab === "goals" && (
