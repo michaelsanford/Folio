@@ -151,8 +151,6 @@ def busy_march(home):
     db.commit()
     usd = home.account("US Card", AccountType.CREDIT_CARD, currency="USD")
     old = home.account("Old Account")
-    db.get(Account, old).is_active = False
-    db.commit()
     savings = home.account("Savings", AccountType.SAVINGS)
     j = home.joint
 
@@ -170,6 +168,8 @@ def busy_march(home):
     out.transfer_transaction_id, into.transfer_transaction_id = into.id, out.id
     db.commit()
     home.txn(old, datetime(2026, 3, 13), "Closed bank fee", (c.fun, -11.00))
+    db.get(Account, old).is_active = False  # Nothing moves in a closed account: closed after its last row.
+    db.commit()
     # Odd cents, so converting by payee and by category round differently.
     for day, (cat, amount) in enumerate([(c.food, -1.01), (c.fun, -1.03), (c.food, -2.05), (None, -0.33)], 14):
         home.txn(usd, datetime(2026, 3, day), f"US shop {day}", (cat, amount))

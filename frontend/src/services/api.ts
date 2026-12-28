@@ -646,6 +646,9 @@ export const api = {
     }),
   deleteAccount: (id: string) =>
     request<void>(`/accounts/${id}`, { method: "DELETE" }),
+  closeAccount: (id: string, closedOn: string) =>
+    request<Account>(`/accounts/${id}/close`, { method: "POST", body: JSON.stringify({ closed_on: closedOn }) }),
+  reopenAccount: (id: string) => request<Account>(`/accounts/${id}/reopen`, { method: "POST" }),
   /** What a home, vehicle or other asset was worth over time, oldest first. */
   getAccountValuations: (accountId: string) =>
     request<AccountValuation[]>(`/accounts/${accountId}/valuations`),

@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.api.ingestion import commit_ingestion_batch
 from app.core.actor import Actor
+from app.core.closed_accounts import AccountClosedError
 from app.core.period_lock import locked_before
 from app.mcp.context import mcp_db_session, run_mcp_tool
 from app.models.account import Account
@@ -95,6 +96,8 @@ def _run_import(
     account = db.query(Account).filter(Account.id == account_id).first()
     if account is None:
         raise ValueError("Account not found.")
+    if not account.is_active:
+        raise AccountClosedError()
 
     category_ids = {row[0] for row in db.query(Category.id).all()}
     boundary = locked_before(db)
@@ -220,7 +223,8 @@ def register_import_tools(mcp: MCPServer) -> None:
             "are kept as separate transactions, but across calls they count as duplicates. Possible duplicates (same "
             "date and amount as an existing transaction) are skipped unless include_possible_duplicates=true. "
             "Invalid rows and rows in closed years are skipped and reported. Categories given here teach "
-            "categorization rules, and matching transfers between accounts are linked."
+            "categorization rules, and matching transfers between accounts are linked. A closed account refuses imports: "
+            "reopen it first (upsert_account with is_active=true)."
         ),
         annotations=IMPORT,
     )

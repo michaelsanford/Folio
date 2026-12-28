@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from app.core.actor import reset_current_actor, set_current_actor
 from app.core.database import SessionLocal, get_db
 from app.core.db_retry import is_write_conflict
+from app.core.closed_accounts import AccountClosedError
 from app.core.period_lock import PeriodClosedError
 from app.core.visibility import clear_viewer, set_viewer, totals_scope
 from app.services.mcp.oauth_service import SCOPE_WRITE, McpPrincipal
@@ -139,6 +140,8 @@ def run_mcp_tool(fn: Callable[[], T]) -> Any:
         raise ToolError(str(exc)) from exc
     except PeriodClosedError as exc:
         raise ToolError(f"Closed year {exc.year}: {exc}") from exc
+    except AccountClosedError as exc:
+        raise ToolError(str(exc)) from exc
     except HTTPException as exc:
         detail = exc.detail
         if isinstance(detail, dict):

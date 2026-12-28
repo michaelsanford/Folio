@@ -14,7 +14,7 @@ import { formatDate, formatMoney, formatNumber } from "../../utils/format";
 import { Money } from "../common/Money";
 import { isInvestmentAccount } from "../../constants/canadianAccountTypes";
 import type { UploadedFileSummary } from "./mergePreviews";
-import { type AccountResolutionDraft, DestinationSelect, DiscardPrompt, NewAccountFields, newClientId } from "./AccountDraftFields";
+import { type AccountResolutionDraft, ClosedAccountPrompt, DestinationSelect, DiscardPrompt, NewAccountFields, newClientId } from "./AccountDraftFields";
 import {
   checkboxClass,
   pageStack,
@@ -29,6 +29,8 @@ import {
 const chip = "inline-flex items-center rounded-md px-2 py-0.5 text-sm";
 
 interface HoldingsImportReviewProps {
+  /** A closed destination was reopened here: the account list needs reloading. */
+  onReopened?: () => void;
   holdings: HoldingsImportPreview;
   filename: string;
   fileId?: string | null;
@@ -93,6 +95,7 @@ export const HoldingsImportReview: React.FC<HoldingsImportReviewProps> = ({
   fileCount = 1,
   failedFiles = [],
   needsCompare = false,
+  onReopened,
   onCancel,
   onSkip,
   onCommitted,
@@ -102,6 +105,7 @@ export const HoldingsImportReview: React.FC<HoldingsImportReviewProps> = ({
   const det = holdings.account;
   const [draft, setDraft] = useState<AccountResolutionDraft>(() => ({
     mode: det.matched_account_id ? "existing" : "create",
+    undecided: !det.matched_account_id && Boolean(det.closed_account_id),
     existing_account_id: det.matched_account_id || "",
     client_account_id: newClientId(),
     name: det.suggested_name,
@@ -179,6 +183,10 @@ export const HoldingsImportReview: React.FC<HoldingsImportReviewProps> = ({
     });
 
   const handleCommit = async () => {
+    if (draft.undecided) {
+      onError(`Reopen ${det.closed_account_name}, or choose where the positions go, before importing.`);
+      return;
+    }
     if (draft.mode === "create" && !draft.name.trim()) {
       onError(`Please enter a name for "${det.suggested_name}" before importing.`);
       return;
@@ -326,10 +334,14 @@ export const HoldingsImportReview: React.FC<HoldingsImportReviewProps> = ({
             )}
             <span
               className={`${chip} ${
-                draft.mode === "existing" ? "bg-positive-subtle text-positive" : "bg-accent-subtle text-accent-subtle"
+                draft.undecided
+                  ? "bg-warning-subtle text-warning"
+                  : draft.mode === "existing"
+                    ? "bg-positive-subtle text-positive"
+                    : "bg-accent-subtle text-accent-subtle"
               }`}
             >
-              {draft.mode === "existing" ? "Existing" : "New account"}
+              {draft.undecided ? "Closed" : draft.mode === "existing" ? "Existing" : "New account"}
             </span>
           </div>
           <DestinationSelect
@@ -339,7 +351,22 @@ export const HoldingsImportReview: React.FC<HoldingsImportReviewProps> = ({
             onChange={(patch) => setDraft((d) => ({ ...d, ...patch }))}
           />
         </div>
-        {draft.mode === "create" && (
+        {det.closed_account_id && draft.mode !== "existing" && (
+          <ClosedAccountPrompt
+            accountId={det.closed_account_id}
+            name={det.closed_account_name || det.suggested_name}
+            onReopened={() => {
+              setDraft((d) => ({
+                ...d,
+                mode: "existing",
+                undecided: false,
+                existing_account_id: det.closed_account_id!,
+              }));
+              onReopened?.();
+            }}
+          />
+        )}
+        {draft.mode === "create" && !draft.undecided && (
           <NewAccountFields
             draft={draft}
             label={det.suggested_name}

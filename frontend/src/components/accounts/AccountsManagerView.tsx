@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Plus, Edit2, Trash2, Info, Users, Check, Lock, Eye, EyeOff, MoreHorizontal, Palette, type LucideIcon } from "lucide-react";
+import { Plus, Edit2, Trash2, Info, Users, Check, Lock, Eye, EyeOff, MoreHorizontal, Palette, Archive, type LucideIcon } from "lucide-react";
 import type {
   Account,
   AccountType,
@@ -24,6 +24,9 @@ import { PAYMENT_FREQUENCIES, paymentFrequencyMeta } from "../../constants/payme
 import { addMonthsIso, formatYearsMonths, todayIsoDate } from "../../utils/loanMath";
 import { formatDate, formatMoney, formatPercent, joinNaturally } from "../../utils/format";
 import { householdTotals } from "../../utils/householdTotals";
+import { isOpenAccount } from "../../utils/accounts";
+import { CloseAccountDialog } from "./CloseAccountDialog";
+import { ClosedAccounts } from "./ClosedAccounts";
 import { RenewTermModal } from "../loans/LoanTermDialogs";
 import { useLoanPaymentEstimate } from "../loans/useLoanPaymentEstimate";
 import { AccountIcon } from "../common/AccountIcon";
@@ -244,6 +247,23 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
   const [renewingAccount, setRenewingAccount] = useState<Account | null>(null);
   const isPhone = useIsPhone();
   const [sheetAccount, setSheetAccount] = useState<Account | null>(null);
+  const [closingAccount, setClosingAccount] = useState<Account | null>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const movedRef = useRef(false);
+
+  /** Closing and reopening move the card elsewhere, taking the focused button with it. */
+  const handleMoved = () => {
+    setClosingAccount(null);
+    movedRef.current = true;
+    onAccountsModified();
+  };
+  // Only once the reloaded list is in: until then the dialog hands focus back
+  // to a button that is about to go.
+  useEffect(() => {
+    if (!movedRef.current) return;
+    movedRef.current = false;
+    headingRef.current?.focus();
+  }, [accounts]);
 
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -518,62 +538,65 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
     }
   };
 
-  const totals = householdTotals(accounts, fxRates);
+  // Everything counted and listed above the closed section is open accounts.
+  const openAccounts = accounts.filter(isOpenAccount);
+  const closedAccounts = accounts.filter((a) => !isOpenAccount(a) && !a.redacted);
+  const totals = householdTotals(openAccounts, fxRates);
 
   const filterTabs: Array<{
     id: AccountCategoryGroup | "ALL" | "ASSETS" | "LIABILITIES";
     label: string;
     count: number;
   }> = [
-    { id: "ALL", label: "All accounts", count: accounts.length },
+    { id: "ALL", label: "All accounts", count: openAccounts.length },
     {
       id: "ASSETS",
       label: "Assets",
-      count: accounts.filter((a) => isAssetAccount(a.type)).length,
+      count: openAccounts.filter((a) => isAssetAccount(a.type)).length,
     },
     {
       id: "LIABILITIES",
       label: "Liabilities",
-      count: accounts.filter((a) => !isAssetAccount(a.type)).length,
+      count: openAccounts.filter((a) => !isAssetAccount(a.type)).length,
     },
     {
       id: "REGISTERED",
       label: "Registered (TFSA/RRSP)",
-      count: accounts.filter(
+      count: openAccounts.filter(
         (a) => getAccountTypeMeta(a.type).category === "REGISTERED"
       ).length,
     },
     {
       id: "INVESTMENT",
       label: "Non-registered investments",
-      count: accounts.filter(
+      count: openAccounts.filter(
         (a) => getAccountTypeMeta(a.type).category === "INVESTMENT"
       ).length,
     },
     {
       id: "CASH",
       label: "Cash and banking",
-      count: accounts.filter(
+      count: openAccounts.filter(
         (a) => getAccountTypeMeta(a.type).category === "CASH"
       ).length,
     },
     {
       id: "DEBT",
       label: "Loans and debt",
-      count: accounts.filter(
+      count: openAccounts.filter(
         (a) => getAccountTypeMeta(a.type).category === "DEBT"
       ).length,
     },
     {
       id: "ASSET",
       label: "Physical assets",
-      count: accounts.filter(
+      count: openAccounts.filter(
         (a) => getAccountTypeMeta(a.type).category === "ASSET"
       ).length,
     },
   ];
 
-  const displayedAccounts = accounts.filter((a) => {
+  const displayedAccounts = openAccounts.filter((a) => {
     if (activeFilterCategory === "ALL") return true;
     if (activeFilterCategory === "ASSETS") return isAssetAccount(a.type);
     if (activeFilterCategory === "LIABILITIES") return !isAssetAccount(a.type);
@@ -659,7 +682,9 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
       {/* Header */}
       <header className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
         <div>
-          <h1 className="text-3xl md:text-4xl leading-tight font-semibold text-main">Accounts</h1>
+          <h1 ref={headingRef} tabIndex={-1} className="text-3xl md:text-4xl leading-tight font-semibold text-main outline-none">
+            Accounts
+          </h1>
           <p className="text-sm text-sub mt-1">
             Registered accounts (TFSA, RRSP, FHSA, RESP), deposit accounts, mortgages and loans
           </p>
@@ -816,6 +841,15 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
                       >
                         <Edit2 className="w-4 h-4" strokeWidth={1.5} />
                       </button>
+                      <button
+                        type="button"
+                        title="Close account"
+                        aria-label={`Close account ${acc.name}`}
+                        onClick={() => setClosingAccount(acc)}
+                        className={iconButton}
+                      >
+                        <Archive className="w-4 h-4" strokeWidth={1.5} />
+                      </button>
                       </>)}
                     </div>
                     )}
@@ -882,6 +916,12 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
         </div>
       )}
       </section>
+
+      <ClosedAccounts accounts={closedAccounts} canEdit={canEdit} onChanged={handleMoved} />
+
+      {closingAccount && (
+        <CloseAccountDialog account={closingAccount} onClose={() => setClosingAccount(null)} onClosed={handleMoved} />
+      )}
 
       {/* Create / Edit Modal */}
       {isModalOpen && (
@@ -1511,6 +1551,7 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
               ? ([
                   { label: "Change icon and colour", icon: Palette, onSelect: () => setDirectCustomizingAccount(sheetAccount) },
                   { label: "Edit account", icon: Edit2, onSelect: () => handleOpenEdit(sheetAccount) },
+                  { label: "Close account", icon: Archive, onSelect: () => setClosingAccount(sheetAccount) },
                 ] satisfies SheetAction[])
               : []),
           ]}

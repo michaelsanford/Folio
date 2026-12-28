@@ -9,6 +9,8 @@ import { raised } from "../common/ui";
 
 interface AccountFilterBarProps {
   accounts: Account[];
+  /** Not offered, but their past stays in or out along with their group. */
+  closedAccounts?: Account[];
   hiddenAccountIds: readonly string[];
   onHiddenAccountsChange: (ids: string[]) => void;
 }
@@ -27,6 +29,7 @@ const pillOff = "border-transparent bg-surface-subtle text-sub hover:text-main";
  */
 export const AccountFilterBar: React.FC<AccountFilterBarProps> = ({
   accounts,
+  closedAccounts = [],
   hiddenAccountIds,
   onHiddenAccountsChange,
 }) => {
@@ -46,13 +49,14 @@ export const AccountFilterBar: React.FC<AccountFilterBarProps> = ({
   }, [accounts, hidden]);
 
   // Ids of accounts that no longer exist are dropped whenever the selection changes.
-  const known = useMemo(() => new Set(accounts.map((a) => a.id)), [accounts]);
+  const known = new Set([...accounts, ...closedAccounts].map((a) => a.id));
   const commit = (next: Set<string>) => onHiddenAccountsChange([...next].filter((id) => known.has(id)));
 
   const toggleFamily = (members: Account[], state: string) => {
     const next = new Set(hidden);
     // A fully shown family hides; a partial or hidden one is shown in full.
-    for (const a of members) {
+    const closed = closedAccounts.filter((c) => members.some((m) => accountFamily(m.type) === accountFamily(c.type)));
+    for (const a of [...members, ...closed]) {
       if (state === "on") next.add(a.id);
       else next.delete(a.id);
     }
@@ -72,15 +76,9 @@ export const AccountFilterBar: React.FC<AccountFilterBarProps> = ({
   // member and some accounts belong only to others. (An account with no owner
   // only exists before the household has members; it counts as yours.)
   const myMemberId = useSession().me?.member_id ?? null;
-  const notMine = useMemo(
-    () =>
-      myMemberId
-        ? accounts.filter(
-            (a) => (a.owner_member_ids?.length ?? 0) > 0 && !(a.owner_member_ids ?? []).includes(myMemberId)
-          )
-        : [],
-    [accounts, myMemberId]
-  );
+  const isNotMine = (a: Account) =>
+    !!myMemberId && (a.owner_member_ids?.length ?? 0) > 0 && !(a.owner_member_ids ?? []).includes(myMemberId);
+  const notMine = accounts.filter(isNotMine);
   const showMine = !!myMemberId && notMine.length > 0 && notMine.length < accounts.length;
   const mineOnly =
     showMine &&
@@ -143,7 +141,9 @@ export const AccountFilterBar: React.FC<AccountFilterBarProps> = ({
           type="button"
           aria-pressed={mineOnly}
           title="Accounts you own, alone or jointly"
-          onClick={() => commit(mineOnly ? new Set() : new Set(notMine.map((a) => a.id)))}
+          onClick={() =>
+              commit(mineOnly ? new Set() : new Set([...notMine, ...closedAccounts.filter(isNotMine)].map((a) => a.id)))
+            }
           className={`${pill} ${mineOnly ? pillOn : pillOff}`}
         >
           Mine

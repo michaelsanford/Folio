@@ -30,7 +30,8 @@ from app.models.account import (
     PaymentFrequency,
 )
 from app.models.loan_term import LoanPrepayment, LoanTerm
-from app.schemas.account import AccountCreate, AccountUpdate, AccountResponse
+from app.schemas.account import AccountClose, AccountCreate, AccountUpdate, AccountResponse
+from app.services.ledger.closing import close_account, reopen_account
 from app.services.ledger.transactions import anchor_account_balance, recalculate_account_balances
 from app.schemas.loans import (
     AmortizationScheduleResponse,
@@ -218,7 +219,9 @@ def create_account(
     if owner_ids is None:
         owner_ids = [m.id for m in default_owners(db, actor)]
     members, visibility = _check_ownership(db, actor, None, owner_ids, account_in.visibility)
-    account = Account(**data)
+    # One created closed is opened, then closed like any other, so the same rules apply.
+    closed = not data.pop("is_active", True)
+    account = Account(**data, is_active=True)
     account.owners = members or []
     account.visibility = None if visibility in (None, AccountVisibility.HOUSEHOLD) else visibility.value
     db.add(account)
@@ -254,6 +257,8 @@ def create_account(
     if account.balance_anchor_date is not None:
         db.flush()
         recalculate_account_balances(db, [account.id], commit=False)
+    if closed:
+        close_account(db, account)
     db.commit()
     db.refresh(account)
     return account
@@ -307,7 +312,12 @@ def update_account(
     balance_as_of = update_data.pop("balance_as_of_date", None)
     owner_ids = update_data.pop("owner_member_ids", None)
     visibility = update_data.pop("visibility", None)
+    is_active = update_data.pop("is_active", None)
     members, visibility = _check_ownership(db, actor, account, owner_ids, visibility)
+    # Reopened before the other changes, closed after them.
+    if is_active:
+        reopen_account(db, account)
+    closed = not account.is_active
     was_liability = account.type in LIABILITY_TYPES
     if members is not None:
         account.owners = members
@@ -337,6 +347,7 @@ def update_account(
                 amortization_months=ct.amortization_months,
             )
             account.terms.append(term)
+            term_changed = True
         else:
             term.start_date = ct.start_date or ct.balance_as_of_date
             term.balance_as_of_date = ct.balance_as_of_date
@@ -349,13 +360,15 @@ def update_account(
             term.escrow = ct.escrow
             term.term_months = ct.term_months
             term.amortization_months = ct.amortization_months
+            term_changed = db.is_modified(term)
         _sync_account_from_current_term(account)
-        if term.balance_as_of_cents > 0:
+        # A closed loan's unchanged term, sent back with a rename, must not put its balance back.
+        if term.balance_as_of_cents > 0 and (term_changed or not closed):
             # A term loan's balance is its current term's checkpoint.
             anchor_account_balance(account, term.balance_as_of_cents, term.balance_as_of_date)
             reanchor = True
     if not reanchor and new_balance is not None and (
-        to_cents(new_balance) != account.current_balance_cents or balance_as_of is not None
+        to_cents(new_balance) != account.current_balance_cents or (balance_as_of is not None and not closed)
     ):
         # A new balance, or the same one for another day: it holds from then on.
         try:
@@ -368,6 +381,39 @@ def update_account(
     if reanchor:
         db.flush()
         recalculate_account_balances(db, [account.id], commit=False)
+    if is_active is False:
+        close_account(db, account)
+    db.commit()
+    db.refresh(account)
+    return account
+
+
+def _editable_account(db: Session, account_id: str) -> Account:
+    account = (
+        db.query(Account)
+        .options(selectinload(Account.owners), selectinload(Account.terms))
+        .filter(Account.id == account_id)
+        .first()
+    )
+    if not account:
+        raise HTTPException(status_code=404, detail="Account not found")
+    return account
+
+
+@router.post("/{account_id}/close", response_model=AccountResponse)
+def close(account_id: str, payload: AccountClose | None = None, db: Session = Depends(get_db)):
+    """Close an empty account: it leaves lists and today's totals, and keeps its history."""
+    account = _editable_account(db, account_id)
+    close_account(db, account, payload.closed_on if payload else None)
+    db.commit()
+    db.refresh(account)
+    return account
+
+
+@router.post("/{account_id}/reopen", response_model=AccountResponse)
+def reopen(account_id: str, db: Session = Depends(get_db)):
+    account = _editable_account(db, account_id)
+    reopen_account(db, account)
     db.commit()
     db.refresh(account)
     return account

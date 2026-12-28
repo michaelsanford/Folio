@@ -20,6 +20,8 @@ interface Props {
   sort: LedgerSort;
   route: ReturnType<typeof useLedgerRoute>;
   accounts: Account[];
+  /** Listed last, in their own group. */
+  closedAccounts?: Account[];
   /** Category options without "Uncategorized", which the panel offers. */
   categoryOptions: PickerOption[];
   householdMembers?: HouseholdMember[];
@@ -31,6 +33,7 @@ export const LedgerFilterBar: React.FC<Props> = ({
   sort,
   route,
   accounts,
+  closedAccounts = [],
   categoryOptions,
   householdMembers,
 }) => {
@@ -41,7 +44,7 @@ export const LedgerFilterBar: React.FC<Props> = ({
   const { typed, type, commit } = route;
 
   // The address can name something since deleted: show it, so it can be cleared.
-  const unknownAccount = filters.accountId !== "" && !accounts.some((a) => a.id === filters.accountId);
+  const unknownAccount = filters.accountId !== "" && ![...accounts, ...closedAccounts].some((a) => a.id === filters.accountId);
   const unknownCategory = filters.categoryId !== "" && !categoryOptions.some((o) => o.value === filters.categoryId);
   const unknownMember =
     filters.memberId !== "" &&
@@ -105,6 +108,15 @@ export const LedgerFilterBar: React.FC<Props> = ({
                 {a.name}
               </option>
             ))}
+            {closedAccounts.length > 0 && (
+              <optgroup label="Closed">
+                {closedAccounts.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name}
+                  </option>
+                ))}
+              </optgroup>
+            )}
             {unknownAccount && <option value={filters.accountId}>Unknown account</option>}
           </select>
         </div>

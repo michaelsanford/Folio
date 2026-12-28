@@ -32,6 +32,7 @@ import { WelcomeDialog } from "./components/household/WelcomeDialog";
 import { ShellLoading, StartupSplash, RETURNING_SPLASH_DELAY_MS } from "./components/common/StartupSplash";
 import { parsePreviewSplashMs } from "./utils/splashTrendline";
 import { loneText, primaryButton, secondaryButton, sectionSub, sectionTitle } from "./components/common/ui";
+import { isOpenAccount } from "./utils/accounts";
 import { clearSessionHint, readSessionHint, writeSessionHint } from "./utils/sessionHint";
 
 // Each view is its own chunk, so the first paint only downloads the shell and
@@ -150,6 +151,10 @@ function AppContent() {
   // (redacted). Views that pick or open accounts get only the full ones.
   const [allAccounts, setAccounts] = useState<Account[]>([]);
   const accounts = useMemo(() => allAccounts.filter((a) => !a.redacted), [allAccounts]);
+  // Pickers and totals use the open ones; the closed ones are only for naming
+  // what already points at them.
+  const openAccounts = useMemo(() => accounts.filter(isOpenAccount), [accounts]);
+  const closedAccounts = useMemo(() => accounts.filter((a) => !isOpenAccount(a)), [accounts]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [householdMembers, setHouseholdMembers] = useState<HouseholdMember[]>([]);
   const [analytics, setAnalytics] = useState<DashboardAnalyticsResponse | null>(null);
@@ -493,7 +498,7 @@ function AppContent() {
         <AppLayout
           activeTab={activeTab}
           onTabChange={navigate}
-          accounts={allAccounts}
+          accounts={allAccounts.filter(isOpenAccount)}
           fxRates={fxRates}
           householdMembers={householdMembers}
           onManageHousehold={() => setIsHouseholdModalOpen(true)}
@@ -576,7 +581,8 @@ function AppContent() {
                     setIsAnalyticsStale(true);
                     setAnalyticsAttempt((n) => n + 1);
                   }}
-                  accounts={allAccounts}
+                  accounts={allAccounts.filter(isOpenAccount)}
+                  closedAccounts={closedAccounts}
                   fxRates={fxRates}
                   onNavigate={navigate}
                   hiddenAccountIds={hiddenAccounts}
@@ -586,7 +592,8 @@ function AppContent() {
 
               {!isLoading && activeTab === "ledger" && (
                 <LedgerWorkspace
-                  accounts={accounts}
+                  accounts={openAccounts}
+                  closedAccounts={closedAccounts}
                   categories={categories}
                   householdMembers={householdMembers}
                   onDataModified={refreshAfterLedgerEdit}
@@ -596,7 +603,7 @@ function AppContent() {
 
               {!isLoading && activeTab === "ingestion" && (
                 <IngestionWorkspace
-                  accounts={accounts}
+                  accounts={openAccounts}
                   categories={categories}
                   onCommitSuccess={loadAllData}
                   maxUploadMb={limits.max_upload_mb}
@@ -609,7 +616,8 @@ function AppContent() {
 
               {!isLoading && activeTab === "goals" && (
                 <GoalsView
-                  accounts={accounts}
+                  accounts={openAccounts}
+                  closedAccounts={closedAccounts}
                   categories={categories}
                   householdMembers={householdMembers}
                   onDataModified={loadAllData}
@@ -619,20 +627,21 @@ function AppContent() {
 
               {!isLoading && activeTab === "investments" && (
                 <InvestmentsView
-                  accounts={accounts}
+                  accounts={openAccounts}
                   onDataModified={loadAllData}
                   onImportHoldings={() => navigate("ingestion")}
                 />
               )}
 
               {!isLoading && activeTab === "loans" && (
-                <LoanAmortizationView accounts={accounts} onDataModified={loadAllData} />
+                <LoanAmortizationView accounts={openAccounts} onDataModified={loadAllData} />
               )}
 
               {!isLoading && activeTab === "rules" && (
                 <RulesManagerView
                   categories={categories}
-                  accounts={accounts}
+                  accounts={openAccounts}
+                  closedAccounts={closedAccounts}
                   onDataModified={loadAllData}
                 />
               )}

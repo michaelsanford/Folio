@@ -31,6 +31,7 @@ from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.orm.attributes import set_committed_value
 
 from app.core import clock
+from app.core.closed_accounts import AccountClosedError
 from app.core.money import from_cents, to_cents
 from app.core.period_lock import TransferPartnerClosedError, locked_before, open_period
 from app.core.visibility import unrestricted
@@ -118,7 +119,8 @@ def recalculate_account_balances(db: Session, account_ids: Iterable[str], *, com
     balances: dict[str, float] = {}
     from_holdings = accounts_valued_from_holdings(db, accounts)
     for account in accounts:
-        if account.id in from_holdings:
+        # A closed account's balance stays as it was closed: zero.
+        if account.id in from_holdings or not account.is_active:
             balances[account.id] = float(from_cents(account.current_balance_cents))
             continue
         ledger_cents = (account.balance_anchor_cents or 0) + int(sums.get(account.id) or 0)
@@ -202,7 +204,7 @@ def apply_balance_deltas(db: Session, deltas: Mapping[Account, int]) -> dict[str
     balances: dict[str, float] = {}
     from_holdings = accounts_valued_from_holdings(db, deltas)
     for account, ledger_delta in deltas.items():
-        if account.id in from_holdings:
+        if account.id in from_holdings or not account.is_active:
             balances[account.id] = float(from_cents(account.current_balance_cents))
             continue
         # Today's snapshot if there is one, else any: one indexed lookup.
@@ -220,12 +222,14 @@ def apply_balance_deltas(db: Session, deltas: Mapping[Account, int]) -> dict[str
         if balance_delta:
             stmt = (
                 update(Account)
-                .where(Account.id == account.id)
+                .where(Account.id == account.id, Account.is_active.is_(True))
                 .values(current_balance_cents=Account.current_balance_cents + balance_delta)
                 .returning(Account.current_balance_cents)
                 .execution_options(synchronize_session=False)
             )
-            balance_cents = db.execute(stmt).scalar_one()
+            balance_cents = db.execute(stmt).scalar_one_or_none()
+            if balance_cents is None:  # Closed by someone else a moment ago.
+                raise AccountClosedError()
             # Already in the database: keep the ORM from writing it back.
             set_committed_value(account, "current_balance_cents", balance_cents)
         else:

@@ -1,5 +1,6 @@
-import React, { useId, useMemo } from "react";
+import React, { useId, useMemo, useState } from "react";
 import type { Account, AccountType } from "../../types";
+import { api, errorMessage } from "../../services/api";
 import {
   ACCOUNT_CATEGORY_LABELS,
   CANADIAN_ACCOUNT_TYPES,
@@ -18,6 +19,8 @@ const CATEGORY_ORDER: AccountCategoryGroup[] = ["CASH", "REGISTERED", "INVESTMEN
 /** Where an imported account's rows go: an existing account, or a new one described here. */
 export interface AccountResolutionDraft {
   mode: "create" | "existing";
+  /** The file matches a closed account and nothing has been chosen yet. */
+  undecided?: boolean;
   existing_account_id: string;
   /** Sent when creating, so retrying an import never makes the account twice. */
   client_account_id: string;
@@ -75,17 +78,24 @@ export const DestinationSelect: React.FC<DestinationSelectProps> = ({ id, draft,
     </label>
     <select
       id={id}
-      value={draft.mode === "existing" && draft.existing_account_id ? draft.existing_account_id : "create"}
+      value={
+        draft.undecided ? "" : draft.mode === "existing" && draft.existing_account_id ? draft.existing_account_id : "create"
+      }
       onChange={(e) => {
         const val = e.target.value;
         onChange(
           val === "create"
-            ? { mode: "create", existing_account_id: "", client_account_id: newClientId() }
-            : { mode: "existing", existing_account_id: val }
+            ? { mode: "create", undecided: false, existing_account_id: "", client_account_id: newClientId() }
+            : { mode: "existing", undecided: false, existing_account_id: val }
         );
       }}
       className={`min-w-0 max-w-full flex-1 md:flex-none ${compactSelectClass}`}
     >
+      {draft.undecided && (
+        <option value="" disabled>
+          Choose where it goes
+        </option>
+      )}
       <option value="create">Create new account</option>
       {accounts.map((acc) => (
         <option key={acc.id} value={acc.id}>
@@ -96,6 +106,54 @@ export const DestinationSelect: React.FC<DestinationSelectProps> = ({ id, draft,
     </select>
   </div>
 );
+
+/** Offers to reopen the closed account a file looks like, rather than making it twice. */
+export const ClosedAccountPrompt: React.FC<{
+  accountId: string;
+  name: string;
+  /** Carries on with the import, the account now open. */
+  onReopened: () => void | Promise<void>;
+}> = ({ accountId, name, onReopened }) => {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const reopen = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.reopenAccount(accountId);
+    } catch (err) {
+      setError(`Couldn't reopen ${name}. ${errorMessage(err)}`);
+      setBusy(false);
+      return;
+    }
+    await onReopened();
+    setBusy(false);
+  };
+
+  return (
+    <div className="px-4 py-3 rounded-lg bg-warning-subtle flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-base md:text-sm">
+      <div className="min-w-0">
+        <p className="text-main break-words">This looks like {name}, which is closed. Reopen it to import.</p>
+        {error && (
+          <p role="alert" className="mt-1 text-negative break-words">
+            {error}
+          </p>
+        )}
+      </div>
+      <button
+        type="button"
+        aria-label={`Reopen ${name}`}
+        disabled={busy}
+        aria-busy={busy}
+        onClick={() => void reopen()}
+        className={`${primaryButton} disabled:opacity-50`}
+      >
+        {busy ? "Reopening…" : "Reopen"}
+      </button>
+    </div>
+  );
+};
 
 interface NewAccountFieldsProps {
   draft: AccountResolutionDraft;

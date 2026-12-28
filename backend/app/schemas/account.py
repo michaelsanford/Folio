@@ -70,8 +70,15 @@ class AccountUpdate(BaseModel):
     is_active: bool | None = None
 
 
+class AccountClose(BaseModel):
+    # Default: today, in the household's time.
+    closed_on: date | None = None
+
+
 class AccountResponse(AccountBase):
     id: str
+    # The day it was closed (``is_active`` false). Set only by closing.
+    closed_on: date | None = None
     created_at: datetime
     updated_at: datetime
     owner_member_ids: list[str] = []

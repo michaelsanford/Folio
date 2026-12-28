@@ -1,6 +1,7 @@
 import React, { useId, useState } from "react";
 import type { Account, CategorizationRule, Category, RulePatternType } from "../../types";
 import { api, errorMessage } from "../../services/api";
+import { accountOptionName, isOpenAccount } from "../../utils/accounts";
 import { NumberField } from "../common/NumberField";
 import { Picker } from "../common/Picker";
 import { Dialog } from "../common/Dialog";
@@ -14,7 +15,7 @@ interface RuleDialogProps {
   /** The rule to edit; omit to create one. */
   rule?: CategorizationRule | null;
   categories: Category[];
-  /** The accounts this person sees in detail. */
+  /** The accounts this person sees in detail; closed ones only name an existing limit. */
   accounts: Account[];
   onClose: () => void;
   onSaved: (rule: CategorizationRule) => void;
@@ -170,9 +171,11 @@ export const RuleDialog: React.FC<RuleDialogProps> = ({ rule, categories, accoun
             >
               <option value="">Any account</option>
               {limitIsHidden && <option value={HIDDEN_ACCOUNT}>An account you can't see (keep as is)</option>}
-              {accounts.map((a) => (
+              {accounts
+                .filter((a) => isOpenAccount(a) || a.id === limit)
+                .map((a) => (
                 <option key={a.id} value={a.id}>
-                  {a.name}
+                  {accountOptionName(a)}
                 </option>
               ))}
             </select>

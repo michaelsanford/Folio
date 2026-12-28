@@ -56,6 +56,7 @@ from app.api.passkeys import router as passkeys_router  # noqa: E402
 from app.api.people import router as people_router  # noqa: E402
 from app.api.periods import router as periods_router  # noqa: E402
 from app.core.period_lock import PeriodClosedError  # noqa: E402 - also registers the lock listener
+from app.core.closed_accounts import CLOSED_CODE, AccountClosedError  # noqa: E402 - also registers its listener
 
 logger = getLogger("folio.app")
 
@@ -176,6 +177,11 @@ async def handle_period_closed(request: Request, exc: PeriodClosedError):
         status_code=409,
         content={"detail": {"code": "period_closed", "message": str(exc), "year": exc.year}},
     )
+
+
+@app.exception_handler(AccountClosedError)
+async def handle_account_closed(request: Request, exc: AccountClosedError):
+    return JSONResponse(status_code=409, content={"detail": {"code": CLOSED_CODE, "message": str(exc)}})
 
 
 @app.exception_handler(Exception)

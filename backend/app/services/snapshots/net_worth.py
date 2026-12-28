@@ -10,6 +10,9 @@ is of it:
 * **Homes, vehicles, other assets**: a straight line between entered values.
 * **Investments**: the value recorded then, else the holdings at that day's prices.
 
+A closed account counts like any other before the day it was closed, and is
+zero from then on.
+
 Before all that, a recorded balance is used if there is one. Otherwise the
 balance is unknown: the account is left out of that month and named in
 ``missing``, and a month in which nothing is known has no figures at all.
@@ -24,7 +27,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
 from dateutil.relativedelta import relativedelta
-from sqlalchemy import and_, func
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session, selectinload
 
 from app.core import clock
@@ -326,18 +329,19 @@ def net_worth_series(
     """
     excluded = set(exclude_account_ids)
     counted_types = set(asset_types) | set(liability_types)
+    ends = _month_ends(months)
     accounts = [
         a
         for a in db.query(Account)
         .options(selectinload(Account.terms), selectinload(Account.prepayments))
-        .filter(Account.is_active.is_(True))
+        # Closed ones too, while they were still open in some month shown.
+        .filter(or_(Account.is_active.is_(True), Account.closed_on > ends[0][1]))
         if a.id not in excluded and a.type in counted_types
     ]
     series = NetWorthSeries()
     if not accounts:
         return series
 
-    ends = _month_ends(months)
     records = _Records(db, accounts, [end for _, end in ends])
     last_net_cents: int | None = None
     left_out: set[str] = set()
@@ -346,7 +350,9 @@ def net_worth_series(
         known = end == ends[-1][1]
         unknown: set[str] = set()
         for account in accounts:
-            if end == ends[-1][1]:
+            if not account.is_active and account.closed_on is not None and end >= account.closed_on:
+                cents, estimated = 0, False
+            elif end == ends[-1][1]:
                 cents, estimated = account.current_balance_cents or 0, False
             else:
                 cents, estimated = records.balance(account, end)

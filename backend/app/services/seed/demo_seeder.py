@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.core import clock
 from app.core.batching import delete_in_batches, update_in_batches
+from app.core.closed_accounts import closed_writes_allowed
 
 from app.core.config import settings
 from app.core.money import to_cents
@@ -37,6 +38,12 @@ def _make_hash(account_id: str, dt: datetime, amount_cents: int, payee: str) -> 
 
 
 def seed_canadian_demo_dataset(db: Session, force: bool = False) -> dict:
+    # Rebuilding the demo data may write to a demo account someone closed.
+    with closed_writes_allowed(db):
+        return _seed_canadian_demo_dataset(db, force)
+
+
+def _seed_canadian_demo_dataset(db: Session, force: bool) -> dict:
     """
     Populates a rich, realistic Canadian household dataset with:
     - 2 Household Members (Michael & Sarah)

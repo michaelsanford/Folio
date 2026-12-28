@@ -86,7 +86,12 @@ def register_account_tools(mcp: MCPServer) -> None:
 
     @mcp.tool(
         name="upsert_account",
-        description="Create a new account or update an existing account (omit account_id to create; provide account_id to update). Requires mcp:write.",
+        description=(
+            "Create a new account or update an existing account (omit account_id to create; provide account_id to "
+            "update). is_active=false closes the account: its balance must be exactly zero with no open holdings, "
+            "and its history is kept. A closed account's money (transactions, balance, holdings, terms) can't change "
+            "until is_active=true reopens it. Requires mcp:write."
+        ),
         annotations=WRITE_DESTRUCTIVE,
     )
     def upsert_account(

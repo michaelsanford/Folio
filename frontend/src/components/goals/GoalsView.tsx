@@ -52,9 +52,13 @@ import {
   segmentButton,
   segmentTrack,
 } from "../common/ui";
+import { accountOptionName } from "../../utils/accounts";
 
 interface GoalsViewProps {
+  /** Open accounts: the ones a goal can be linked to. */
   accounts: Account[];
+  /** Closed ones, to name a goal's existing link. */
+  closedAccounts?: Account[];
   categories: Category[];
   householdMembers: HouseholdMember[];
   onDataModified?: () => void;
@@ -129,6 +133,7 @@ const segment = segmentButton;
 
 export const GoalsView: React.FC<GoalsViewProps> = ({
   accounts,
+  closedAccounts = [],
   categories,
   householdMembers,
   onDataModified,
@@ -446,10 +451,12 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
   const formPlan = PLAN_OF[goalForm.type];
   // The accounts Folio would count for the goal as the form stands; while there
   // is one, a typed amount isn't used.
+  // Contributions made before an account closed still count.
+  const everyAccount = [...accounts, ...closedAccounts];
   const countsSomething = (() => {
     if (!formPlan) return false;
-    const inPlan = accounts.filter((a) => a.type === formPlan);
-    const linked = accounts.find((a) => a.id === goalForm.linked_account_id);
+    const inPlan = everyAccount.filter((a) => a.type === formPlan);
+    const linked = everyAccount.find((a) => a.id === goalForm.linked_account_id);
     if (formPlan === "RESP" && linked?.type === "RESP") return true;
     const person = goalForm.owner_member_id || linked?.owner_member_ids?.[0];
     if (!person) return inPlan.length > 0;
@@ -457,13 +464,18 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
       formPlan === "RESP" ? a.owner_member_ids?.includes(person) : a.owner_member_ids?.[0] === person,
     );
   })();
-  const linkable = formPlan
-    ? accounts.filter((a) => a.type === formPlan || a.id === goalForm.linked_account_id)
-    : accounts;
+  // A closed account is offered only while the goal already points at it.
+  const keptClosed = closedAccounts.filter(
+    (a) => a.id === goalForm.linked_account_id || a.id === editingGoal?.linked_account_id,
+  );
+  const linkable = [
+    ...(formPlan ? accounts.filter((a) => a.type === formPlan || a.id === goalForm.linked_account_id) : accounts),
+    ...keptClosed,
+  ];
 
   const changeType = (type: GoalType) => {
     const plan = PLAN_OF[type];
-    const linked = accounts.find((a) => a.id === goalForm.linked_account_id);
+    const linked = everyAccount.find((a) => a.id === goalForm.linked_account_id);
     setGoalForm({
       ...goalForm,
       type,
@@ -658,7 +670,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
             const isCompleted = progress >= 100;
             const owner = householdMembers.find((m) => m.id === g.owner_member_id);
             const current = g.effective_current_amount ?? g.current_amount ?? 0;
-            const linked = accounts.find((a) => a.id === g.linked_account_id);
+            const linked = [...accounts, ...closedAccounts].find((a) => a.id === g.linked_account_id);
             // A debt goal counts what has been paid off, not what is saved up.
             const isDebt = g.type === "DEBT_PAYOFF";
             const isNetWorth = g.type === "NET_WORTH";
@@ -777,7 +789,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                       ...(linked && !plan
                         ? [
                             {
-                              label: `Linked account: ${linked.name}`,
+                              label: `Linked account: ${accountOptionName(linked)}`,
                               value: linked.current_balance,
                               currency: linked.currency,
                             },
@@ -1158,7 +1170,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                     <option value="">{formPlan ? "None" : "None (manual balance)"}</option>
                     {linkable.map((a) => (
                       <option key={a.id} value={a.id}>
-                        {a.name} ({formatMoney(a.current_balance, { currency: a.currency })})
+                        {accountOptionName(a)} ({formatMoney(a.current_balance, { currency: a.currency })})
                       </option>
                     ))}
                   </select>

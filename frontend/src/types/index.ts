@@ -69,6 +69,8 @@ export interface Account extends Attributed {
   /** Someone else's "totals only" account: name, details and transactions withheld. */
   redacted?: boolean;
   is_active: boolean;
+  /** The day it was closed; missing for one switched off before accounts could be closed. */
+  closed_on?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -372,6 +374,9 @@ export interface DetectedAccountPreview {
   raw_account_type?: string | null;
   matched_account_id?: string | null;
   matched_account_name?: string | null;
+  /** A closed account this looks like, when no open one matches. */
+  closed_account_id?: string | null;
+  closed_account_name?: string | null;
   transaction_count: number;
   new_count: number;
   duplicates_count: number;

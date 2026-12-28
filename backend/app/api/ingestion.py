@@ -20,6 +20,7 @@ from app.services.categorization.rule_learning import auto_learn_rules_bulk
 from app.services.ledger.transactions import recalculate_account_balances
 from app.core.actor import Actor, authorize
 from app.core.batching import update_in_batches
+from app.core.closed_accounts import CLOSED_CODE, CLOSED_MESSAGE, AccountClosedError
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.db_retry import is_write_conflict, retry_on_conflict
@@ -52,6 +53,7 @@ from app.services.ingestion.account_detector import (
     infer_institution,
     make_source_account_key,
     mask_account_number,
+    match_closed_account,
     match_existing_account,
     suggest_account_name,
 )
@@ -154,6 +156,40 @@ def _parse_statement(db: Session, ext: str, account_id: str | None, content: byt
     else:
         preview = parse_csv_content(db, account_id, content, filename)  # Default to CSV / text
     return _mark_closed_period(db, preview)
+
+
+def _refuse_closed(account: Account | None) -> None:
+    """Nothing is imported into a closed account."""
+    if account is not None and not account.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": CLOSED_CODE, "message": CLOSED_MESSAGE},
+        )
+
+
+def _suggest_reopening(db: Session, preview: IngestionPreviewResponse) -> IngestionPreviewResponse:
+    """Name the closed account a detected one looks like, so it isn't created twice.
+
+    The query is visibility-filtered, so another person's hidden account is never named.
+    """
+    unmatched = [d for d in preview.detected_accounts if not d.matched_account_id and d.account_number_mask]
+    if not unmatched:
+        return preview
+    closed = db.query(Account).filter(Account.is_active.is_(False)).all()
+    if preview.kind == "HOLDINGS":
+        closed = [a for a in closed if a.type in INVESTMENT_ACCOUNT_TYPES]
+    for detected in unmatched:
+        account = match_closed_account(
+            closed,
+            detected.account_number_mask,
+            detected.suggested_type,
+            detected.raw_account_type,
+            detected.institution,
+        )
+        if account is not None:
+            detected.closed_account_id = account.id
+            detected.closed_account_name = account.name
+    return preview
 
 
 def _mark_closed_period(db: Session, preview: IngestionPreviewResponse) -> IngestionPreviewResponse:
@@ -263,6 +299,7 @@ def upload_statement_preview(
         account = db.query(Account).filter(Account.id == resolved_account_id).first()
         if not account:
             raise HTTPException(status_code=404, detail="Account not found")
+        _refuse_closed(account)
 
     try:
         content = _read_upload(file, settings.MAX_UPLOAD_SIZE_BYTES)
@@ -299,6 +336,8 @@ def upload_statement_preview(
             preview = _holdings_preview(db, resolved_account_id, holdings_text, safe_filename)
         else:
             preview = _parse_statement(db, ext, resolved_account_id, content, safe_filename)
+        if resolved_account_id is None:
+            preview = _suggest_reopening(db, preview)
     except HTTPException:
         raise
     except StatementFormatError as e:
@@ -627,6 +666,9 @@ def commit_ingestion_batch(
                 )
             staged.append((idx, target_account, canonical_hash or None))
 
+        for _, acc, _ in staged:
+            _refuse_closed(acc)
+
         # 3. One batched existence check per account instead of a query per row.
         hashes_by_account: dict[str, list[str]] = {}
         for _, acc, h in staged:
@@ -734,7 +776,7 @@ def commit_ingestion_batch(
         if request is not None:
             # What follows is derived data; a replay would only repeat the import.
             request.state.no_replay = True
-    except (HTTPException, PeriodClosedError):
+    except (HTTPException, PeriodClosedError, AccountClosedError):
         db.rollback()
         _settle_partial_import()
         raise
@@ -842,6 +884,7 @@ def _investment_account_or_400(db: Session, account_id: str) -> Account:
 def compare_holdings_import(req: HoldingsCompareRequest, db: Session = Depends(get_db)):
     """Line a previewed holdings file up with another destination account."""
     account = _investment_account_or_400(db, req.account_id) if req.account_id else None
+    _refuse_closed(account)
     currency = account.currency if account is not None else req.currency
     return compare_holdings(db, account, currency, req.positions, req.cash, req.file_total)
 
@@ -867,6 +910,7 @@ def commit_holdings_import(
             if account is None:
                 account = _create_account(db, req.account, default_owners(db, actor), actor)
                 created = True
+        _refuse_closed(account)
 
         result = apply_holdings(
             db, account, req.as_of_date, req.positions, req.cash_total, req.remove_holding_ids, req.cash

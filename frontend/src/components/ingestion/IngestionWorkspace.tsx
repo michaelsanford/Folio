@@ -26,6 +26,7 @@ import { Picker, type PickerOption } from "../common/Picker";
 import { formatDate, formatMoney } from "../../utils/format";
 import {
   type AccountResolutionDraft,
+  ClosedAccountPrompt,
   DestinationSelect,
   DiscardPrompt,
   NewAccountFields,
@@ -262,6 +263,8 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
   const addFilesInputRef = useRef<HTMLInputElement>(null);
   const uploadAbortRef = useRef<AbortController | null>(null);
   const uploadCountRef = useRef(0);
+  // The files under review, to read again once a closed account is reopened.
+  const sourceFilesRef = useRef<File[]>([]);
   const inputId = useId();
   const dropTitleId = useId();
   const dropHelpId = useId();
@@ -496,6 +499,7 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
           ]
         : outcomes.filter((o): o is FilePreviewOutcome => Boolean(o));
 
+      sourceFilesRef.current = append ? [...sourceFilesRef.current, ...files] : files;
       const merged = mergePreviewResults(combinedOutcomes);
       const nextFiles = append
         ? [...uploadedFiles, ...merged.files.slice(1)]
@@ -555,6 +559,7 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
         const matched = Boolean(det.matched_account_id);
         nextResolutions[det.source_account_key] = {
           mode: matched ? "existing" : "create",
+          undecided: !matched && Boolean(det.closed_account_id),
           existing_account_id: det.matched_account_id || "",
           client_account_id: newClientId(),
           name: det.suggested_name,
@@ -749,6 +754,13 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
         if (!referencedKeys.has(det.source_account_key)) continue;
         const draft = accountResolutions[det.source_account_key];
         if (!draft) continue;
+
+        if (draft.undecided) {
+          setError(
+            `Reopen ${det.closed_account_name}, or choose where its rows go, before importing.`
+          );
+          return;
+        }
 
         if (draft.mode === "existing" && draft.existing_account_id) {
           accountsPayload.push({
@@ -986,7 +998,16 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
     const draft = accountResolutions[det.source_account_key];
     return draft ? draft.mode === "existing" && Boolean(draft.existing_account_id) : Boolean(det.matched_account_id);
   }).length;
-  const newAccountsCount = detectedAccounts.length - matchedCount;
+  const undecidedCount = detectedAccounts.filter(
+    (det) => accountResolutions[det.source_account_key]?.undecided
+  ).length;
+  const newAccountsCount = detectedAccounts.length - matchedCount - undecidedCount;
+
+  // Read the files again, so the reopened account is matched and its duplicates flagged.
+  const continueAfterReopen = async () => {
+    onCommitSuccess();
+    await handleFilesUpload(sourceFilesRef.current);
+  };
   const showAccountColumn = detectedAccounts.length > 1;
   const allVisibleChecked =
     visibleItems.length > 0 &&
@@ -1154,6 +1175,7 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
           filename={preview.filename}
           fileId={preview.file_id}
           accounts={accounts}
+          onReopened={onCommitSuccess}
           upNext={holdingsQueue.map((p) => p.filename)}
           fileCount={uploadedFiles.filter((f) => f.status === "holdings").length}
           failedFiles={uploadedFiles.filter((f) => f.status === "error")}
@@ -1460,12 +1482,14 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
                           )}
                           <span
                             className={`${chip} ${
-                              draft.mode === "existing"
-                                ? "bg-positive-subtle text-positive"
-                                : "bg-accent-subtle text-accent-subtle"
+                              draft.undecided
+                                ? "bg-warning-subtle text-warning"
+                                : draft.mode === "existing"
+                                  ? "bg-positive-subtle text-positive"
+                                  : "bg-accent-subtle text-accent-subtle"
                             }`}
                           >
-                            {draft.mode === "existing" ? "Existing" : "New account"}
+                            {draft.undecided ? "Closed" : draft.mode === "existing" ? "Existing" : "New account"}
                           </span>
                           <span className="text-sm text-sub tabular-nums">
                             {selectedForAccount}/{det.transaction_count} selected
@@ -1480,7 +1504,15 @@ export const IngestionWorkspace: React.FC<IngestionWorkspaceProps> = ({
                         />
                       </div>
 
-                      {draft.mode === "create" && (
+                      {det.closed_account_id && draft.mode !== "existing" && (
+                        <ClosedAccountPrompt
+                          accountId={det.closed_account_id}
+                          name={det.closed_account_name || det.suggested_name}
+                          onReopened={continueAfterReopen}
+                        />
+                      )}
+
+                      {draft.mode === "create" && !draft.undecided && (
                         <NewAccountFields
                           draft={draft}
                           label={det.suggested_name}

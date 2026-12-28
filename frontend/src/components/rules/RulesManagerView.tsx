@@ -9,6 +9,7 @@ import type {
   ClassificationTier,
 } from "../../types";
 import { api, errorMessage } from "../../services/api";
+import { accountOptionName, isOpenAccount } from "../../utils/accounts";
 import { formatPercent } from "../../utils/format";
 import { NumberField } from "../common/NumberField";
 import { useIsPhone } from "../../hooks/useMediaQuery";
@@ -47,12 +48,15 @@ const fieldLabel = "block text-sm text-sub mb-2";
 interface RulesManagerViewProps {
   categories: Category[];
   accounts?: Account[];
+  /** Closed ones, to name a rule's existing limit. */
+  closedAccounts?: Account[];
   onDataModified?: () => void;
 }
 
 export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
   categories,
   accounts: propAccounts,
+  closedAccounts = [],
   onDataModified,
 }) => {
   // The section is in the address, so Back, refresh and bookmarks keep it.
@@ -228,10 +232,12 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
     loadEngineStatus();
   };
 
+  const everyAccount = [...accounts, ...closedAccounts.filter((c) => !accounts.some((a) => a.id === c.id))];
+
   const limitText = (rule: CategorizationRule) => {
     if (!rule.target_account_id) return null;
-    const account = accounts.find((a) => a.id === rule.target_account_id && !a.redacted);
-    return account ? `Only for ${account.name}` : "Only for an account you can't see";
+    const account = everyAccount.find((a) => a.id === rule.target_account_id && !a.redacted);
+    return account ? `Only for ${accountOptionName(account)}` : "Only for an account you can't see";
   };
 
   const ruleSwitch = (rule: CategorizationRule) => (
@@ -822,7 +828,7 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
                     className={inputClass}
                   >
                     <option value="">Any account</option>
-                    {accounts.map((a) => (
+                    {accounts.filter(isOpenAccount).map((a) => (
                       <option key={a.id} value={a.id}>
                         {a.name} ({a.type})
                       </option>
@@ -1086,7 +1092,7 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
         <RuleDialog
           rule={editor.rule}
           categories={categories}
-          accounts={accounts.filter((a) => !a.redacted)}
+          accounts={everyAccount.filter((a) => !a.redacted)}
           onClose={() => setEditor(null)}
           onSaved={ruleSaved}
         />

@@ -15,6 +15,8 @@ import type { Navigate } from "../../utils/route";
 interface DashboardViewProps {
   analytics: DashboardAnalyticsResponse | null;
   accounts: Account[];
+  /** Left out of lists and totals, but part of the past. */
+  closedAccounts?: Account[];
   /** Household currency per unit of each currency, to draw foreign accounts to scale. */
   fxRates?: FxRates;
   onNavigate: Navigate;
@@ -29,6 +31,7 @@ interface DashboardViewProps {
 export const DashboardView: React.FC<DashboardViewProps> = ({
   analytics,
   accounts,
+  closedAccounts = [],
   fxRates,
   onNavigate,
   hiddenAccountIds = [],
@@ -78,7 +81,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     );
   }
 
-  const noAccounts = accounts.length === 0;
+  // With everything closed there is still a history to show.
+  const noAccounts = accounts.length === 0 && closedAccounts.length === 0;
+  // Past figures can name an account that has since been closed.
+  const namedAccounts = [...accounts, ...closedAccounts];
   const allHidden = accounts.length > 0 && hiddenCount === accounts.length;
 
   return (
@@ -86,6 +92,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       <DashboardHeader
         analytics={analytics}
         accounts={accounts}
+        namedAccounts={namedAccounts}
         hiddenCount={hiddenCount}
         onHiddenAccountsChange={onHiddenAccountsChange}
       />
@@ -93,6 +100,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       {onHiddenAccountsChange && (
         <AccountFilterBar
           accounts={accounts}
+          closedAccounts={closedAccounts}
           hiddenAccountIds={hiddenAccountIds}
           onHiddenAccountsChange={onHiddenAccountsChange}
         />
@@ -147,7 +155,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             accounts={accounts}
             hiddenCount={hiddenCount}
             onNavigate={onNavigate}
-            history={<NetWorthHistory analytics={analytics} accounts={accounts} />}
+            history={<NetWorthHistory analytics={analytics} accounts={namedAccounts} />}
           />
           <AccountsSection
             accounts={accounts}

@@ -34,6 +34,7 @@ import { ClosedYearsModal } from "./ClosedYearsModal";
 import { InlineError } from "./InlineError";
 import { failureText } from "./failureText";
 import { LedgerFilterBar } from "./LedgerFilterBar";
+import { accountOptionName } from "../../utils/accounts";
 import { TransferDialog } from "./TransferDialog";
 import { useLedgerRoute } from "./useLedgerRoute";
 import {
@@ -58,7 +59,10 @@ export { editStaysInPlace, type LedgerFilters } from "./ledgerFilters";
 export type LedgerRefreshScope = "transactions" | "all";
 
 interface LedgerWorkspaceProps {
+  /** Open accounts, the ones a transaction can be added to. */
   accounts: Account[];
+  /** Closed ones: still named and filterable, never a new choice. */
+  closedAccounts?: Account[];
   categories: Category[];
   householdMembers?: HouseholdMember[];
   onDataModified: (scope?: LedgerRefreshScope) => void;
@@ -104,6 +108,7 @@ const LockMark: React.FC = () => (
 
 export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
   accounts,
+  closedAccounts = [],
   categories,
   householdMembers,
   onDataModified,
@@ -506,6 +511,11 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
     return runOnce(setIsSavingTxn, saveTransaction);
   };
 
+  // A closed account stays at zero, so its transactions keep their money as is.
+  const closedTxnAccount = editingTxn ? closedAccounts.find((a) => a.id === editingTxn.account_id) : undefined;
+  const moneyLocked = closedTxnAccount !== undefined;
+  const closedHintId = useId();
+
   const saveTransaction = async () => {
     setTxnError(null);
     const amount = signedAmount(txnFormData.amount, txnFormData.direction);
@@ -520,11 +530,11 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
         const onlySignFlipped =
           isSplitTxn(editingTxn) && amount !== editingTxn.amount && Math.abs(amount + editingTxn.amount) < 0.005;
         const updated = await api.updateTransaction(editingTxn.id, {
-          account_id: txnFormData.account_id,
-          transaction_date: txnFormData.transaction_date,
+          ...(moneyLocked
+            ? {}
+            : { account_id: txnFormData.account_id, transaction_date: txnFormData.transaction_date, amount }),
           raw_payee: txnFormData.raw_payee,
           normalized_payee: txnFormData.normalized_payee || txnFormData.raw_payee,
-          amount,
           notes: txnFormData.notes || null,
           assigned_member_id: txnFormData.assigned_member_id || null,
           splits: categoryChanged
@@ -575,7 +585,8 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
 
   /* ---------- Table ---------- */
 
-  const accountName = (txn: Transaction) => accounts.find((a) => a.id === txn.account_id)?.name || "Account";
+  const accountName = (txn: Transaction) =>
+    [...accounts, ...closedAccounts].find((a) => a.id === txn.account_id)?.name || "Account";
 
   const renderCategoryCell = (txn: Transaction) => (
     <span className="inline-flex max-w-full flex-wrap items-center gap-x-2 gap-y-1">
@@ -792,6 +803,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
           sort={sort}
           route={route}
           accounts={accounts}
+          closedAccounts={closedAccounts}
           categoryOptions={categoryOptions.filter((o) => o.value)}
           householdMembers={householdMembers}
         />
@@ -1100,13 +1112,20 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
                 onChange={(e) => setTxnFormData({ ...txnFormData, account_id: e.target.value })}
                 className={`w-full ${inputClass}`}
                 required
+                disabled={moneyLocked}
+                aria-describedby={moneyLocked ? closedHintId : undefined}
               >
-                {accounts.map((a) => (
+                {(closedTxnAccount ? [closedTxnAccount] : accounts).map((a) => (
                   <option key={a.id} value={a.id}>
-                    {a.name} ({a.institution})
+                    {accountOptionName(a)} ({a.institution})
                   </option>
                 ))}
               </select>
+              {moneyLocked && (
+                <p id={closedHintId} className="mt-1.5 text-sm text-sub break-words">
+                  This account is closed, so its amount, date and account can’t change. Reopen it first.
+                </p>
+              )}
             </div>
 
             <div>
@@ -1124,6 +1143,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
                       key={direction}
                       type="button"
                       aria-pressed={txnFormData.direction === direction}
+                      disabled={moneyLocked}
                       onClick={() => setTxnFormData({ ...txnFormData, direction })}
                       className={segmentButton(txnFormData.direction === direction)}
                     >
@@ -1145,8 +1165,9 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
                       direction: v !== null && v < 0 ? "expense" : txnFormData.direction,
                     })
                   }
-                  className={`flex-1 basis-28 min-w-0 tabular-nums ${inputClass}`}
+                  className={`flex-1 basis-28 min-w-0 tabular-nums ${inputClass} disabled:opacity-60`}
                   required
+                  disabled={moneyLocked}
                 />
               </div>
             </div>
@@ -1160,8 +1181,9 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
                 type="date"
                 value={txnFormData.transaction_date}
                 onChange={(e) => setTxnFormData({ ...txnFormData, transaction_date: e.target.value })}
-                className={`w-full ${inputClass}`}
+                className={`w-full ${inputClass} disabled:opacity-60`}
                 required
+                disabled={moneyLocked}
               />
             </div>
 

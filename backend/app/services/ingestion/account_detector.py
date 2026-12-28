@@ -322,12 +322,34 @@ def match_existing_account(
     institution: str | None = None,
 ) -> Account | None:
     """Match a detected account against active existing Folio accounts using its last-4 digits."""
+    return _match_by_last4([a for a in existing_accounts if a.is_active], mask, inferred_type, raw_type, institution)
+
+
+def match_closed_account(
+    existing_accounts: list[Account],
+    mask: str | None,
+    inferred_type: AccountType,
+    raw_type: str | None = None,
+    institution: str | None = None,
+) -> Account | None:
+    """The same match among closed accounts, for when no open one matches."""
+    return _match_by_last4(
+        [a for a in existing_accounts if not a.is_active], mask, inferred_type, raw_type, institution
+    )
+
+
+def _match_by_last4(
+    candidates: list[Account],
+    mask: str | None,
+    inferred_type: AccountType,
+    raw_type: str | None,
+    institution: str | None,
+) -> Account | None:
     target_last4 = _last4_digits(mask)
     if not target_last4:
         return None
 
-    active = [a for a in existing_accounts if a.is_active]
-    last4_matches = [a for a in active if _last4_digits(a.account_number_mask) == target_last4]
+    last4_matches = [a for a in candidates if _last4_digits(a.account_number_mask) == target_last4]
     if not last4_matches:
         return None
 

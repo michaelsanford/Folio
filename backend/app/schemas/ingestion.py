@@ -39,6 +39,9 @@ class DetectedAccountPreview(BaseModel):
     raw_account_type: str | None = None
     matched_account_id: str | None = None
     matched_account_name: str | None = None
+    # No open account matches, but this closed one does: it can be reopened.
+    closed_account_id: str | None = None
+    closed_account_name: str | None = None
     transaction_count: int = 0
     new_count: int = 0
     duplicates_count: int = 0

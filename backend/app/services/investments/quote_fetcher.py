@@ -17,6 +17,7 @@ import math
 import re
 import threading
 import time
+from collections import defaultdict
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -30,6 +31,7 @@ from sqlalchemy.orm import Session
 from app.core import clock
 from app.core.log_safety import safe
 from app.core.period_lock import PeriodClosedError, closed_through_year
+from app.core.visibility import unrestricted
 from app.models.account import INVESTMENT_ACCOUNT_TYPES, Account
 from app.models.investment import AssetClass, Holding, PriceQuote, QuoteSource, Security
 from app.services.fx import load_rates, record_rate
@@ -124,7 +126,7 @@ def revalue_accounts(
     """
     as_of = _past_day(db, as_of)
     past = as_of is not None
-    query = db.query(Account).filter(Account.type.in_(INVESTMENT_ACCOUNT_TYPES))
+    query = db.query(Account).filter(Account.type.in_(INVESTMENT_ACCOUNT_TYPES), Account.is_active.is_(True))
     if account_ids is not None:
         query = query.filter(Account.id.in_(account_ids))
     accounts = query.all()
@@ -580,6 +582,14 @@ def update_quotes_for_securities(
         clean = [s.strip().upper() for s in symbols if s.strip()]
         query = query.filter(Security.symbol.in_(clean) | Security.quote_symbol.in_(clean))
     securities = query.all()
+    # What only closed accounts ever held needs no new price.
+    with unrestricted():
+        held_by = defaultdict(set)
+        for security_id, is_active in db.query(Holding.security_id, Account.is_active).join(
+            Account, Holding.account_id == Account.id
+        ):
+            held_by[security_id].add(is_active)
+    securities = [s for s in securities if held_by.get(s.id) != {False}]
     # Every security is refreshed, but the answer (counts included) leaves out
     # those held only in accounts the viewer can't see.
     hidden_ids = hidden_security_ids(db)

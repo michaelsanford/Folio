@@ -130,6 +130,8 @@ def list_holdings(
     db: Session = Depends(get_db),
 ):
     holdings = holdings_on(load_holdings(db, [account_id] if account_id else None), as_of)
+    if not account_id:
+        holdings = [h for h in holdings if h.account is None or h.account.is_active]
     # One batched price lookup for every position instead of one per holding.
     return [_valuation_to_schema(v) for v in value_holdings(db, holdings, as_of)]
 

@@ -8,6 +8,8 @@ import type { Account, DashboardAnalyticsResponse } from "../../types";
 interface DashboardHeaderProps {
   analytics: DashboardAnalyticsResponse;
   accounts: Account[];
+  /** Includes closed ones, to name them in the change line. */
+  namedAccounts?: Account[];
   hiddenCount: number;
   onHiddenAccountsChange?: (ids: string[]) => void;
 }
@@ -16,6 +18,7 @@ interface DashboardHeaderProps {
 export const DashboardHeader: React.FC<DashboardHeaderProps> = ({
   analytics,
   accounts,
+  namedAccounts = accounts,
   hiddenCount,
   onHiddenAccountsChange,
 }) => {
@@ -56,7 +59,7 @@ export const DashboardHeader: React.FC<DashboardHeaderProps> = ({
       <div className="min-w-0 text-main">
         <div className="text-sm text-sub">Net worth</div>
         <Money value={analytics.current_net_worth} size="hero" className="block mt-1" />
-        {analytics.net_worth_change && <NetWorthChangeLine change={analytics.net_worth_change} accounts={accounts} />}
+        {analytics.net_worth_change && <NetWorthChangeLine change={analytics.net_worth_change} accounts={namedAccounts} />}
         <Figures
           className="mt-2"
           cents={false}
