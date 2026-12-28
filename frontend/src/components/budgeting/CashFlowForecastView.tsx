@@ -5,9 +5,11 @@ import { Money } from "../common/Money";
 import { Stat, Stats } from "../common/Stat";
 import { NumberField } from "../common/NumberField";
 import { useChartTheme } from "../../hooks/useChartTheme";
-import { formatMoney, formatMoneyCompact, formatDate, escapeHtml, joinNaturally, localIsoDate } from "../../utils/format";
-import type { CashFlowForecastResponse } from "../../types";
+import { formatMoney, formatMoneyCompact, formatDate, escapeHtml, joinNaturally, todayIsoDate } from "../../utils/format";
+import type { CashFlowForecastResponse, ForecastEvent, ForecastPreferences } from "../../types";
 import { api, errorMessage } from "../../services/api";
+import { isPayAmount, isPayDate, updateForecastPrefs, useForecastPrefs } from "../../utils/forecastPrefs";
+import { navigate } from "../../utils/route";
 import {
   fieldLabel,
   inputClass as baseInput,
@@ -26,31 +28,42 @@ import {
 const inputClass = `${baseInput} disabled:opacity-50`;
 
 type Forecast = CashFlowForecastResponse;
+type PayCycle = NonNullable<ForecastPreferences["pay_cycle"]>;
 
-const EVENT_LABELS: Record<string, string> = {
+/** Quiet time after the last keystroke before a typed amount is asked about. */
+export const PAY_AMOUNT_DELAY_MS = 400;
+
+const EVENT_LABELS: Record<ForecastEvent["event_type"], string> = {
   INCOME: "Income",
   MORTGAGE: "Mortgage",
   LOAN: "Loan",
+  BILL: "Bill",
+  CARD: "Card payment",
   EXPENSE: "Expense",
 };
 
 export const CashFlowForecastView: React.FC = () => {
   const chartTheme = useChartTheme();
 
-  const [days, setDays] = useState<number>(60);
-  const [paySchedule, setPaySchedule] = useState<"BI_WEEKLY" | "SEMI_MONTHLY" | "MONTHLY" | "NONE">(
-    "BI_WEEKLY"
-  );
-  // Starts empty: a made-up paycheck would make the forecast look like the person's own.
-  const [expectedPaycheck, setExpectedPaycheck] = useState<number | null>(null);
-  const [nextPayDate, setNextPayDate] = useState<string>(() => {
-    // Default next pay date to upcoming Friday
-    const d = new Date();
-    const day = d.getDay();
-    const diff = (5 - day + 7) % 7 || 7;
-    d.setDate(d.getDate() + diff);
-    return localIsoDate(d);
-  });
+  // Only what the person chose is kept; everything else is the server's default.
+  const prefs = useForecastPrefs();
+  const days = prefs.days ?? 60;
+  const paySchedule: PayCycle = prefs.pay_cycle ?? "BI_WEEKLY";
+  const hasPaycheque = paySchedule !== "NONE";
+  const ownAmount = prefs.pay_amount;
+  const savedPayDate = prefs.next_pay_date;
+
+  // The amount asked about trails the typing, so each keystroke isn't a request.
+  const [sentAmount, setSentAmount] = useState(ownAmount);
+  useEffect(() => {
+    if (sentAmount === ownAmount) return;
+    const timer = window.setTimeout(() => setSentAmount(ownAmount), PAY_AMOUNT_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [ownAmount, sentAmount]);
+
+  // What is in a field but can't be saved yet (a zero, a half-typed date).
+  const [unusableAmount, setUnusableAmount] = useState<number | null>(null);
+  const [dateDraft, setDateDraft] = useState<string | null>(null);
 
   const [forecast, setForecast] = useState<Forecast | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -58,8 +71,10 @@ export const CashFlowForecastView: React.FC = () => {
 
   const scheduleId = useId();
   const paycheckId = useId();
+  const paycheckHintId = useId();
   const payDateId = useId();
   const windowLabelId = useId();
+  const paycheckRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const previous = document.title;
@@ -69,16 +84,6 @@ export const CashFlowForecastView: React.FC = () => {
     };
   }, []);
 
-  const hasPaycheck = paySchedule !== "NONE";
-  // What the forecast still needs from the person before it can run.
-  const missingInput = !hasPaycheck
-    ? null
-    : expectedPaycheck === null
-    ? "Enter your expected paycheck to see the forecast."
-    : !nextPayDate
-    ? "Choose your next paycheck date to see the forecast."
-    : null;
-
   const latestRequest = useRef(0);
   const loadForecast = useCallback(async () => {
     const request = ++latestRequest.current;
@@ -87,8 +92,8 @@ export const CashFlowForecastView: React.FC = () => {
       const data = await api.getCashFlowForecast({
         days,
         pay_cycle: paySchedule,
-        pay_amount: hasPaycheck ? expectedPaycheck ?? 0 : 0,
-        next_pay_date: hasPaycheck ? nextPayDate : undefined,
+        pay_amount: hasPaycheque ? sentAmount : undefined,
+        next_pay_date: hasPaycheque ? savedPayDate : undefined,
       });
       if (request !== latestRequest.current) return;
       setForecast(data);
@@ -99,19 +104,35 @@ export const CashFlowForecastView: React.FC = () => {
     } finally {
       if (request === latestRequest.current) setIsLoading(false);
     }
-  }, [days, paySchedule, hasPaycheck, expectedPaycheck, nextPayDate]);
+  }, [days, paySchedule, hasPaycheque, sentAmount, savedPayDate]);
 
   useEffect(() => {
-    if (missingInput) {
-      // Wait for the missing value; drop any answer still on its way.
-      latestRequest.current++;
-      setForecast(null);
-      setError(null);
-      setIsLoading(false);
-      return;
-    }
     loadForecast();
-  }, [loadForecast, missingInput]);
+  }, [loadForecast]);
+
+  // A saved payday that has passed still counts from there; show the coming one.
+  const shownPayDate =
+    savedPayDate && savedPayDate >= todayIsoDate() ? savedPayDate : forecast?.next_pay_date ?? "";
+
+  const months = forecast?.averaged_months;
+  let paycheckHint: string | null = null;
+  if (hasPaycheque && ownAmount === undefined && unusableAmount === null && forecast) {
+    if (months === 0) {
+      paycheckHint =
+        "Pay can't be estimated until there is a complete month of transactions. Enter your own to include it.";
+    } else if (forecast.pay_is_estimate && forecast.pay_amount !== undefined) {
+      const span = months === 1 ? "month" : `${months} months`;
+      paycheckHint = `Estimated from your last ${span}: ${formatMoney(forecast.pay_amount)}. Enter your own to replace it.`;
+    }
+  }
+
+  const takeEstimate = () => {
+    setUnusableAmount(null);
+    setSentAmount(undefined);
+    updateForecastPrefs({ pay_amount: undefined });
+    // The button goes away: leave focus on the field it emptied.
+    paycheckRef.current?.querySelector("input")?.focus();
+  };
 
   const endingCash = forecast?.points.at(-1)?.projected_balance ?? forecast?.starting_balance ?? 0;
 
@@ -127,6 +148,9 @@ export const CashFlowForecastView: React.FC = () => {
   }, [forecast]);
   const unconverted = forecast?.unconverted_currencies ?? [];
   const loansLeftOut = forecast?.loans_not_included ?? [];
+  const cardsAtMonthEnd = forecast?.cards_without_due_day ?? [];
+  const dailySpending = forecast?.daily_spending ?? 0;
+  const paysCards = forecast?.events.some((ev) => ev.event_type === "CARD") ?? false;
 
   // ECharts line chart configuration
   const chartOptions = useMemo(() => {
@@ -233,7 +257,7 @@ export const CashFlowForecastView: React.FC = () => {
           <div className="min-w-0">
             <h1 className={sectionTitle}>Cash flow</h1>
             <p className={sectionSub}>
-              Projected cash from your pay schedule and scheduled loan payments
+              Projected cash from your pay, bills, loan and card payments, and everyday spending
             </p>
           </div>
 
@@ -246,7 +270,7 @@ export const CashFlowForecastView: React.FC = () => {
                 <button
                   key={d}
                   type="button"
-                  onClick={() => setDays(d)}
+                  onClick={() => updateForecastPrefs({ days: d as ForecastPreferences["days"] })}
                   aria-pressed={days === d}
                   className={segmentButton(days === d)}
                 >
@@ -266,45 +290,61 @@ export const CashFlowForecastView: React.FC = () => {
             <select
               id={scheduleId}
               value={paySchedule}
-              onChange={(e) =>
-                setPaySchedule(
-                  e.target.value as "BI_WEEKLY" | "SEMI_MONTHLY" | "MONTHLY" | "NONE"
-                )
-              }
+              onChange={(e) => updateForecastPrefs({ pay_cycle: e.target.value as PayCycle })}
               className={inputClass}
             >
               <option value="BI_WEEKLY">Bi-weekly (26 pay periods a year)</option>
               <option value="SEMI_MONTHLY">Semi-monthly (15th and month-end)</option>
-              <option value="MONTHLY">Monthly (1st of the month)</option>
-              <option value="NONE">No paycheck</option>
+              <option value="MONTHLY">Monthly</option>
+              <option value="NONE">No paycheque</option>
             </select>
           </div>
 
-          <div className="min-w-0">
+          <div ref={paycheckRef} className="min-w-0">
             <label htmlFor={paycheckId} className={fieldLabel}>
-              Expected net paycheck
+              Expected net paycheque
             </label>
             <NumberField
               id={paycheckId}
               step="50"
               min="0"
-              value={expectedPaycheck}
-              disabled={paySchedule === "NONE"}
-              onValueChange={setExpectedPaycheck}
+              value={unusableAmount ?? ownAmount ?? null}
+              disabled={!hasPaycheque}
+              aria-describedby={paycheckHint ? paycheckHintId : undefined}
+              onValueChange={(v) => {
+                setUnusableAmount(v === null || isPayAmount(v) ? null : v);
+                updateForecastPrefs({ pay_amount: isPayAmount(v) ? v : undefined });
+              }}
               className={`${inputClass} tabular-nums`}
             />
+            {paycheckHint && (
+              <p id={paycheckHintId} className="mt-1 text-sm text-sub break-words">
+                {paycheckHint}
+              </p>
+            )}
+            {hasPaycheque && ownAmount !== undefined && (
+              <button type="button" onClick={takeEstimate} className={`${secondaryButton} mt-1`}>
+                Use the estimate
+              </button>
+            )}
           </div>
 
           <div className="min-w-0">
             <label htmlFor={payDateId} className={fieldLabel}>
-              Next paycheck date
+              Next paycheque date
             </label>
             <input
               id={payDateId}
               type="date"
-              value={nextPayDate}
-              disabled={paySchedule === "NONE"}
-              onChange={(e) => setNextPayDate(e.target.value)}
+              value={dateDraft ?? shownPayDate}
+              disabled={!hasPaycheque}
+              onChange={(e) => {
+                const value = e.target.value;
+                setDateDraft(value);
+                // Emptied goes back to the default; a half-typed year is not saved.
+                if (value === "" || isPayDate(value)) updateForecastPrefs({ next_pay_date: value || undefined });
+              }}
+              onBlur={() => setDateDraft(null)}
               className={`${inputClass} tabular-nums`}
             />
           </div>
@@ -336,7 +376,24 @@ export const CashFlowForecastView: React.FC = () => {
           out. Check the rate, payment and dates on the Loans page.
         </p>
       )}
-      {forecast?.averaged_months === 0 && (
+      {cardsAtMonthEnd.length > 0 && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <p role="status" className="min-w-0 text-sm text-sub break-words">
+            Paid at month end here: {joinNaturally(cardsAtMonthEnd)}. Set a payment due day on the Accounts page to
+            place {cardsAtMonthEnd.length === 1 ? "it" : "them"} correctly.
+          </p>
+          <button type="button" onClick={() => navigate("accounts")} className={secondaryButton}>
+            Open Accounts
+          </button>
+        </div>
+      )}
+      {dailySpending > 0 && (
+        <p className="text-sm text-sub break-words">
+          Everyday spending is estimated at {formatMoney(dailySpending)} a day. Bills and loans listed below are not
+          part of it.
+        </p>
+      )}
+      {months === 0 && (
         <p role="status" className="text-sm text-sub break-words">
           Everyday spending is not included yet: it needs at least one complete month of transactions.
         </p>
@@ -413,15 +470,11 @@ export const CashFlowForecastView: React.FC = () => {
                 Accounts page and it will appear here.
               </p>
             </div>
-          ) : error ? null : (
-            <div role="status" className={`flex items-center justify-center h-72 px-4 text-center break-words ${loneText}`}>
-              {missingInput ?? "No forecast yet"}
-            </div>
-          )}
+          ) : null}
         </div>
       </section>
 
-      {/* Scheduled amortization and payroll events */}
+      {/* Paydays and scheduled payments */}
       {forecast && forecast.events.length > 0 && (
         <section className={section}>
           <div className={sectionHeader}>
@@ -429,7 +482,12 @@ export const CashFlowForecastView: React.FC = () => {
               Upcoming scheduled events{" "}
               <span className="tabular-nums text-base font-normal text-sub">{forecast.events.length}</span>
             </h2>
-            <p className={sectionSub}>Loan payments and paydays</p>
+            <p className={sectionSub}>Paydays, bills, loan and card payments</p>
+            {paysCards && (
+              <p className="mt-1 text-sm text-sub break-words">
+                Each card's whole balance is assumed to be paid on its due date.
+              </p>
+            )}
           </div>
 
           {/* Mobile list (< md) */}
@@ -477,7 +535,7 @@ export const CashFlowForecastView: React.FC = () => {
               <thead>
                 <tr className="border-y border-subtle text-sm text-sub">
                   <th className="h-10 pr-3 w-28 font-normal">Date</th>
-                  <th className="h-10 px-3 w-28 font-normal">Type</th>
+                  <th className="h-10 px-3 w-40 font-normal">Type</th>
                   <th className="h-10 px-3 font-normal">Description</th>
                   <th className="hidden lg:table-cell h-10 px-3 w-[22%] font-normal">Account</th>
                   <th className="h-10 pl-3 w-32 font-normal text-right">Cash impact</th>

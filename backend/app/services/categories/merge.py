@@ -1,8 +1,8 @@
 """Merging one category into another, and counting what a category is used by.
 
 Everything a category is referenced by: transaction splits, categorization
-rules, budget lines (each a foreign key) and goals' comma-separated excluded
-categories.
+rules, budget lines, saved bills (each a foreign key) and goals' comma-separated
+excluded categories.
 
 A merge reaches the whole household (``unrestricted``), rows in accounts the
 person cannot see included. The counts shown to them do not: comparing a
@@ -44,6 +44,7 @@ class CategoryUsage:
     categorization_rules: int
     budget_lines: int
     goals: int
+    bills: int
     # The latest closed year, when a transaction in a closed year uses it.
     blocked_by_closed_year: int | None
 
@@ -99,6 +100,9 @@ def category_usage(db: Session, category_id: str) -> CategoryUsage:
             select(func.count(BudgetItem.id)).where(BudgetItem.category_id == category_id)
         ),
         goals=len(goals_excluding(db, category_id)),
+        bills=db.scalar(
+            select(func.count(RecurringItem.id)).where(RecurringItem.category_id == category_id)
+        ),
         blocked_by_closed_year=closed_year_using(db, category_id),
     )
 

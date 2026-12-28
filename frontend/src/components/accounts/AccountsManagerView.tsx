@@ -77,6 +77,7 @@ interface AccountForm {
   visibility: AccountVisibility;
   current_balance: number | null;
   credit_limit: number | null;
+  payment_due_day: number | null;
   interest_rate: number | null;
   loan_term_months: number | null;
   loan_original_principal: number | null;
@@ -178,6 +179,7 @@ function emptyForm(type: AccountType): AccountForm {
     visibility: "HOUSEHOLD",
     current_balance: null,
     credit_limit: null,
+    payment_due_day: null,
     interest_rate: null,
     loan_term_months: null,
     loan_original_principal: null,
@@ -339,6 +341,7 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
       visibility: acc.visibility ?? "HOUSEHOLD",
       current_balance: ct?.balance_as_of ?? (acc.current_balance || null),
       credit_limit: acc.credit_limit || null,
+      payment_due_day: acc.payment_due_day ?? null,
       interest_rate: ct?.interest_rate ?? (acc.interest_rate || null),
       loan_term_months: acc.loan_term_months || null,
       loan_original_principal: acc.loan_original_principal || null,
@@ -425,6 +428,7 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
 
     return {
       credit_limit: type === "CREDIT_CARD" ? formData.credit_limit ?? 0 : undefined,
+      payment_due_day: type === "CREDIT_CARD" ? formData.payment_due_day : undefined,
       interest_rate: loan ? formData.interest_rate ?? 0 : undefined,
       // A revolving line has no term, original principal or fixed payment: clear them.
       loan_term_months: revolving ? null : loan ? (effectiveAmort ?? 0) : undefined,
@@ -452,9 +456,15 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
     };
   };
 
+  const dueDay = formData.payment_due_day;
+  const dueDayError =
+    formData.type === "CREDIT_CARD" && dueDay !== null && !(Number.isInteger(dueDay) && dueDay >= 1 && dueDay <= 31)
+      ? "Enter a whole number from 1 to 31."
+      : undefined;
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (saving) return;
+    if (saving || dueDayError) return;
     const balance = formData.current_balance ?? 0;
     const anchorChanged =
       (initialForm.current.current_balance ?? 0) !== balance ||
@@ -1145,6 +1155,26 @@ export const AccountsManagerView: React.FC<AccountsManagerViewProps> = ({
                     onValueChange={(v) => setFormData({ ...formData, credit_limit: v })}
                     className={`${inputClass} tabular-nums`}
                   />
+                </div>
+              )}
+
+              {formData.type === "CREDIT_CARD" && (
+                <div>
+                  <label htmlFor="acc-payment-due-day" className={fieldLabel}>Payment due day (optional)</label>
+                  <NumberField
+                    id="acc-payment-due-day"
+                    step="1"
+                    min="1"
+                    max="31"
+                    value={formData.payment_due_day}
+                    onValueChange={(v) => setFormData({ ...formData, payment_due_day: v })}
+                    error={dueDayError}
+                    aria-describedby="acc-payment-due-day-hint"
+                    className={`${inputClass} tabular-nums`}
+                  />
+                  <p id="acc-payment-due-day-hint" className="text-xs text-sub mt-1 break-words">
+                    Day of the month your card payment is due. Used in the cash flow forecast.
+                  </p>
                 </div>
               )}
 

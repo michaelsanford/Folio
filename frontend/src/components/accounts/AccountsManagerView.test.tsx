@@ -755,3 +755,60 @@ describe("AccountsManagerView saving and currencies", () => {
     expect(screen.getByText("Not included: balances in EUR (no exchange rate yet).")).toBeDefined();
   });
 });
+
+describe("AccountsManagerView payment due day", () => {
+  const visa: Account = {
+    id: "visa",
+    name: "Visa Infinite",
+    type: "CREDIT_CARD",
+    currency: "CAD",
+    current_balance: 3200,
+    payment_due_day: 21,
+    is_active: true,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+  };
+  const field = () => screen.getByLabelText("Payment due day (optional)") as HTMLInputElement;
+  const sent = () => vi.mocked(api.updateAccount).mock.calls[0][1];
+
+  afterEach(() => vi.mocked(api.updateAccount).mockClear());
+
+  it("shows the saved day with its helper and saves a new one", async () => {
+    openEdit(visa);
+    expect(field().value).toBe("21");
+    const described = field().getAttribute("aria-describedby")!;
+    expect(document.getElementById(described)!.textContent).toBe(
+      "Day of the month your card payment is due. Used in the cash flow forecast."
+    );
+    fireEvent.change(field(), { target: { value: "5" } });
+    submitForm();
+    await waitFor(() => expect(api.updateAccount).toHaveBeenCalled());
+    expect(sent().payment_due_day).toBe(5);
+  });
+
+  it("sends null when cleared", async () => {
+    openEdit(visa);
+    fireEvent.change(field(), { target: { value: "" } });
+    submitForm();
+    await waitFor(() => expect(api.updateAccount).toHaveBeenCalled());
+    expect(sent().payment_due_day).toBeNull();
+  });
+
+  it("does not save a day that is not a whole number from 1 to 31", () => {
+    openEdit(visa);
+    for (const value of ["0", "32", "1.5"]) {
+      fireEvent.change(field(), { target: { value } });
+      expect(screen.getByText("Enter a whole number from 1 to 31.")).toBeDefined();
+      submitForm();
+    }
+    expect(api.updateAccount).not.toHaveBeenCalled();
+  });
+
+  it("is absent and not sent for other account types", async () => {
+    openEdit(mockAccounts[1]);
+    expect(screen.queryByLabelText("Payment due day (optional)")).toBeNull();
+    submitForm();
+    await waitFor(() => expect(api.updateAccount).toHaveBeenCalled());
+    expect(sent().payment_due_day).toBeUndefined();
+  });
+});

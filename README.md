@@ -230,9 +230,17 @@ Folio provides statutory tracking for Canadian tax-advantaged accounts:
 - **Planned** is the sum of the category targets.
 - **Status of each category**: *Over limit* past its target plus anything rolled over, *On target* when spending matches that to the cent, *Near limit* from 80% used only while spending is ahead of the share of the month gone, *No target* for spending without one, *Unspent*, and otherwise *On track*.
 
+- **Bills** (**Budget > Bills**): recurring charges, weekly to yearly, with their next date, yearly cost and price increases.
+  - Found in the last 13 months of transactions (about two years for yearly bills) from the payee, regular dates and steady amounts; bills that vary, such as hydro, show a typical amount. Weekly to quarterly bills need three charges, twice-yearly and yearly ones two. Transfers, income, and habits such as groceries, restaurants, shopping and fuel are never suggested.
+  - Confirm a bill, mark it *Not a bill*, or add one by hand. Found bills count in the totals and the forecast until dismissed. A bill whose charges have stopped is set apart and no longer counted.
+  - A bill entered by hand takes over past charges at about its price near its dates, so they aren't counted as everyday spending too.
+  - Bills on accounts someone keeps private or shares as totals only appear to nobody else.
+
 - **30/60/90-Day Cash Flow Trajectory Simulation**:
   - Dynamic forward-looking trajectory modeling Canadian 26-pay-period bi-weekly, semi-monthly, and monthly payroll cycles alongside debt and mortgage amortization schedules.
-  - Everyday spending is the average of up to the last three complete months. Loan payments come from their schedules and are not counted twice; a loan whose payments can't be worked out is named instead of silently left out.
+  - Pay starts as an estimate from past months, labelled as one, until you enter your own. Your choices are remembered with your profile.
+  - Bills land on their dates. Each credit card's whole balance is paid on its *Payment due day* (set on the account), or at month end if there is none, and the page says which cards that affects.
+  - Everyday spending is the average of up to the last three complete months, without the bills and loan payments listed. Loan payments come from their schedules and are not counted twice, even when they also look like a bill; a loan whose payments can't be worked out is named instead of silently left out.
   - Real-time zero-liquidity floor detection and advance cash deficit warning alerts.
 
 - **Interactive Sankey Cashflow Diagram**:
@@ -949,7 +957,7 @@ Tools marked ✎ change data: they need the `mcp:write` scope and an owner or me
 - **Transactions**: `search_transactions`, `get_transaction`, `create_transaction` ✎, `update_transaction` ✎, `delete_transaction` ⧉, `batch_categorize_transactions` ✎, `manage_transfer_link` ✎, `import_transactions` ⧉ (up to 500 rows; skips what is already imported), `list_tags`. The transaction tools understand tags. Receipts can't be read or uploaded over MCP.
 - **Categories**: `list_categories`, `create_category` ✎, `update_category` ✎, `delete_category` ⧉, `merge_categories` ⧉
 - **Classification**: `list_categorization_rules`, `upsert_categorization_rule` ✎, `delete_categorization_rule` ⧉, `test_classification`, `auto_classify_uncategorized` ⧉
-- **Budgets**: `get_budget`, `set_budget_item` ✎, `remove_budget_item` ✎, `copy_budget` ✎, `get_cash_flow_forecast`
+- **Budgets**: `get_budget`, `set_budget_item` ✎, `remove_budget_item` ✎, `copy_budget` ✎, `get_cash_flow_forecast`, `list_bills`, `manage_bill` ✎
 - **Goals**: `list_goals`, `upsert_goal` ✎, `delete_goal` ⧉, `get_cra_contribution_limits`, `calculate_emergency_fund`
 - **Investments**: `get_investment_portfolio`, `get_investment_performance`, `list_investment_activities`, `record_investment_activity` ✎, `update_investment_activity` ⧉, `delete_investment_activity` ⧉, `upsert_holding` ✎, `delete_holding` ⧉, `refresh_market_quotes` ✎
 

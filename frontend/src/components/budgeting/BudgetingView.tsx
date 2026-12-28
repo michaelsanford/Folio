@@ -22,6 +22,8 @@ import { NumberField } from "../common/NumberField";
 import { useChartTheme } from "../../hooks/useChartTheme";
 import { formatMoney, formatMoneyCompact, formatDate, formatPercent, getDateLocale, escapeHtml, joinNaturally } from "../../utils/format";
 import { CashFlowForecastView } from "./CashFlowForecastView";
+import { BillsSection } from "../bills/BillsSection";
+import { setRouteParams, useRoute } from "../../utils/route";
 import type { BudgetItem, Budget, Category, Transaction } from "../../types";
 import { api, errorMessage, reportError } from "../../services/api";
 import { Dialog } from "../common/Dialog";
@@ -64,6 +66,12 @@ interface BudgetingViewProps {
   /** Reload categories after one is created or changed here. */
   onCategoriesModified?: () => void;
 }
+
+const BUDGET_VIEWS = [
+  { id: undefined, label: "Monthly envelopes" },
+  { id: "bills", label: "Bills" },
+  { id: "forecast", label: "Cash flow forecast" },
+] as const;
 
 type FilterStatus = "ALL" | BudgetLineStatus;
 type SortField = "NAME" | "PLANNED" | "ACTUAL" | "REMAINING" | "PERCENT";
@@ -127,10 +135,12 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
   const canEdit = useCanEdit();
   const chartTheme = useChartTheme();
   const isPhone = useIsPhone();
+  const { section: routeSection } = useRoute().params;
+  // No section, or one this page doesn't know, is the envelopes.
+  const activeView = BUDGET_VIEWS.find((view) => view.id === routeSection)?.id;
 
   const [currentDate, setCurrentDate] = useState(new Date());
   const [budget, setBudget] = useState<Budget | null>(null);
-  const [budgetSubTab, setBudgetSubTab] = useState<"ledger" | "forecast">("ledger");
   const [newCatIsRollover, setNewCatIsRollover] = useState(true);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -781,27 +791,24 @@ export const BudgetingView: React.FC<BudgetingViewProps> = ({
 
   return (
     <div className={`max-w-7xl mx-auto pb-12 ${pageStack}`}>
-      {/* View switcher: monthly envelopes vs cash flow forecast */}
+      {/* View switcher, kept in the address so refresh, Back and links work */}
       <div role="group" aria-label="Budget view" className={segmentTrack}>
-        <button
-          type="button"
-          onClick={() => setBudgetSubTab("ledger")}
-          aria-pressed={budgetSubTab === "ledger"}
-          className={segmentButton(budgetSubTab === "ledger")}
-        >
-          Monthly envelopes
-        </button>
-        <button
-          type="button"
-          onClick={() => setBudgetSubTab("forecast")}
-          aria-pressed={budgetSubTab === "forecast"}
-          className={segmentButton(budgetSubTab === "forecast")}
-        >
-          Cash flow forecast
-        </button>
+        {BUDGET_VIEWS.map((view) => (
+          <button
+            key={view.id ?? "envelopes"}
+            type="button"
+            onClick={() => setRouteParams({ section: view.id }, { replace: false })}
+            aria-pressed={activeView === view.id}
+            className={`${segmentButton(activeView === view.id)} h-auto md:h-auto min-h-11 md:min-h-10 py-1 break-words`}
+          >
+            {view.label}
+          </button>
+        ))}
       </div>
 
-      {budgetSubTab === "forecast" ? (
+      {activeView === "bills" ? (
+        <BillsSection categories={categories} />
+      ) : activeView === "forecast" ? (
         <CashFlowForecastView />
       ) : (
         <>

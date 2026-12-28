@@ -59,6 +59,8 @@ from app.api.periods import router as periods_router  # noqa: E402
 from app.api.receipts import router as receipts_router  # noqa: E402
 from app.api.tags import router as tags_router  # noqa: E402
 from app.services.tags import TagError  # noqa: E402
+from app.api.bills import router as bills_router  # noqa: E402
+from app.services.bills.service import BillError  # noqa: E402
 from app.core.period_lock import PeriodClosedError  # noqa: E402 - also registers the lock listener
 from app.core.closed_accounts import CLOSED_CODE, AccountClosedError  # noqa: E402 - also registers its listener
 
@@ -190,6 +192,11 @@ async def handle_account_closed(request: Request, exc: AccountClosedError):
 
 @app.exception_handler(TagError)
 async def handle_tag_error(request: Request, exc: TagError):
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+
+
+@app.exception_handler(BillError)
+async def handle_bill_error(request: Request, exc: BillError):
     return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
 
 
@@ -425,6 +432,7 @@ app.include_router(people_router, prefix=settings.API_V1_STR, dependencies=[Depe
 app.include_router(periods_router, prefix=settings.API_V1_STR, dependencies=[Depends(authorize)])
 app.include_router(tags_router, prefix=settings.API_V1_STR, dependencies=[Depends(authorize)])
 app.include_router(receipts_router, prefix=settings.API_V1_STR, dependencies=[Depends(authorize)])
+app.include_router(bills_router, prefix=settings.API_V1_STR, dependencies=[Depends(authorize)])
 
 # OAuth 2.1 discovery/token/revocation and MCP access API (enabled by default;
 # skipped when FOLIO_MCP_ENABLED=false).

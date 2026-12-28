@@ -1,6 +1,7 @@
 import { setAvatarPref } from "./avatarPref";
 import { setAboutMe } from "./aboutMe";
 import { setHiddenAccounts } from "./dashboardFilter";
+import { setForecastPrefs } from "./forecastPrefs";
 import { setTableColumns } from "./tableColumnsPref";
 
 /**
@@ -13,4 +14,5 @@ export function clearPersonalPrefs(): void {
   setHiddenAccounts([]);
   setTableColumns({});
   setAboutMe({});
+  setForecastPrefs({});
 }

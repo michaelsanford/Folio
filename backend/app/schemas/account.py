@@ -15,6 +15,8 @@ class AccountBase(BaseModel):
     currency: str = Field(settings.DEFAULT_CURRENCY, min_length=3, max_length=3)
     current_balance: float = 0.0
     credit_limit: float | None = None
+    # Credit cards: the day of the month the payment is due.
+    payment_due_day: int | None = Field(None, ge=1, le=31)
     interest_rate: float | None = None
     loan_origination_date: datetime | None = None
     loan_term_months: int | None = None
@@ -55,6 +57,7 @@ class AccountUpdate(BaseModel):
     # As on AccountCreate. Sent alone with an unchanged balance, it re-dates it.
     balance_as_of_date: date | None = None
     credit_limit: float | None = None
+    payment_due_day: int | None = Field(None, ge=1, le=31)
     interest_rate: float | None = None
     loan_origination_date: datetime | None = None
     loan_term_months: int | None = None

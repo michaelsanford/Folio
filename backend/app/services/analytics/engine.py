@@ -4,7 +4,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from dateutil.relativedelta import relativedelta
-from sqlalchemy import func
+from sqlalchemy import func, literal
 from sqlalchemy.orm import Session
 from app.core import clock
 from app.models.account import LIABILITY_TYPES, Account, AccountType
@@ -69,6 +69,7 @@ def average_monthly_cash_flow(
     *,
     exclude_account_ids: Collection[str] = (),
     exclude_expense_slugs: Collection[str] = (),
+    exclude_expense_ids: Collection[str] = (),
 ) -> MonthlyAverage:
     """What a typical month brings in and costs, transfers excluded.
 
@@ -78,15 +79,21 @@ def average_monthly_cash_flow(
     out of the average; with no month at all, everything is zero and
     ``months`` is 0.
 
-    Spending in the categories ``exclude_expense_slugs`` is not counted.
+    Spending in the categories ``exclude_expense_slugs``, and by the transactions
+    ``exclude_expense_ids``, is not counted. Their months still are: a month in
+    which only bills were paid is a month, not a gap.
     """
     end = clock.now_local_naive().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     kind = split_kind_case().label("kind")
     month = func.to_char(Transaction.transaction_date, "YYYY-MM").label("month")
+    left_out = (
+        Transaction.id.in_(list(exclude_expense_ids)) if exclude_expense_ids else literal(False)
+    ).label("left_out")
     query = (
         db.query(
             kind,
             month,
+            left_out,
             Account.currency.label("currency"),
             Category.slug.label("slug"),
             func.sum(TransactionSplit.amount_cents).label("total_cents"),
@@ -103,7 +110,7 @@ def average_monthly_cash_flow(
         query = query.filter(Transaction.account_id.notin_(list(exclude_account_ids)))
     rows = [
         row
-        for row in query.group_by(kind, month, Account.currency, Category.slug).all()
+        for row in query.group_by(kind, month, left_out, Account.currency, Category.slug).all()
         if row.kind != "TRANSFER"
     ]
     counted = len({row.month for row in rows})
@@ -113,7 +120,7 @@ def average_monthly_cash_flow(
         total = household_amount_cents(row.total_cents or 0, row.currency, rates)
         if row.kind == "INCOME":
             income_cents += total
-        elif row.slug not in exclude_expense_slugs:
+        elif not row.left_out and row.slug not in exclude_expense_slugs:
             expenses_cents += -total
     return MonthlyAverage(
         income_cents=round(income_cents / counted) if counted else 0,

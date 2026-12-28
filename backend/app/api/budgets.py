@@ -222,7 +222,7 @@ def get_cash_flow_forecast(
     next_pay_date: date | None = Query(None, description="Next pay date (default upcoming Friday)"),
     db: Session = Depends(get_db),
 ):
-    """Generates day-by-day cash flow forecast considering payroll cycles and loan payments."""
+    """Generates day-by-day cash flow forecast considering payroll cycles, bills, loan and card payments."""
     from app.services.analytics.forecast_engine import project_cash_flow
 
     # The forecast names accounts and payments: detail scope only.

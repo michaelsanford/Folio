@@ -115,7 +115,7 @@ def register_budget_tools(mcp: MCPServer) -> None:
 
     @mcp.tool(
         name="get_cash_flow_forecast",
-        description="Project day-by-day cash flow across 7-180 days including payroll cycles and scheduled loan payments.",
+        description="Project day-by-day cash flow across 7-180 days including payroll cycles, recurring bills, scheduled loan payments and credit card balances. Everyday spending excludes the bills and loans listed. Without pay_amount, pay is estimated (pay_is_estimate).",
         annotations=READ_ONLY,
     )
     def get_cash_flow_forecast(

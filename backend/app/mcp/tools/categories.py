@@ -143,8 +143,8 @@ def register_category_tools(mcp: MCPServer) -> None:
     @mcp.tool(
         name="delete_category",
         description=(
-            "Delete a category: its transactions become uncategorized and its rules and budget lines "
-            "are deleted. Call with confirm=False to preview, show the user the counts, and only call "
+            "Delete a category: its transactions and bills become uncategorized and its rules and "
+            "budget lines are deleted. Call with confirm=False to preview, show the user the counts, and only call "
             "with confirm=True (requires mcp:write) once they agree."
         ),
         annotations=WRITE_DESTRUCTIVE,
@@ -168,7 +168,7 @@ def register_category_tools(mcp: MCPServer) -> None:
     @mcp.tool(
         name="merge_categories",
         description=(
-            "Move a category's transactions, rules, budget lines (same-month amounts are added) and "
+            "Move a category's transactions, rules, bills, budget lines (same-month amounts are added) and "
             "goal exclusions into another of the same type, then delete it. The target keeps its own "
             "is_budgeted and is_rollover; if they differ from the source's, point that out. Call with confirm=False to "
             "preview, show the user the counts, and only call with confirm=True (requires mcp:write) "

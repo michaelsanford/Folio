@@ -76,7 +76,7 @@ class CashFlowForecastEvent(BaseModel):
     date: str
     description: str
     amount: float  # always positive; event_type says which way the cash moves
-    event_type: str  # INCOME, MORTGAGE or LOAN
+    event_type: str  # INCOME, MORTGAGE, LOAN, BILL or CARD
     account_name: str | None = None
 
 
@@ -97,3 +97,11 @@ class CashFlowForecastResponse(BaseModel):
     averaged_months: int = 0
     # Names of loans whose payments could not be computed and are missing here.
     loans_not_included: list[str] = []
+    # The paycheque used, and whether it is an estimate from past months.
+    pay_amount: float = 0.0
+    pay_is_estimate: bool = False
+    next_pay_date: str | None = None
+    # Everyday spending taken off each day, without the bills and loans listed.
+    daily_spending: float = 0.0
+    # Cards with a balance but no payment due day: paid at the month's end here.
+    cards_without_due_day: list[str] = []

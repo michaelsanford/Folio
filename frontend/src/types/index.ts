@@ -48,6 +48,8 @@ export interface Account extends Attributed {
   /** The date the entered balance is for; later transactions move it. */
   balance_anchor_date?: string | null;
   credit_limit?: number;
+  /** Credit cards: day of the month the payment is due (1-31). */
+  payment_due_day?: number | null;
   interest_rate?: number;
   loan_origination_date?: string | null;
   loan_term_months?: number | null;
@@ -212,6 +214,7 @@ export interface CategoryUsage {
   transactions: number;
   categorization_rules: number;
   budget_lines: number;
+  bills: number;
   goals: number;
   blocked_by_closed_year: number | null;
   built_in: boolean;
@@ -1368,7 +1371,7 @@ export interface ForecastEvent {
   date: string;
   amount: number;
   description: string;
-  event_type: "INCOME" | "MORTGAGE" | "LOAN" | "EXPENSE";
+  event_type: "INCOME" | "MORTGAGE" | "LOAN" | "BILL" | "CARD" | "EXPENSE";
   account_name?: string | null;
 }
 
@@ -1396,6 +1399,81 @@ export interface CashFlowForecastResponse {
   averaged_months?: number;
   /** Loans whose payments could not be worked out and are missing here. */
   loans_not_included?: string[];
+  /** The paycheque used, and whether it was estimated from past months. */
+  pay_amount?: number;
+  pay_is_estimate?: boolean;
+  next_pay_date?: string | null;
+  /** Everyday spending taken off each day, without the bills and loans listed. */
+  daily_spending?: number;
+  /** Cards with a balance but no payment due day: paid at month end in the forecast. */
+  cards_without_due_day?: string[];
+}
+
+// ---------------------------------------------------------------- Bills
+
+export type BillCadence =
+  | "WEEKLY"
+  | "BIWEEKLY"
+  | "MONTHLY"
+  | "BIMONTHLY"
+  | "QUARTERLY"
+  | "SEMI_ANNUAL"
+  | "ANNUAL";
+
+/** FOUND: seen in the history, nobody has said anything about it yet. */
+export type BillStatus = "FOUND" | "CONFIRMED" | "DISMISSED" | "MANUAL";
+
+export interface Bill {
+  /** Null until someone confirms or dismisses it. */
+  id: string | null;
+  account_id: string;
+  account_name: string;
+  /** With the account, says which bill this is. */
+  item_key: string;
+  name: string;
+  category_id: string | null;
+  /** What it costs each time, always positive, in `currency`. */
+  amount: number;
+  currency: string;
+  cadence: BillCadence;
+  status: BillStatus;
+  next_date: string | null;
+  last_date: string | null;
+  yearly_cost: number;
+  /** The amount changes from time to time (hydro, for example): `amount` is typical. */
+  amount_varies: boolean;
+  /** Set when the price went up: what it was, and the first charge at the new price. */
+  previous_amount: number | null;
+  increased_on: string | null;
+  /** Expected charges have stopped coming. Not counted in totals or the forecast. */
+  has_stopped: boolean;
+  /** Past charges found. */
+  charge_count: number;
+}
+
+export interface BillsResponse {
+  items: Bill[];
+  /** In the household currency, without dismissed or stopped bills. */
+  monthly_total: number;
+  yearly_total: number;
+  currency: string;
+  unconverted_currencies: string[];
+}
+
+export interface BillInput {
+  account_id: string;
+  name: string;
+  category_id: string | null;
+  amount: number;
+  cadence: BillCadence;
+  next_date: string;
+}
+
+/** What someone says about a bill found in the history. */
+export interface BillDecision {
+  account_id: string;
+  item_key: string;
+  status: "CONFIRMED" | "DISMISSED";
 }
 
 /** Number format as stored server side (snake_case mirror of NumberFormatPrefs). */
@@ -1407,6 +1485,16 @@ export interface NumberFormatPreferences {
   decimal_separator: "." | ",";
   symbol_position: "before" | "after";
   symbol_space: boolean;
+}
+
+/** What the person last chose on the cash flow forecast. */
+export interface ForecastPreferences {
+  days?: 30 | 60 | 90;
+  pay_cycle?: "BI_WEEKLY" | "SEMI_MONTHLY" | "MONTHLY" | "NONE";
+  /** Absent: use the estimate from past months. */
+  pay_amount?: number;
+  /** A payday to count the others from; it may be in the past. */
+  next_pay_date?: string;
 }
 
 /** Appearance settings kept with the user's profile (GET/PUT /me/preferences). */
@@ -1423,6 +1511,7 @@ export interface UiPreferences {
   /** Optional columns and details shown per table (the "Show" chips). */
   table_columns?: Partial<Record<"ledger", string[]>>;
   dashboard_accounts_view?: "chart" | "list";
+  forecast?: ForecastPreferences;
   birth_year?: number;
   /** First three characters of the postal code. */
   postal_prefix?: string;

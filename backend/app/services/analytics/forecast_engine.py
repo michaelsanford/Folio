@@ -15,6 +15,8 @@ from app.services.loans.amortization import (
     generate_amortization_schedule,
     generate_revolving_schedule,
 )
+from app.services.bills.schedule import ForecastBill
+from app.services.bills.service import forecast_bills
 from app.services.fx import household_amount_cents, load_rates, unconverted
 from app.services.analytics.engine import average_monthly_cash_flow
 
@@ -60,6 +62,30 @@ def _month_end(day: date) -> date:
     return _add_months(day, 0, 31)
 
 
+# A bill this close to a scheduled loan payment, in amount and date, is that payment.
+LOAN_MATCH_CENTS = 100
+LOAN_MATCH_DAYS = 3
+
+
+def _card_payment_date(today: date, due_day: int | None) -> date:
+    """The next due day, today included: a payment not yet recorded is still owed.
+    Without one, the end of the month."""
+    if due_day is None:
+        return _month_end(today)
+    this_month = _add_months(today, 0, due_day)
+    return this_month if this_month >= today else _add_months(today, 1, due_day)
+
+
+def _is_loan_payment(bill: ForecastBill, payments: list[tuple[date, int, str]]) -> bool:
+    """Whether the loans' own schedules already hold this bill."""
+    return any(
+        currency == bill.currency
+        and abs(cents + bill.amount_cents) <= LOAN_MATCH_CENTS
+        and abs((day - bill.next_date).days) <= LOAN_MATCH_DAYS
+        for day, cents, currency in payments
+    )
+
+
 def _default_pay_date(today: date, pay_cycle: str) -> date:
     """The next payday when none is given: the 15th or month end if paid twice
     a month, otherwise Friday. Always after today, whose pay is in the balance."""
@@ -97,7 +123,13 @@ def project_cash_flow(
     """
     Simulates day-by-day cash flow for the household over the requested horizon.
     Factors in Canadian bi-weekly or semi-monthly payroll cycles, scheduled mortgage
-    and vehicle loan amortization dates, and everyday spending.
+    and vehicle loan amortization dates, recurring bills, what is owed on credit
+    cards, and everyday spending.
+
+    Nothing may count twice. A bill's past charges, and loan payments, leave the
+    everyday average. A bill that is a scheduled loan's payment is left to the
+    loan. A card's balance is past spending, paid once on its due date; what will
+    be bought on it later is in the average or a bill, on the day it is bought.
 
     Pay (unless given) and everyday spending come from the average of the last
     complete months (``average_monthly_cash_flow``). With no complete month yet
@@ -133,6 +165,9 @@ def project_cash_flow(
     failed_loans: list[str] = []
     scheduled_account_ids: set[str] = set()
     scheduled_slugs: set[str] = set()
+    loan_ledgers: set[str] = set()
+    # What a bill is compared with: every upcoming payment, in the loan's currency.
+    loan_payments: list[tuple[date, int, str]] = []
     for loan in loans:
         revolving = loan.type in REVOLVING_TYPES
         if not revolving and loan.current_balance_cents < 0:
@@ -159,6 +194,8 @@ def project_cash_flow(
         scheduled_slugs.update(LOAN_PAYMENT_SLUGS.get(loan.type, ()))
         if any(row.escrow for _, row in upcoming):
             scheduled_slugs.add(ESCROW_SLUG)
+        loan_ledgers.add(loan.id)
+        loan_payments.extend((day, to_cents(row.total_payment), loan.currency) for day, row in upcoming)
         if not revolving:
             # Payments received and interest charged on the loan's own ledger
             # are the other side of the same payments.
@@ -170,19 +207,58 @@ def project_cash_flow(
                     (loan.name, float(from_cents(payment_cents)), loan.type, row.row_type, row.note)
                 )
 
-    # 3. A typical month, without the loan payments scheduled above
+    # 3. Bills on their dates, except loan payments scheduled above. The past
+    # charges of either kind leave the everyday average below.
+    scheduled_bills: dict[date, list[tuple[ForecastBill, float]]] = {}
+    billed_ids: set[str] = set()
+    bill_currencies: set[str] = set()
+    for bill in forecast_bills(db, today):
+        bill_currencies.add(bill.currency)
+        if unconverted([bill.currency], rates):
+            continue
+        billed_ids |= bill.transaction_ids
+        if (
+            bill.account_id in loan_ledgers
+            or bill.category_slug in scheduled_slugs
+            or _is_loan_payment(bill, loan_payments)
+        ):
+            continue
+        amount = float(from_cents(-household_amount_cents(bill.amount_cents, bill.currency, rates)))
+        for day in bill.dates_through(end_date):
+            scheduled_bills.setdefault(day, []).append((bill, amount))
+
+    # 4. What is owed on cards today, paid once
+    cards = (
+        db.query(Account)
+        .filter(
+            Account.is_active.is_(True),
+            Account.type == AccountType.CREDIT_CARD,
+            Account.current_balance_cents > 0,
+        )
+        .order_by(Account.name, Account.id)
+        .all()
+    )
+    card_payments: dict[date, list[tuple[str, float]]] = {}
+    for card in cards:
+        if not unconverted([card.currency], rates):
+            owed = float(from_cents(household_amount_cents(card.current_balance_cents, card.currency, rates)))
+            card_payments.setdefault(_card_payment_date(today, card.payment_due_day), []).append((card.name, owed))
+
+    # 5. A typical month, without the loan payments and bills scheduled above
     average = average_monthly_cash_flow(
         db,
         rates,
         AVERAGED_MONTHS,
         exclude_account_ids=scheduled_account_ids,
         exclude_expense_slugs=scheduled_slugs,
+        exclude_expense_ids=billed_ids,
     )
 
     # Estimate payroll if not provided ("NONE": no paycheque at all)
+    pay_is_estimate = pay_cycle != "NONE" and (pay_amount is None or pay_amount <= 0)
     if pay_cycle == "NONE":
         pay_amount = 0.0
-    elif pay_amount is None or pay_amount <= 0:
+    elif pay_is_estimate:
         monthly_income = max(0.0, float(from_cents(average.income_cents)))
         if pay_cycle == "BI_WEEKLY":
             pay_amount = round((monthly_income * 12.0) / 26.0, 2)
@@ -191,17 +267,20 @@ def project_cash_flow(
         else:
             pay_amount = round(monthly_income, 2)
 
-    pay_dates = (
-        set()
-        if pay_cycle == "NONE"
-        else _pay_dates(next_pay_date or _default_pay_date(today, pay_cycle), today, end_date, pay_cycle)
-    )
+    pay_dates: set[date] = set()
+    next_payday: date | None = None
+    if pay_cycle != "NONE":
+        first_payday = next_pay_date or _default_pay_date(today, pay_cycle)
+        # Two months hold every cycle's next payday, however short the window.
+        paydays = _pay_dates(first_payday, today, max(end_date, today + timedelta(days=62)), pay_cycle)
+        next_payday = min(paydays, default=first_payday)
+        pay_dates = {day for day in paydays if day <= end_date}
 
-    # 4. Daily baseline non-debt expenses
+    # 6. Daily baseline non-debt expenses
     monthly_expenses = float(from_cents(average.expenses_cents))
     daily_spend = round(monthly_expenses / 30.0, 2) if monthly_expenses > 0 else 0.0
 
-    # 5. Project day-by-day
+    # 7. Project day-by-day
     points: list[CashFlowForecastPoint] = []
     events: list[CashFlowForecastEvent] = []
     lowest_balance = current_running_balance
@@ -243,6 +322,21 @@ def project_cash_flow(
                     )
                 )
 
+        dated = [("BILL", bill.name, bill.account_name, amount) for bill, amount in scheduled_bills.get(current_date, ())]
+        dated += [("CARD", f"{name} balance", name, owed) for name, owed in card_payments.get(current_date, ())]
+        for event_type, description, account_name, amount in dated:
+            daily_outflow += amount
+            notes.append(f"{description}: -${amount:,.2f}")
+            events.append(
+                CashFlowForecastEvent(
+                    date=current_date.isoformat(),
+                    description=description,
+                    amount=amount,
+                    event_type=event_type,
+                    account_name=account_name,
+                )
+            )
+
         # Baseline daily living expense
         if daily_spend > 0:
             daily_outflow += daily_spend
@@ -275,8 +369,17 @@ def project_cash_flow(
         points=points,
         events=events,
         unconverted_currencies=unconverted(
-            [*(a.currency for a in (*liquid_accounts, *loans)), *average.currencies], rates
+            [*(a.currency for a in (*liquid_accounts, *loans, *cards)), *bill_currencies, *average.currencies], rates
         ),
         averaged_months=average.months,
         loans_not_included=sorted(failed_loans),
+        pay_amount=pay_amount,
+        pay_is_estimate=pay_is_estimate,
+        next_pay_date=next_payday.isoformat() if next_payday else None,
+        daily_spending=daily_spend,
+        cards_without_due_day=[
+            card.name
+            for card in cards
+            if card.payment_due_day is None and not unconverted([card.currency], rates)
+        ],
     )

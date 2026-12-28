@@ -28,6 +28,7 @@ const usage: CategoryUsage = {
   transactions: 3,
   categorization_rules: 0,
   budget_lines: 2,
+  bills: 2,
   goals: 0,
   blocked_by_closed_year: null,
   built_in: false,
@@ -103,6 +104,7 @@ describe("Categories section", () => {
     const dialog = screen.getByRole("dialog", { name: "Delete Treats?" });
     await within(dialog).findByText("3 transactions will become uncategorized");
     expect(within(dialog).getByText("2 budget lines will be deleted")).toBeDefined();
+    expect(within(dialog).getByText("2 bills will have no category")).toBeDefined();
     expect(dialog.textContent).not.toMatch(/0 rules|0 goals/);
     expect(dialog.textContent).toContain(NOTE);
     expect(dialog.textContent).toContain("built-in");
@@ -120,6 +122,7 @@ describe("Categories section", () => {
       ...usage,
       transactions: 0,
       budget_lines: 0,
+      bills: 0,
       blocked_by_closed_year: 2024,
     });
     show();
@@ -149,6 +152,7 @@ describe("Categories section", () => {
     await within(dialog).findByText("3 transactions will move to Dining");
     expect(look).toHaveBeenCalledWith("treats", "dining");
     expect(within(dialog).getByText("1 rule will move to Dining")).toBeDefined();
+    expect(within(dialog).getByText("2 bills will move to Dining")).toBeDefined();
     expect(dialog.textContent).toContain("amounts will be added together");
     expect(dialog.textContent).toContain(NOTE);
     expect(merge).not.toHaveBeenCalled();

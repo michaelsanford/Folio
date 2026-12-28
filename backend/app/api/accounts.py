@@ -223,6 +223,8 @@ def create_account(
     members, visibility = _check_ownership(db, actor, None, owner_ids, account_in.visibility)
     # One created closed is opened, then closed like any other, so the same rules apply.
     closed = not data.pop("is_active", True)
+    if data.get("type") != AccountType.CREDIT_CARD:
+        data["payment_due_day"] = None
     account = Account(**data, is_active=True)
     account.owners = members or []
     account.visibility = None if visibility in (None, AccountVisibility.HOUSEHOLD) else visibility.value
@@ -327,6 +329,8 @@ def update_account(
         account.visibility = None if visibility == AccountVisibility.HOUSEHOLD else visibility.value
     for field, value in update_data.items():
         setattr(account, field, value)
+    if account.type != AccountType.CREDIT_CARD:
+        account.payment_due_day = None
 
     reanchor = False
     if (account.type in LIABILITY_TYPES) != was_liability:

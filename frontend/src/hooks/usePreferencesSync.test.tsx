@@ -6,6 +6,8 @@ import { getFormatPrefs, setFormatPrefs, DEFAULT_FORMAT_PREFS } from "../utils/f
 import { getHiddenAccounts, setHiddenAccounts } from "../utils/dashboardFilter";
 import { getAvatarPref, setAvatarPref } from "../utils/avatarPref";
 import { getAboutMe, setAboutMe, updateAboutMe } from "../utils/aboutMe";
+import { getForecastPrefs, setForecastPrefs, updateForecastPrefs } from "../utils/forecastPrefs";
+import { clearPersonalPrefs } from "../utils/personalPrefs";
 import { PREFERENCES_SAVE_DELAY_MS, usePreferencesSync } from "./usePreferencesSync";
 
 const { get, put } = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn() }));
@@ -32,6 +34,7 @@ describe("usePreferencesSync", () => {
     setHiddenAccounts([]);
     setAvatarPref(null);
     setAboutMe({});
+    setForecastPrefs({});
     get.mockReset();
     put.mockReset();
     put.mockResolvedValue({ preferences: {}, updated_at: "2026-11-24T00:00:00Z" });
@@ -226,6 +229,65 @@ describe("usePreferencesSync", () => {
       expect(prefs).not.toHaveProperty("birth_year");
       expect(prefs).not.toHaveProperty("postal_prefix");
     });
+  });
+
+  it("applies the forecast choices from the profile without saving them back", async () => {
+    get.mockResolvedValue({ preferences: {}, updated_at: null });
+    const first = renderSync();
+    await flush();
+    // What this device would save is exactly what the profile then holds.
+    const complete = put.mock.calls.at(-1)![0];
+    first.unmount();
+    put.mockClear();
+
+    const forecast = { days: 90, pay_cycle: "MONTHLY", pay_amount: 2400, next_pay_date: "2026-12-04" };
+    get.mockResolvedValue({ preferences: { ...complete, forecast }, updated_at: "2026-11-24T00:00:00Z" });
+    renderSync();
+    await flush();
+    expect(getForecastPrefs()).toEqual(forecast);
+    await act(async () => vi.advanceTimersByTime(PREFERENCES_SAVE_DELAY_MS * 2));
+    expect(put).not.toHaveBeenCalled();
+  });
+
+  it("saves a forecast choice, and leaves a cleared amount out", async () => {
+    get.mockResolvedValue({
+      preferences: { theme: "nord", forecast: { days: 30, pay_amount: 2400 } },
+      updated_at: "2026-11-24T00:00:00Z",
+    });
+    renderSync();
+    await flush();
+    put.mockClear();
+    act(() => updateForecastPrefs({ pay_amount: undefined }));
+    await act(async () => vi.advanceTimersByTime(PREFERENCES_SAVE_DELAY_MS + 10));
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(put.mock.calls[0][0].forecast).toEqual({ days: 30 });
+  });
+
+  it("never gives the next person the last one's forecast choices", async () => {
+    setForecastPrefs({ pay_amount: 2400 });
+    clearPersonalPrefs();
+    get.mockResolvedValue({ preferences: {}, updated_at: null });
+    renderSync();
+    await flush();
+    expect(getForecastPrefs()).toEqual({});
+    expect(put.mock.calls[0][0]).not.toHaveProperty("forecast");
+  });
+
+  it("drops a forecast copy the profile no longer has, and ignores invalid values", async () => {
+    setForecastPrefs({ pay_amount: 2400 });
+    get.mockResolvedValue({ preferences: { theme: "nord" }, updated_at: "2026-11-24T00:00:00Z" });
+    const first = renderSync();
+    await flush();
+    expect(getForecastPrefs()).toEqual({});
+    first.unmount();
+
+    get.mockResolvedValue({
+      preferences: { theme: "nord", forecast: { days: 45, pay_amount: "lots", pay_cycle: "NONE" } },
+      updated_at: "2026-11-24T00:00:00Z",
+    });
+    renderSync();
+    await flush();
+    expect(getForecastPrefs()).toEqual({ pay_cycle: "NONE" });
   });
 
   it("does nothing while signed out", async () => {

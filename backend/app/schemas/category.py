@@ -64,6 +64,7 @@ class CategoryUsageResponse(BaseModel):
     categorization_rules: int
     budget_lines: int
     goals: int
+    bills: int
     # The latest closed year, when a transaction in a closed year uses it.
     blocked_by_closed_year: int | None
     # A built-in category may be added again, empty, after a restart.

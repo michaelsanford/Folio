@@ -245,6 +245,7 @@ def test_delete_category_preview_never_reveals_hidden_transactions(mcp, db_sessi
         "categorization_rules": 1,
         "budget_lines": 2,
         "goals": 2,
+        "bills": 0,
         "blocked_by_closed_year": None,
         "notes": [HIDDEN_ACCOUNTS_NOTE],
     }
@@ -274,6 +275,7 @@ def test_merge_moves_everything_including_hidden_transactions(mcp, db_session):
         "categorization_rules": 1,
         "budget_lines": 2,
         "goals": 2,
+        "bills": 0,
         "blocked_by_closed_year": None,
         "budget_lines_combined": 1,
         "notes": [HIDDEN_ACCOUNTS_NOTE],

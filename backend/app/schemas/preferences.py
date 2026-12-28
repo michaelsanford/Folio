@@ -1,5 +1,5 @@
 """UI appearance preferences stored per user (GET/PUT /me/preferences)."""
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_serializer, field_validator
@@ -32,6 +32,19 @@ class AvatarPreferences(BaseModel):
     seed: Annotated[str, StringConstraints(pattern=r"^[a-z0-9]{1,16}$")] | None = None
 
 
+class ForecastPreferences(BaseModel):
+    """What the person last chose on the cash flow forecast."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    days: Literal[30, 60, 90] | None = None
+    pay_cycle: Literal["BI_WEEKLY", "SEMI_MONTHLY", "MONTHLY", "NONE"] | None = None
+    # Absent: use the estimate from past months.
+    pay_amount: Annotated[float, Field(gt=0, le=10_000_000, allow_inf_nan=False)] | None = None
+    # A payday to count the others from; it may be in the past.
+    next_pay_date: date | None = None
+
+
 class UiPreferences(BaseModel):
     """Every field is optional; an unset field means "use the app default"."""
 
@@ -61,6 +74,7 @@ class UiPreferences(BaseModel):
         ],
     ] | None = None
     dashboard_accounts_view: Literal["chart", "list"] | None = None
+    forecast: ForecastPreferences | None = None
     # About the person, for the dashboard's comparison with typical families.
     # Only they can read them. The postal code is its first three characters.
     birth_year: Annotated[int, Field(ge=1900, le=2100)] | None = None

@@ -20,6 +20,7 @@ from app.core.db_retry import is_write_conflict
 from app.core.closed_accounts import AccountClosedError
 from app.core.period_lock import PeriodClosedError
 from app.services.tags import TagError
+from app.services.bills.service import BillError
 from app.core.visibility import clear_viewer, set_viewer, totals_scope
 from app.services.mcp.oauth_service import SCOPE_WRITE, McpPrincipal
 
@@ -141,7 +142,7 @@ def run_mcp_tool(fn: Callable[[], T]) -> Any:
         raise ToolError(str(exc)) from exc
     except PeriodClosedError as exc:
         raise ToolError(f"Closed year {exc.year}: {exc}") from exc
-    except TagError as exc:
+    except (TagError, BillError) as exc:
         raise ToolError(str(exc)) from exc
     except AccountClosedError as exc:
         raise ToolError(str(exc)) from exc

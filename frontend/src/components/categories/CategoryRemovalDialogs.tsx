@@ -42,6 +42,7 @@ const deleteLines = (u: CategoryUsage): string[] =>
     u.transactions && `${count(u.transactions, "transaction")} will become uncategorized`,
     u.categorization_rules && `${count(u.categorization_rules, "rule")} will be deleted`,
     u.budget_lines && `${count(u.budget_lines, "budget line")} will be deleted`,
+    u.bills && `${count(u.bills, "bill")} will have no category`,
     u.goals && `${count(u.goals, "goal")} that leave${u.goals === 1 ? "s" : ""} it out will be updated`,
   ].filter(Boolean) as string[];
 
@@ -56,6 +57,7 @@ const mergeLines = (p: CategoryMergePreview, isExpense: boolean): string[] => {
     p.budget_lines && `${count(p.budget_lines, "budget line")} will move to ${into}`,
     p.budget_lines_combined &&
       `In ${count(p.budget_lines_combined, "month")} both have a budget: the amounts will be added together`,
+    p.bills && `${count(p.bills, "bill")} will move to ${into}`,
     p.goals && `${count(p.goals, "goal")} that leave${p.goals === 1 ? "s" : ""} it out will leave out ${into} instead`,
     differs && `${into} keeps its own budget and rollover settings`,
   ].filter(Boolean) as string[];

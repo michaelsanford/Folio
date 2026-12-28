@@ -10,6 +10,7 @@ import { ABOUT_ME_FIELDS, pickAboutMe, setAboutMe, useAboutMe } from "../utils/a
 import { setAvatarPref } from "../utils/avatarPref";
 import { setTableColumns, useTableColumns } from "../utils/tableColumnsPref";
 import { useAvatarPref } from "./useAvatar";
+import { sanitizeForecastPrefs, setForecastPrefs, useForecastPrefs } from "../utils/forecastPrefs";
 import type { NumberFormatPreferences, PreferencesResponse, UiPreferences } from "../types";
 
 /** Quiet time after the last change before it is saved (one save per burst). */
@@ -34,17 +35,24 @@ const fromServerFormat = (p: NumberFormatPreferences): NumberFormatPrefs =>
     symbolSpace: p.symbol_space,
   });
 
-const withoutAboutMe = (prefs: UiPreferences): UiPreferences => {
+/** The fields the profile decides outright: absent there means cleared. */
+const PROFILE_DECIDES = [...ABOUT_ME_FIELDS, "forecast"] as const;
+
+const withoutProfileDecided = (prefs: UiPreferences): UiPreferences => {
   const rest = { ...prefs };
-  for (const field of ABOUT_ME_FIELDS) delete rest[field];
+  for (const field of PROFILE_DECIDES) delete rest[field];
   return rest;
 };
 
+/** As it goes into a save: left out when nothing has been chosen. */
+const forecastField = (forecast: ReturnType<typeof sanitizeForecastPrefs>): UiPreferences =>
+  Object.keys(forecast).length ? { forecast } : {};
+
 /**
  * Keeps appearance settings (theme, colour mode, type style, number format,
- * collapsed sidebar), the avatar, the dashboard's hidden accounts and the
- * columns shown in each table in the signed-in user's profile, so they follow the user
- * to any device or browser.
+ * collapsed sidebar), the avatar, the dashboard's hidden accounts, the
+ * columns shown in each table and the cash flow forecast's choices in the
+ * signed-in user's profile, so they follow the user to any device or browser.
  *
  * localStorage still paints the first frame (the sign-in screen included).
  * Once `enabled` (signed in), the profile copy is fetched and applied; if the
@@ -74,6 +82,7 @@ export function usePreferencesSync(enabled: boolean, initial?: PreferencesRespon
   const avatar = useAvatarPref();
   const tableColumns = useTableColumns();
   const aboutMe = useAboutMe();
+  const forecast = useForecastPrefs();
 
   const current = useMemo<UiPreferences>(
     () => ({
@@ -86,8 +95,9 @@ export function usePreferencesSync(enabled: boolean, initial?: PreferencesRespon
       ...(avatar ? { avatar } : {}),
       ...(Object.keys(tableColumns).length ? { table_columns: tableColumns } : {}),
       ...aboutMe,
+      ...forecastField(forecast),
     }),
-    [theme, mode, typeStyle, format, sidebarCollapsed, hiddenAccounts, avatar, tableColumns, aboutMe]
+    [theme, mode, typeStyle, format, sidebarCollapsed, hiddenAccounts, avatar, tableColumns, aboutMe, forecast]
   );
   const serialized = JSON.stringify(current);
 
@@ -134,10 +144,15 @@ export function usePreferencesSync(enabled: boolean, initial?: PreferencesRespon
         // The profile decides, blanks included: a birth year cleared on another
         // device must not come back from this browser's copy.
         setAboutMe(saved);
+        setForecastPrefs(saved.forecast);
         // What the profile now holds, merged over this device's values: the
         // re-render that applies it is then not mistaken for a new change. Any
         // field the profile lacked differs, and is saved to fill it in.
-        lastSaved.current = JSON.stringify({ ...withoutAboutMe({ ...latest.current.current, ...saved }), ...pickAboutMe(saved) });
+        lastSaved.current = JSON.stringify({
+          ...withoutProfileDecided({ ...latest.current.current, ...saved }),
+          ...pickAboutMe(saved),
+          ...forecastField(sanitizeForecastPrefs(saved.forecast)),
+        });
         loaded.current = true;
       })
       .catch(() => {

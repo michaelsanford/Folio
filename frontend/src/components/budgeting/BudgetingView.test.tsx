@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import React from "react";
 import { BudgetingView } from "./BudgetingView";
 import { ThemeProvider } from "../../context/ThemeContext";
@@ -316,5 +316,55 @@ describe("A month that carries its targets", () => {
     fireEvent.click(screen.getByRole("button", { name: "Previous month" }));
     fireEvent.click(screen.getByRole("button", { name: "Previous month" }));
     expect(screen.getByText("Day 30 of 30 · 100%")).toBeDefined();
+  });
+});
+
+describe("Budget views in the address", () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+    window.history.replaceState(null, "", "/?view=budgeting");
+    mockViewport("desktop");
+    vi.spyOn(api, "getBudget").mockResolvedValue(budget);
+    vi.spyOn(api, "getBills").mockResolvedValue({
+      items: [],
+      monthly_total: 0,
+      yearly_total: 0,
+      currency: "CAD",
+      unconverted_currencies: [],
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    window.history.replaceState(null, "", "/");
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const tab = (name: string) =>
+    within(screen.getByRole("group", { name: "Budget view" })).getByRole("button", { name });
+  const pressed = (name: string) => tab(name).getAttribute("aria-pressed") === "true";
+
+  it("starts on the envelopes and names the section it changes to", async () => {
+    renderView();
+    expect(pressed("Monthly envelopes")).toBe(true);
+    fireEvent.click(tab("Bills"));
+    expect(window.location.search).toBe("?view=budgeting&section=bills");
+    expect(await screen.findByRole("heading", { level: 1, name: "Bills" })).toBeDefined();
+    expect(pressed("Bills")).toBe(true);
+    fireEvent.click(tab("Cash flow forecast"));
+    expect(window.location.search).toBe("?view=budgeting&section=forecast");
+    fireEvent.click(tab("Monthly envelopes"));
+    expect(window.location.search).toBe("?view=budgeting");
+  });
+
+  it("opens the section a link names and follows Back", async () => {
+    window.history.replaceState(null, "", "/?view=budgeting&section=bills");
+    renderView();
+    expect(await screen.findByRole("heading", { level: 1, name: "Bills" })).toBeDefined();
+    act(() => {
+      window.history.replaceState(null, "", "/?view=budgeting");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expect(pressed("Monthly envelopes")).toBe(true);
   });
 });

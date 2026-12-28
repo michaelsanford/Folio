@@ -16,6 +16,7 @@ from app.mcp.prompts import register_prompts
 from app.mcp.resources import register_resources
 from app.mcp.tools.accounts import register_account_tools
 from app.mcp.tools.analysis import register_analysis_tools
+from app.mcp.tools.bills import register_bill_tools
 from app.mcp.tools.budgets import register_budget_tools
 from app.mcp.tools.categories import register_category_tools
 from app.mcp.tools.classification import register_classification_tools
@@ -64,6 +65,7 @@ def create_mcp_server() -> MCPServer:
     register_classification_tools(mcp)
     register_category_tools(mcp)
     register_budget_tools(mcp)
+    register_bill_tools(mcp)
     register_goal_tools(mcp)
     register_investment_tools(mcp)
     register_analysis_tools(mcp)

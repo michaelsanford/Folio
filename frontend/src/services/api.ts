@@ -58,6 +58,10 @@ import type {
   RoomPlan,
   RoomPlanName,
   CashFlowForecastResponse,
+  Bill,
+  BillDecision,
+  BillInput,
+  BillsResponse,
   ClassificationResult,
   ClassificationStatus,
   AutoClassifyResult,
@@ -1096,6 +1100,19 @@ export const api = {
     const qs = q.toString() ? `?${q.toString()}` : "";
     return request<CashFlowForecastResponse>(`/budgets/forecast/cash-flow${qs}`);
   },
+
+  // Bills
+  getBills: () => request<BillsResponse>("/bills"),
+  /** Confirm or dismiss a bill found in the history. */
+  decideBill: (decision: BillDecision) =>
+    request<Bill>("/bills/decisions", { method: "POST", body: JSON.stringify(decision) }),
+  createBill: (bill: BillInput) =>
+    request<Bill>("/bills", { method: "POST", body: JSON.stringify(bill) }),
+  /** Amount and next date can be changed only on a bill entered by hand. */
+  updateBill: (id: string, changes: Partial<Omit<BillInput, "account_id">>) =>
+    request<Bill>(`/bills/${id}`, { method: "PUT", body: JSON.stringify(changes) }),
+  /** Deletes one entered by hand; a found one goes back to undecided. */
+  deleteBill: (id: string) => request<void>(`/bills/${id}`, { method: "DELETE" }),
 
   // Analytics & Dashboard
   /** The household next to typical families. Takes the age group, never the birth year. */

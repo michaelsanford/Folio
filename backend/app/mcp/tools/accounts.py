@@ -89,7 +89,7 @@ def register_account_tools(mcp: MCPServer) -> None:
         description=(
             "Create a new account or update an existing account (omit account_id to create; provide account_id to "
             "update). is_active=false closes the account: its balance must be exactly zero with no open holdings, "
-            "and its history is kept. A closed account's money (transactions, balance, holdings, terms) can't change "
+            "and its history is kept. payment_due_day (1-31, 0 to clear) is for credit cards only. A closed account's money (transactions, balance, holdings, terms) can't change "
             "until is_active=true reopens it. Requires mcp:write."
         ),
         annotations=WRITE_DESTRUCTIVE,
@@ -111,6 +111,7 @@ def register_account_tools(mcp: MCPServer) -> None:
         owner_member_ids: list[str] | None = None,
         visibility: str | None = None,
         notes: str | None = None,
+        payment_due_day: int | None = None,
     ) -> dict[str, Any]:
         def work():
             with mcp_db_session(write=True) as (db, principal):
@@ -140,6 +141,8 @@ def register_account_tools(mcp: MCPServer) -> None:
                     }.items():
                         if v is not None:
                             fields[k] = v
+                    if payment_due_day is not None:
+                        fields["payment_due_day"] = payment_due_day or None
                     return serialize_value(
                         api_update_account(
                             account_id=account_id,
@@ -168,6 +171,7 @@ def register_account_tools(mcp: MCPServer) -> None:
                     owner_member_ids=owner_member_ids,
                     visibility=parsed_vis or AccountVisibility.HOUSEHOLD,
                     notes=notes,
+                    payment_due_day=payment_due_day or None,
                 )
                 return serialize_value(api_create_account(account_in=payload, actor=principal.actor, db=db), schema=AccountResponse)
 

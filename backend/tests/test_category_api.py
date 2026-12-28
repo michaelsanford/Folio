@@ -34,6 +34,7 @@ def test_usage_counts_what_uses_a_category(client, db_session):
         "categorization_rules": 1,
         "budget_lines": 2,
         "goals": 2,
+        "bills": 0,
         "blocked_by_closed_year": None,
         "built_in": False,
         "note": HIDDEN_ACCOUNTS_NOTE,
