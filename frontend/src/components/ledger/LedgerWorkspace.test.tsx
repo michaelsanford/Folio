@@ -120,6 +120,9 @@ afterEach(() => {
   clearSession();
   // The Show choice is remembered per person; start each test from the defaults.
   setTableColumns({});
+  // Filters live in the address, which outlasts a test.
+  sessionStorage.clear();
+  window.history.replaceState(null, "", "/?view=ledger");
 });
 
 describe("An empty ledger", () => {

@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from mcp.server import MCPServer
 from mcp.types import ToolAnnotations
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
 
 from app.api.transactions import (
     batch_categorize as api_batch_categorize,
@@ -15,6 +15,7 @@ from app.api.transactions import (
     get_transaction as api_get_transaction,
     link_transfer_pair as api_link_transfer,
     query_transactions,
+    search_condition,
     unlink_transfer_pair as api_unlink_transfer,
     update_transaction as api_update_transaction,
 )
@@ -130,13 +131,7 @@ def register_transaction_tools(mcp: MCPServer) -> None:
                 if max_amount is not None:
                     sum_q = sum_q.filter(Transaction.amount_cents <= to_cents(max_amount))
                 if search:
-                    sum_q = sum_q.filter(
-                        or_(
-                            Transaction.raw_payee.ilike(f"%{search}%"),
-                            Transaction.normalized_payee.ilike(f"%{search}%"),
-                            Transaction.notes.ilike(f"%{search}%"),
-                        )
-                    )
+                    sum_q = sum_q.filter(search_condition(search))
                 matching_sum_cents = int(sum_q.scalar() or 0)
 
                 items = serialize_value(rows, schema=TransactionResponse)

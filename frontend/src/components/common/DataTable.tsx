@@ -33,6 +33,8 @@ export interface DetailOption {
 
 export interface RowAction<Row> {
   icon: LucideIcon;
+  /** A different icon for some rows. */
+  iconFor?: (row: Row) => LucideIcon;
   label: (row: Row) => string;
   onSelect: (row: Row) => void;
   hidden?: (row: Row) => boolean;
@@ -347,13 +349,14 @@ export function DataTable<Row extends { id: RowId }>({
                       <td className="py-2 pl-3 text-right">
                         <span className="inline-flex gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100">
                           {rowActions
-                            .filter((a) => !a.hidden?.(row))
-                            .map((a) => {
-                              const Icon = a.icon;
+                            // Keyed by position, so a button whose name changes keeps focus.
+                            .map((a, index) => {
+                              if (a.hidden?.(row)) return null;
+                              const Icon = a.iconFor?.(row) ?? a.icon;
                               const name = a.label(row);
                               return (
                                 <button
-                                  key={name}
+                                  key={index}
                                   type="button"
                                   aria-label={name}
                                   title={name}

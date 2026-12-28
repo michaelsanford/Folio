@@ -719,6 +719,9 @@ export const api = {
     is_uncategorized?: boolean;
     min_amount?: number;
     max_amount?: number;
+    /** Amount range by size, whichever the sign. */
+    min_size?: number;
+    max_size?: number;
     sort_by?: string;
     sort_order?: string;
     /** Cancels the request; used to drop stale searches. */
@@ -739,6 +742,8 @@ export const api = {
       query.append("min_amount", params.min_amount.toString());
     if (params?.max_amount !== undefined)
       query.append("max_amount", params.max_amount.toString());
+    if (params?.min_size !== undefined) query.append("min_size", params.min_size.toString());
+    if (params?.max_size !== undefined) query.append("max_size", params.max_size.toString());
     if (params?.sort_by) query.append("sort_by", params.sort_by);
     if (params?.sort_order) query.append("sort_order", params.sort_order);
 
@@ -779,13 +784,14 @@ export const api = {
       body: JSON.stringify(req),
     }),
   linkTransfer: (req: { source_transaction_id: string; target_transaction_id: string }) =>
-    request<{ status: string; transaction1: string; transaction2: string }>(
-      "/transactions/link-transfer",
-      {
-        method: "POST",
-        body: JSON.stringify(req),
-      }
-    ),
+    request<Transaction>("/transactions/link-transfer", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  unlinkTransfer: (id: string) =>
+    request<Transaction>(`/transactions/${id}/transfer-link`, { method: "DELETE" }),
+  getTransferCandidates: (id: string, signal?: AbortSignal) =>
+    request<Transaction[]>(`/transactions/${id}/transfer-candidates`, { signal }),
   bulkDeleteTransactions: (transactionIds: string[]) =>
     request<{ deleted: number }>("/transactions/bulk-delete", {
       method: "POST",

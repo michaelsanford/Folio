@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useId, useMemo, useRef } from "react";
-import { Search, Plus, Split, Trash2, Layers, Sparkles, Pencil, CheckCircle2, Lock } from "lucide-react";
+import { Plus, Split, Trash2, Layers, Sparkles, Pencil, CheckCircle2, Lock, Link2, Unlink } from "lucide-react";
 import type { Account, Category, HouseholdMember, Transaction } from "../../types";
-import { api, ApiError, errorMessage, reportError } from "../../services/api";
+import { api, reportError } from "../../services/api";
 import { onWriteConflict } from "../../services/notifications";
 import { useIsPhone } from "../../hooks/useMediaQuery";
 import {
@@ -31,6 +31,24 @@ import { setShownColumns, useShownColumns } from "../../utils/tableColumnsPref";
 import { useCanEdit, useSession } from "../../hooks/useSession";
 import { attributionLine, getSession, isClosedDate } from "../../utils/session";
 import { ClosedYearsModal } from "./ClosedYearsModal";
+import { InlineError } from "./InlineError";
+import { failureText } from "./failureText";
+import { LedgerFilterBar } from "./LedgerFilterBar";
+import { TransferDialog } from "./TransferDialog";
+import { useLedgerRoute } from "./useLedgerRoute";
+import {
+  JOINT,
+  NO_FILTERS,
+  editStaysInPlace,
+  nextSort,
+  readFilters,
+  readSort,
+  sortParams,
+  toQuery,
+  type SortKey,
+} from "./ledgerFilters";
+
+export { editStaysInPlace, type LedgerFilters } from "./ledgerFilters";
 
 /**
  * What a ledger change touched. "transactions" (the default) means balances and
@@ -50,8 +68,6 @@ interface LedgerWorkspaceProps {
 
 const PAGE_SIZE = 50;
 
-const JOINT = "Joint or unassigned";
-
 /** The date part of an ISO timestamp. */
 const isoDate = (value?: string | null) => value?.split("T")[0] ?? "";
 
@@ -67,18 +83,6 @@ export const signedAmount = (amount: number | null, direction: TxnDirection): nu
   return direction === "expense" ? -size : size;
 };
 
-/** "Couldn't save the transaction." and, when there is one, the server's sentence. */
-const failureText = (lead: string, err: unknown): string =>
-  err instanceof ApiError && err.reported ? lead : `${lead} ${errorMessage(err)}`.trim();
-
-/** An error shown next to the action that failed. */
-const InlineError: React.FC<{ message: string | null }> = ({ message }) =>
-  message ? (
-    <p role="alert" className="p-3 rounded-lg bg-negative-subtle text-sm text-negative break-words">
-      {message}
-    </p>
-  ) : null;
-
 const segmentButton = (on: boolean) =>
   `min-h-11 md:min-h-9 px-4 rounded-md text-base md:text-sm transition-colors cursor-pointer ${
     on ? "bg-surface text-main font-semibold shadow-sm" : "text-sub hover:text-main"
@@ -91,43 +95,6 @@ const bankTextOf = (txn: Transaction) =>
   txn.normalized_payee && txn.normalized_payee !== txn.raw_payee ? txn.raw_payee : null;
 
 const isSplitTxn = (txn: Transaction) => Boolean(txn.splits && txn.splits.length > 1);
-
-/** The list filters a row is shown under. */
-export interface LedgerFilters {
-  categoryId: string;
-  memberId: string;
-  search: string;
-}
-
-/**
- * Whether an edited row can be put back where it was from the server's copy,
- * instead of reloading the page. Only when it surely still matches the filters
- * and keeps its place in the date order: same account, same date and time, and
- * (under a search) the same payee and notes the server searched.
- */
-export const editStaysInPlace = (
-  before: Transaction,
-  after: Transaction | null | undefined,
-  filters: LedgerFilters,
-): after is Transaction => {
-  if (!after || after.id !== before.id) return false;
-  if (after.account_id !== before.account_id) return false;
-  if (after.transaction_date !== before.transaction_date) return false;
-  if (filters.categoryId && !after.splits?.some((s) => s.category_id === filters.categoryId)) return false;
-  if (filters.memberId) {
-    const member = after.assigned_member_id ?? null;
-    if (filters.memberId === "unassigned" ? member !== null : member !== filters.memberId) return false;
-  }
-  if (
-    filters.search &&
-    (after.raw_payee !== before.raw_payee ||
-      (after.normalized_payee ?? null) !== (before.normalized_payee ?? null) ||
-      (after.notes ?? null) !== (before.notes ?? null))
-  ) {
-    return false;
-  }
-  return true;
-};
 
 const LockMark: React.FC = () => (
   <span role="img" aria-label="In a closed year" title="In a closed year" className="inline-flex text-sub">
@@ -145,8 +112,6 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
   const canEdit = useCanEdit();
   const session = useSession();
   const ids = {
-    search: useId(),
-    account: useId(),
     txnForm: useId(),
     splitForm: useId(),
     txnAccount: useId(),
@@ -171,11 +136,13 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
   const canEditRow = (txn: Transaction) => canEdit && !isRowLocked(txn);
   const [isClosedYearsOpen, setIsClosedYearsOpen] = useState(false);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
+  // The address holds the filters and sort; only the page number lives here.
+  const route = useLedgerRoute();
+  const filters = readFilters(route.params);
+  const sort = readSort(route.params);
+  const query = toQuery(filters, sort);
+  const queryKey = JSON.stringify(query);
   const [page, setPage] = useState(1);
-  const [selectedAccountId, setSelectedAccountId] = useState<string>("");
-  const [selectedCategoryId, setSelectedCategoryId] = useState<string>("");
-  const [selectedMemberId, setSelectedMemberId] = useState<string>("");
-  const [searchQuery, setSearchQuery] = useState("");
   // True from the start: the first paint says loading, never "No transactions".
   const [isLoading, setIsLoading] = useState(true);
   const [totalCount, setTotalCount] = useState(0);
@@ -232,6 +199,19 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
     setBulkEditState(on);
     if (!on) setSelectedTxnIds(new Set());
   };
+
+  // New filters or order: back to page 1, and drop a selection that may no
+  // longer be on screen. Adjusted during render, so only one request is made.
+  const [seenQueryKey, setSeenQueryKey] = useState(queryKey);
+  if (queryKey !== seenQueryKey) {
+    setSeenQueryKey(queryKey);
+    setPage(1);
+    setSelectedTxnIds(new Set());
+    setIsLoading(true);
+  }
+
+  // Link or unlink a transfer.
+  const [transferTxn, setTransferTxn] = useState<Transaction | null>(null);
 
   // Split Modal State
   const [splitModalTxn, setSplitModalTxn] = useState<Transaction | null>(null);
@@ -365,10 +345,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
     setIsLoading(true);
     try {
       const resp = await api.getTransactions({
-        account_id: selectedAccountId || undefined,
-        category_id: selectedCategoryId || undefined,
-        assigned_member_id: selectedMemberId || undefined,
-        search: searchQuery || undefined,
+        ...query,
         page,
         page_size: PAGE_SIZE,
         signal: controller.signal,
@@ -392,13 +369,14 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
   const loadTransactionsRef = useRef(loadTransactions);
   loadTransactionsRef.current = loadTransactions;
   useEffect(() => {
-    const handle = window.setTimeout(() => void loadTransactionsRef.current(), searchQuery ? 300 : 0);
+    // A tick later, so changes made together become one request.
+    const handle = window.setTimeout(() => void loadTransactionsRef.current(), 0);
     return () => {
       window.clearTimeout(handle);
       // The filters changed: the in-flight response is already stale.
       loadControllerRef.current?.abort();
     };
-  }, [selectedAccountId, selectedCategoryId, selectedMemberId, searchQuery, page]);
+  }, [queryKey, page]);
 
   // Reload after a write conflict (the server has the newer data) and abort any
   // in-flight request on unmount. The ref keeps the handler on the latest filters.
@@ -413,12 +391,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
   // After an edit: patch the row in place from the server's copy when it keeps
   // its place, otherwise reload the page it may have left or moved within.
   const applyEditedRow = (before: Transaction, after: Transaction | null | undefined) => {
-    const filters = {
-      categoryId: selectedCategoryId,
-      memberId: selectedMemberId,
-      search: searchQuery,
-    };
-    if (!editStaysInPlace(before, after, filters) || !transactions.some((t) => t.id === before.id)) {
+    if (!editStaysInPlace(before, after, filters, sort) || !transactions.some((t) => t.id === before.id)) {
       void loadTransactions();
       return;
     }
@@ -587,7 +560,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
 
   const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
 
-  const hasNoFilters = !searchQuery && !selectedAccountId && !selectedCategoryId && !selectedMemberId;
+  const hasNoFilters = !Object.values(filters).some(Boolean);
   const isLedgerEmpty = totalCount === 0 && hasNoFilters;
 
   const spinner = (
@@ -633,6 +606,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
       key: "date",
       label: "Date",
       nowrap: true,
+      sortable: true,
       render: (txn) => (
         <span className="inline-flex items-center gap-1.5 tabular-nums text-sub">
           {shownDate(txn)}
@@ -649,6 +623,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
     {
       key: "payee",
       label: "Payee",
+      sortable: true,
       render: (txn, shown) => {
         const bank = shown.bank ? bankTextOf(txn) : null;
         return (
@@ -687,6 +662,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
       key: "amount",
       label: "Amount",
       align: "right",
+      sortable: true,
       render: (txn) => <Money value={txn.amount} signed />,
     },
   ];
@@ -702,6 +678,15 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
       icon: Split,
       label: (txn) => `${isSplitTxn(txn) ? "Edit splits for" : "Split"} ${payeeOf(txn)}`,
       onSelect: handleOpenSplitModal,
+      hidden: (txn) => !canEditRow(txn),
+    },
+    {
+      // One action for both, so the button (and focus) survives the change.
+      icon: Link2,
+      iconFor: (txn) => (txn.transfer_transaction_id ? Unlink : Link2),
+      label: (txn) =>
+        txn.transfer_transaction_id ? `Unlink transfer for ${payeeOf(txn)}` : `Link ${payeeOf(txn)} as a transfer`,
+      onSelect: setTransferTxn,
       hidden: (txn) => !canEditRow(txn),
     },
   ];
@@ -765,7 +750,14 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
       )}
     </div>
   ) : (
-    <span className={loneText}>No transactions match these filters</span>
+    <span className="inline-flex flex-col items-center gap-3">
+      <span className={loneText}>No transactions match these filters</span>
+      {!hasNoFilters && (
+        <button type="button" onClick={() => route.commit(NO_FILTERS)} className={secondaryButton}>
+          Clear filters
+        </button>
+      )}
+    </span>
   );
 
   // A reload (page, filter, search) keeps the current rows on screen, dimmed,
@@ -795,83 +787,14 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
 
       {/* Top filter bar */}
       <div className="flex flex-col xl:flex-row xl:items-end justify-between gap-4">
-        {/* Search & filters */}
-        <div className="flex flex-wrap items-end gap-x-4 gap-y-3 flex-1 w-full">
-          <div className="flex-1 basis-48 min-w-0">
-            <label htmlFor={ids.search} className={fieldLabel}>
-              Search
-            </label>
-            <div className="relative">
-              <Search
-                className="w-4 h-4 text-sub absolute left-3 top-1/2 -translate-y-1/2"
-                strokeWidth={1.5}
-                aria-hidden="true"
-              />
-              <input
-                id={ids.search}
-                type="text"
-                placeholder="Payees, notes and amounts"
-                aria-label="Search payees, notes and amounts"
-                value={searchQuery}
-                onChange={(e) => {
-                  setSearchQuery(e.target.value);
-                  setPage(1);
-                }}
-                className={`w-full pl-9 ${inputClass}`}
-              />
-            </div>
-          </div>
-
-          <div className="flex-1 basis-40 min-w-0">
-            <label htmlFor={ids.account} className={fieldLabel}>
-              Account
-            </label>
-            <select
-              id={ids.account}
-              value={selectedAccountId}
-              onChange={(e) => {
-                setSelectedAccountId(e.target.value);
-                setPage(1);
-              }}
-              className={inputClass}
-            >
-              <option value="">All accounts</option>
-              {accounts.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <Picker
-            className="flex-1 basis-40"
-            label="Category"
-            options={[{ value: "", label: "All categories" }, ...categoryOptions.filter((o) => o.value)]}
-            value={selectedCategoryId}
-            onChange={(value) => {
-              setSelectedCategoryId(value);
-              setPage(1);
-            }}
-          />
-
-          {householdMembers && householdMembers.length > 0 && (
-            <Picker
-              className="flex-1 basis-40"
-              label="Person"
-              options={[
-                { value: "", label: "All members" },
-                ...memberOptions,
-                { value: "unassigned", label: JOINT },
-              ]}
-              value={selectedMemberId}
-              onChange={(value) => {
-                setSelectedMemberId(value);
-                setPage(1);
-              }}
-            />
-          )}
-        </div>
+        <LedgerFilterBar
+          filters={filters}
+          sort={sort}
+          route={route}
+          accounts={accounts}
+          categoryOptions={categoryOptions.filter((o) => o.value)}
+          householdMembers={householdMembers}
+        />
 
         {/* Action buttons */}
         <div className="flex flex-wrap items-center justify-end gap-2 w-full xl:w-auto xl:shrink-0">
@@ -1017,6 +940,9 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
               };
             }}
             emptyMessage={emptyState}
+            sortKey={sort.key}
+            sortDirection={sort.order}
+            onSortChange={(key) => route.commit(sortParams(nextSort(sort, key as SortKey)))}
           />
         )}
 
@@ -1308,6 +1234,11 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
                     icon: Split,
                     onSelect: () => handleOpenSplitModal(sheetTxn),
                   },
+                  {
+                    label: sheetTxn.transfer_transaction_id ? "Unlink transfer" : "Link as transfer",
+                    icon: sheetTxn.transfer_transaction_id ? Unlink : Link2,
+                    onSelect: () => setTransferTxn(sheetTxn),
+                  },
                 ]
               : []
           }
@@ -1330,6 +1261,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
                   ))}
                 </span>,
               ],
+              !!sheetTxn.transfer_transaction_id && ["Transfer", "Linked to another account"],
               isRowLocked(sheetTxn) && ["Status", "In a closed year"],
             ]}
           />
@@ -1346,6 +1278,20 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
             </div>
           )}
         </ActionSheet>
+      )}
+
+      {transferTxn && (
+        <TransferDialog
+          txn={transferTxn}
+          accountName={accountName}
+          onClose={() => setTransferTxn(null)}
+          onDone={() => {
+            setTransferTxn(null);
+            // The filters may have changed since this render.
+            void loadTransactionsRef.current();
+            onDataModified();
+          }}
+        />
       )}
 
       {isClosedYearsOpen && (

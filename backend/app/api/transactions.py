@@ -1,6 +1,6 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, time
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import asc, desc, func, or_, select
@@ -20,6 +20,7 @@ from app.schemas.transaction import (
     TransferLinkRequest,
 )
 from app.services.ledger import transactions as ledger
+from app.services.ledger.search import MAX_CENTS, like_pattern, parse_amount_search
 from app.services.ledger.transactions import LedgerError
 
 router = APIRouter(prefix="/transactions", tags=["Transactions"])
@@ -32,7 +33,10 @@ CATEGORIZE_BATCH = 500
 _SORT_COLUMNS = {
     "transaction_date": Transaction.transaction_date,
     "amount": Transaction.amount_cents,
-    "normalized_payee": Transaction.normalized_payee,
+    # The payee as the ledger shows it, ignoring case.
+    "normalized_payee": func.lower(
+        func.coalesce(func.nullif(Transaction.normalized_payee, ""), Transaction.raw_payee)
+    ),
     "raw_payee": Transaction.raw_payee,
 }
 
@@ -57,6 +61,8 @@ def list_transactions(
     is_uncategorized: bool | None = None,
     min_amount: float | None = None,
     max_amount: float | None = None,
+    min_size: float | None = Query(None, ge=0, allow_inf_nan=False),
+    max_size: float | None = Query(None, ge=0, allow_inf_nan=False),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
     sort_by: str = Query("transaction_date", pattern="^(transaction_date|amount|normalized_payee|raw_payee)$"),
@@ -75,6 +81,8 @@ def list_transactions(
         is_uncategorized=is_uncategorized,
         min_amount=min_amount,
         max_amount=max_amount,
+        min_size=min_size,
+        max_size=max_size,
         sort_by=sort_by,
         sort_order=sort_order,
         offset=(page - 1) * page_size,
@@ -87,6 +95,26 @@ def list_transactions(
         page=page,
         page_size=page_size,
     )
+
+
+def search_condition(search: str):
+    """Payee or notes containing the text, or, for an amount, that size in either direction."""
+    pattern = like_pattern(search)
+    matches = [
+        column.ilike(pattern, escape="\\")
+        for column in (Transaction.raw_payee, Transaction.normalized_payee, Transaction.notes)
+    ]
+    cents = parse_amount_search(search)
+    if cents is not None:
+        either = [cents, -cents]
+        matches.append(Transaction.amount_cents.in_(either))
+        # EXISTS for the same reason as the category filter below.
+        matches.append(
+            select(TransactionSplit.id)
+            .where(TransactionSplit.transaction_id == Transaction.id, TransactionSplit.amount_cents.in_(either))
+            .exists()
+        )
+    return or_(*matches)
 
 
 def query_transactions(
@@ -106,6 +134,8 @@ def query_transactions(
     sort_order: str,
     offset: int,
     limit: int,
+    min_size: float | None = None,
+    max_size: float | None = None,
 ) -> tuple[list[Transaction], int]:
     """One slice of the filtered, sorted ledger and the total number of matches."""
     query = (
@@ -125,6 +155,9 @@ def query_transactions(
     if start_date:
         query = query.filter(Transaction.transaction_date >= start_date)
     if end_date:
+        # A bare date arrives as midnight and means the whole of that day.
+        if end_date.time() == time.min:
+            end_date = datetime.combine(end_date.date(), time.max, end_date.tzinfo)
         query = query.filter(Transaction.transaction_date <= end_date)
 
     if category_id:
@@ -158,13 +191,16 @@ def query_transactions(
     if max_amount is not None:
         query = query.filter(Transaction.amount_cents <= to_cents(max_amount))
 
+    # Sizes ignore the sign; capped so a huge number can't overflow the column.
+    if min_size is not None:
+        low = to_cents(min(min_size, MAX_CENTS / 100))
+        query = query.filter(or_(Transaction.amount_cents >= low, Transaction.amount_cents <= -low))
+    if max_size is not None:
+        high = to_cents(min(max_size, MAX_CENTS / 100))
+        query = query.filter(Transaction.amount_cents.between(-high, high))
+
     if search:
-        search_filter = or_(
-            Transaction.raw_payee.ilike(f"%{search}%"),
-            Transaction.normalized_payee.ilike(f"%{search}%"),
-            Transaction.notes.ilike(f"%{search}%"),
-        )
-        query = query.filter(search_filter)
+        query = query.filter(search_condition(search))
 
     total_count = (
         query.enable_eagerloads(False).with_entities(func.count(Transaction.id)).order_by(None).scalar() or 0
@@ -196,6 +232,13 @@ def get_transaction(transaction_id: str, db: Session = Depends(get_db)):
     if not txn:
         raise HTTPException(status_code=404, detail="Transaction not found")
     return txn
+
+
+@router.get("/{transaction_id}/transfer-candidates", response_model=list[TransactionResponse])
+def list_transfer_candidates(transaction_id: str, db: Session = Depends(get_db)):
+    """Transactions that could be the other side of this one, closest date first."""
+    with _ledger_errors():
+        return ledger.transfer_candidates(db, transaction_id)
 
 
 @router.put("/{transaction_id}", response_model=TransactionResponse)

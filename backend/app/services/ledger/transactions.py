@@ -32,7 +32,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from app.core import clock
 from app.core.money import from_cents, to_cents
-from app.core.period_lock import TransferPartnerClosedError, locked_before
+from app.core.period_lock import TransferPartnerClosedError, locked_before, open_period
 from app.core.visibility import unrestricted
 from app.models.account import INVESTMENT_ACCOUNT_TYPES, Account
 from app.models.category import Category
@@ -469,6 +469,43 @@ def _unlink_if_not_offsetting(db: Session, txn: Transaction) -> None:
             return
         _detach_partners(db, [txn])
     txn.transfer_transaction_id = None
+
+
+TRANSFER_CANDIDATE_DAYS = 14
+TRANSFER_CANDIDATE_LIMIT = 20
+
+
+def transfer_candidates(db: Session, transaction_id: str) -> list[Transaction]:
+    """Unlinked, editable transactions that offset this one (see ``_offset``),
+    at most ``TRANSFER_CANDIDATE_DAYS`` days either side, closest date first."""
+    source = _visible_transaction(db, transaction_id)
+    if source is None:
+        raise LedgerError(NOT_FOUND, "Transaction not found")
+    boundary = locked_before(db)
+    if source.amount_cents == 0 or (boundary is not None and source.transaction_date < boundary):
+        return []
+
+    day = source.transaction_date.date()
+    reach = timedelta(days=TRANSFER_CANDIDATE_DAYS)
+    # Visibility-filtered, so a hidden account's rows never appear.
+    found = (
+        db.query(Transaction)
+        .options(selectinload(Transaction.splits))
+        .filter(
+            Transaction.account_id != source.account_id,
+            # As automatic pairing: the same number in another currency is a coincidence.
+            Transaction.currency == source.currency,
+            Transaction.amount_cents == -source.amount_cents,
+            Transaction.transfer_transaction_id.is_(None),
+            Transaction.transaction_date >= datetime.combine(day - reach, time.min),
+            Transaction.transaction_date <= datetime.combine(day + reach, time.max),
+            open_period(db),
+        )
+        .all()
+    )
+    # Few rows share an exact amount within a month, so the order is made here.
+    found.sort(key=lambda t: (abs((t.transaction_date.date() - day).days), t.transaction_date, t.id))
+    return found[:TRANSFER_CANDIDATE_LIMIT]
 
 
 def link_transfer(db: Session, source_id: str, target_id: str) -> Transaction:
