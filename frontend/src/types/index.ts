@@ -1153,6 +1153,8 @@ export type GoalType =
   | "EMERGENCY_FUND"
   | "TFSA_ANNUAL"
   | "FHSA_ANNUAL"
+  | "RRSP_ANNUAL"
+  | "RESP_ANNUAL"
   | "HBP_REPAYMENT"
   | "DEBT_PAYOFF"
   | "NET_WORTH";
@@ -1173,6 +1175,13 @@ export interface Goal extends Attributed {
   linked_account_id?: string | null;
   owner_member_id?: string | null;
   notes?: string | null;
+  /** Contribution goals: whether there was an account to count, and what was counted. */
+  tracks_contributions?: boolean;
+  tracked_year?: number | null;
+  tracked_start?: string | null;
+  tracked_end?: string | null;
+  /** Whose accounts were counted; null for everyone's. */
+  tracked_member_id?: string | null;
   created_at: string;
   updated_at: string;
   linked_account?: Account;
@@ -1219,7 +1228,59 @@ export interface CraLimitInfo {
   owner_member_name?: string | null;
 }
 
+export interface CraRrspInfo {
+  owner_member_id?: string | null;
+  owner_member_name?: string | null;
+  year: number;
+  contributed: number;
+  /** The most new room the year can add for anyone, not this person's room. */
+  dollar_limit?: number | null;
+  window_start: string;
+  window_end: string;
+}
+
+export interface CraRespInfo {
+  account_id: string;
+  account_name: string;
+  owner_member_ids: string[];
+  contributed: number;
+  /** Only what Folio has recorded. */
+  lifetime_contributions: number;
+  lifetime_limit: number;
+  exceeds_lifetime_amount: boolean;
+  estimated_grant: number;
+  more_for_full_grant: number;
+}
+
+export type RoomPlanName = "TFSA" | "FHSA" | "RRSP";
+
+/** Your own room from your CRA notice for a plan. Private to you. */
+export interface RoomPlan {
+  plan: RoomPlanName;
+  year: number;
+  window_start: string;
+  window_end: string;
+  room: number | null;
+  contributed: number;
+  /** Negative when more went in than the room. */
+  remaining: number | null;
+}
+
+export interface MyContributionRoom {
+  /** False until your sign-in is linked to a household member. */
+  linked: boolean;
+  year: number;
+  plans: RoomPlan[];
+  unconverted_currencies?: string[];
+}
+
 export interface CraSummaryResponse {
+  rrsp_year?: number | null;
+  rrsp_annual_limit?: number | null;
+  rrsp_window_start?: string | null;
+  rrsp_window_end?: string | null;
+  rrsp?: CraRrspInfo[];
+  resp?: CraRespInfo[];
   year?: number;
   tax_year: number;
   tfsa_annual_limit: number;

@@ -49,6 +49,14 @@ class GoalResponse(BaseModel):
     linked_account_id: str | None = None
     owner_member_id: str | None = None
     notes: str | None = None
+    # For the contribution goal types: the year counted, its first and last day,
+    # whose accounts (None: everyone's), and whether there was any account to
+    # count. Without one, the amount typed in is shown.
+    tracks_contributions: bool = False
+    tracked_year: int | None = None
+    tracked_start: date | None = None
+    tracked_end: date | None = None
+    tracked_member_id: str | None = None
     created_at: datetime
     updated_at: datetime
     # User keys of who added and last changed it (names: bootstrap ``people``).
@@ -109,6 +117,30 @@ class CraLimitInfo(BaseModel):
     owner_member_name: str | None = None
 
 
+class CraRrspInfo(BaseModel):
+    owner_member_id: str | None = None
+    owner_member_name: str | None = None
+    year: int
+    contributed: float
+    # The most new room the year can add for anyone, not this person's room.
+    dollar_limit: float | None = None
+    window_start: date
+    window_end: date
+
+
+class CraRespInfo(BaseModel):
+    account_id: str
+    account_name: str
+    owner_member_ids: list[str] = []
+    contributed: float
+    # Only what Folio has recorded: others may contribute for the same child.
+    lifetime_contributions: float
+    lifetime_limit: float
+    exceeds_lifetime_amount: bool = False
+    estimated_grant: float
+    more_for_full_grant: float
+
+
 class CraSummaryResponse(BaseModel):
     year: int
     tax_year: int = 2026
@@ -126,3 +158,10 @@ class CraSummaryResponse(BaseModel):
     limits: list[CraLimitInfo] = []
     # Currencies with no stored exchange rate: those contributions are left out.
     unconverted_currencies: list[str] = []
+    rrsp_year: int | None = None
+    rrsp_annual_limit: float | None = None
+    rrsp_window_start: date | None = None
+    rrsp_window_end: date | None = None
+    rrsp: list[CraRrspInfo] = []
+    resp_lifetime_limit: float = 50000.0
+    resp: list[CraRespInfo] = []

@@ -50,6 +50,9 @@ import type {
   Goal,
   EmergencyFundCalcResponse,
   CraSummaryResponse,
+  MyContributionRoom,
+  RoomPlan,
+  RoomPlanName,
   CashFlowForecastResponse,
   ClassificationResult,
   ClassificationStatus,
@@ -611,6 +614,16 @@ export const api = {
       const q = memberId ? `?member_id=${memberId}` : "";
       return request<CraSummaryResponse>(`/goals/cra-limits${q}`);
     },
+  },
+
+  /** Your own room from your CRA notice; the server never takes a member id. */
+  myRoom: {
+    get: (year?: number) =>
+      request<MyContributionRoom>(`/me/contribution-room${year ? `?year=${year}` : ""}`),
+    save: (plan: RoomPlanName, year: number, room: number) =>
+      request<RoomPlan>(`/me/contribution-room/${plan}/${year}`, { method: "PUT", body: JSON.stringify({ room }) }),
+    remove: (plan: RoomPlanName, year: number) =>
+      request<void>(`/me/contribution-room/${plan}/${year}`, { method: "DELETE" }),
   },
 
   // Accounts

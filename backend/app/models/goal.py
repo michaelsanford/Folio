@@ -14,6 +14,8 @@ class GoalType(str, enum.Enum):
     EMERGENCY_FUND = "EMERGENCY_FUND"
     TFSA_ANNUAL = "TFSA_ANNUAL"
     FHSA_ANNUAL = "FHSA_ANNUAL"
+    RRSP_ANNUAL = "RRSP_ANNUAL"
+    RESP_ANNUAL = "RESP_ANNUAL"
     HBP_REPAYMENT = "HBP_REPAYMENT"
     DEBT_PAYOFF = "DEBT_PAYOFF"
     # Follows the household's net worth, as the person looking sees it.

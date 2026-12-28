@@ -44,12 +44,12 @@ def register_prompts(mcp: MCPServer) -> None:
 
     @mcp.prompt(
         name="cra_contribution_check",
-        description="Check TFSA and FHSA room across household members and warn of any over-contribution risk.",
+        description="Check registered plan contributions across household members and warn of any over-contribution risk.",
     )
     def cra_contribution_check(year: int | None = None) -> str:
         yr = f" for tax year {year}" if year else ""
         return (
             f"Use get_cra_contribution_limits{f'(year={year})' if year else '()'} and list_goals to report "
-            f"each household member's TFSA and FHSA contribution room{yr}. "
+            f"each household member's TFSA and FHSA contribution room{yr}, and their RRSP and RESP contributions. "
             "Flag any risk of exceeding CRA annual or lifetime limits."
         )

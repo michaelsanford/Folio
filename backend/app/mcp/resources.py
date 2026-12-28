@@ -75,12 +75,13 @@ def register_resources(mcp: MCPServer) -> None:
     @mcp.resource(
         "folio://cra-limits",
         name="CRA Contribution Limits",
-        description="Canadian TFSA and FHSA statutory contribution limits and room by household member.",
+        description="Canadian TFSA and FHSA limits and room by household member, with RRSP and RESP contributions.",
         mime_type="application/json",
     )
     def resource_cra_limits() -> str:
         def work():
             with mcp_db_session(totals=True) as (db, _principal):
-                return api_get_cra_limits(db=db)
+                # Named: the endpoint's defaults are FastAPI markers, not None.
+                return api_get_cra_limits(year=None, member_id=None, db=db)
 
         return _json_dumps(run_mcp_tool(work))

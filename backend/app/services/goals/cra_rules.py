@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session, aliased, selectinload
 from app.core import clock
 from app.core.category_style import DEFAULT_COLOR
 from app.core.money import from_cents
+from app.core.visibility import visible_account_ids
 from app.models.account import Account, AccountType
 from app.models.category import Category, CategoryType
 from app.models.household import HouseholdMember
@@ -19,6 +20,8 @@ from app.models.investment import InvestmentActivity, InvestmentActivityType
 from app.models.transaction import Transaction, TransactionSplit
 from app.schemas.goal import (
     CraLimitInfo,
+    CraRespInfo,
+    CraRrspInfo,
     CraSummaryResponse,
     EmergencyFundCalcResponse,
     EmergencyFundCategoryBreakdown,
@@ -52,6 +55,58 @@ def tfsa_limit_for(year: int) -> float:
     if year < min(TFSA_ANNUAL_LIMITS):
         return 0.0
     return TFSA_ANNUAL_LIMITS.get(year, TFSA_ANNUAL_LIMITS[max(TFSA_ANNUAL_LIMITS)])
+
+
+# The most new room a year can add. A person's own limit also depends on their
+# earned income and pension, which Folio doesn't know.
+RRSP_DOLLAR_LIMITS = {
+    2020: 27230.0,
+    2021: 27830.0,
+    2022: 29210.0,
+    2023: 30780.0,
+    2024: 31560.0,
+    2025: 32490.0,
+    2026: 33810.0,
+    2027: 35390.0,
+    2028: 36390.0,
+}
+
+# Per child, across all of their RESPs.
+RESP_LIFETIME_LIMIT = 50000.0
+# The basic Canada Education Savings Grant: 20% of the year's contributions.
+CESG_PERCENT = 20
+CESG_ANNUAL_CENTS = 500_00
+
+
+def rrsp_limit_for(year: int) -> float | None:
+    """The RRSP dollar limit of ``year``: unknown before the table starts, the
+    newest published one past its end."""
+    if year < min(RRSP_DOLLAR_LIMITS):
+        return None
+    return RRSP_DOLLAR_LIMITS.get(year, RRSP_DOLLAR_LIMITS[max(RRSP_DOLLAR_LIMITS)])
+
+
+def rrsp_deadline(year: int) -> date:
+    """The last day in ``year`` to contribute for the year before: the 60th day,
+    moved to Monday when it falls on a weekend."""
+    day = date(year, 1, 1) + timedelta(days=59)
+    if day.weekday() >= 5:
+        day += timedelta(days=7 - day.weekday())
+    return day
+
+
+def rrsp_window(year: int) -> tuple[date, date]:
+    """The first and last day whose RRSP contributions count for ``year``."""
+    return rrsp_deadline(year) + timedelta(days=1), rrsp_deadline(year + 1)
+
+
+def rrsp_contribution_year(day: date) -> int:
+    """The year whose window holds ``day``."""
+    return day.year - 1 if day <= rrsp_deadline(day.year) else day.year
+
+
+def plan_window(plan: AccountType, year: int) -> tuple[date, date]:
+    return rrsp_window(year) if plan == AccountType.RRSP else (date(year, 1, 1), date(year, 12, 31))
 
 
 def calculate_emergency_fund(
@@ -167,6 +222,14 @@ _EARNED_IN_ACCOUNT = re.compile(
 _SAME_EVENT = timedelta(days=5)
 
 
+# Government money paid into an RESP, as statements word it: not a contribution.
+_GOVERNMENT_GRANT = re.compile(
+    r"\b(cesg|scee|clb|bec|qesi|iqee|iqée|bctesg|grants?|subventions?|learning bonds?"
+    r"|bons? d(?:['’ ])[ée]tudes?)\b",
+    re.IGNORECASE,
+)
+
+
 @dataclass(frozen=True)
 class _Contribution:
     account_id: str
@@ -174,7 +237,7 @@ class _Contribution:
     cents: int
 
 
-def _contributions(db: Session, account_ids: Collection[str], through: date) -> list[_Contribution]:
+def contributions(db: Session, account_ids: Collection[str], through: date, *, resp: bool = False) -> list[_Contribution]:
     """Money put into these accounts (one person's, all of one type) up to ``through``.
 
     An account is tracked by its transactions, by its investment activity, or
@@ -192,6 +255,9 @@ def _contributions(db: Session, account_ids: Collection[str], through: date) -> 
       like one.
 
     CONTRIBUTION activities with no transaction of their own are added.
+
+    With ``resp``, deposits and activities worded as a government grant are
+    left out.
     """
     ids = list(account_ids)
     last_moment = datetime.combine(through + _SAME_EVENT, time.max)
@@ -226,12 +292,14 @@ def _contributions(db: Session, account_ids: Collection[str], through: date) -> 
     # Recorded activity still to be matched with a transaction, oldest first.
     deposits: dict[tuple[str, int], list[date]] = defaultdict(list)
     earnings: dict[tuple[str, int], list[date]] = defaultdict(list)
-    for account_id, kind, day, cents in (
+    grants: dict[tuple[str, int], list[date]] = defaultdict(list)
+    for account_id, kind, day, cents, notes in (
         db.query(
             InvestmentActivity.account_id,
             InvestmentActivity.type,
             InvestmentActivity.trade_date,
             InvestmentActivity.amount_cents,
+            InvestmentActivity.notes,
         )
         .filter(
             InvestmentActivity.account_id.in_(ids),
@@ -241,7 +309,8 @@ def _contributions(db: Session, account_ids: Collection[str], through: date) -> 
         .order_by(InvestmentActivity.trade_date)
     ):
         if kind == InvestmentActivityType.CONTRIBUTION:
-            deposits[(account_id, cents)].append(day)
+            granted = resp and _GOVERNMENT_GRANT.search(notes or "")
+            (grants if granted else deposits)[(account_id, cents)].append(day)
         elif kind in (InvestmentActivityType.DIVIDEND, InvestmentActivityType.SELL):
             earnings[(account_id, cents)].append(day)
 
@@ -257,6 +326,11 @@ def _contributions(db: Session, account_ids: Collection[str], through: date) -> 
     for splits in by_transaction.values():
         txn = splits[0]
         day = txn.transaction_date.date()
+        if resp and (
+            take(grants, txn.account_id, txn.amount_cents, day) or _GOVERNMENT_GRANT.search(txn.raw_payee or "")
+        ):
+            take(deposits, txn.account_id, txn.amount_cents, day)  # the same money, recorded as an activity
+            continue
         recorded = take(deposits, txn.account_id, txn.amount_cents, day)
         if txn.from_account_id in ids:
             continue
@@ -291,13 +365,110 @@ def _household_dollars(
     )
 
 
+def first_owner(account: Account) -> str | None:
+    """Whose room an account uses: registered accounts are individual."""
+    owner_ids = account.owner_member_ids
+    return owner_ids[0] if owner_ids else None
+
+
+class ContributionBook:
+    """The registered accounts of some plans and what went into them, each
+    loaded once however many goals or cards ask."""
+
+    def __init__(self, db: Session, plans: Collection[AccountType], through: date):
+        self.db = db
+        self.through = through
+        self.accounts = (
+            db.query(Account).options(selectinload(Account.owners)).filter(Account.type.in_(list(plans))).all()
+            if plans
+            else []
+        )
+        self._groups: dict[tuple[AccountType, str | None], list[_Contribution]] = {}
+
+    def of(self, plan: AccountType) -> list[Account]:
+        return [a for a in self.accounts if a.type == plan]
+
+    def _group(self, account: Account) -> tuple[AccountType, str | None]:
+        # Transfers within a group aren't contributions: one person's accounts
+        # of a plan, or any two RESPs.
+        return account.type, None if account.type == AccountType.RESP else first_owner(account)
+
+    def cents(self, accounts: Collection[Account], start: date, end: date, rates: Mapping[str, Decimal]) -> int:
+        """What went into ``accounts`` from ``start`` to ``end``, in household cents."""
+        wanted = {a.id: a.currency for a in accounts}
+        total = 0
+        for group in {self._group(a) for a in accounts}:
+            if group not in self._groups:
+                ids = [a.id for a in self.accounts if self._group(a) == group]
+                self._groups[group] = contributions(self.db, ids, self.through, resp=group[0] == AccountType.RESP)
+            total += sum(
+                household_amount_cents(c.cents, wanted[c.account_id], rates)
+                for c in self._groups[group]
+                if c.account_id in wanted and start <= c.day <= end
+            )
+        return total
+
+
+def _resp_summary(
+    db: Session,
+    year: int,
+    member_id: str | None,
+    rates: Mapping[str, Decimal],
+) -> tuple[list[CraRespInfo], list[str | None]]:
+    """Each RESP the person may see, and the currencies of those listed.
+
+    Rows name an account, so others' "totals only" ones are left out even
+    where sums would count them.
+    """
+    visible = visible_account_ids(db)
+    accounts = [
+        a
+        for a in db.query(Account).options(selectinload(Account.owners)).filter(Account.type == AccountType.RESP).all()
+        if a.id in visible
+    ]
+    if not accounts:
+        return [], []
+    start, end = date(year, 1, 1), date(year, 12, 31)
+    lifetime = contributions(db, [a.id for a in accounts], end, resp=True)
+    by_account: dict[str, list[_Contribution]] = defaultdict(list)
+    for c in lifetime:
+        by_account[c.account_id].append(c)
+    rows: list[CraRespInfo] = []
+    currencies: list[str | None] = []
+    for account in sorted(accounts, key=lambda a: (a.name, a.id)):
+        if member_id and member_id not in account.owner_member_ids:
+            continue
+        this_year = [c for c in by_account[account.id] if c.day >= start]
+        if not this_year and not account.is_active:
+            continue
+        cents = sum(household_amount_cents(c.cents, account.currency, rates) for c in this_year)
+        total = _household_dollars(by_account[account.id], {account.id: account.currency}, rates)
+        currencies.append(account.currency)
+        rows.append(
+            CraRespInfo(
+                account_id=account.id,
+                account_name=account.name,
+                owner_member_ids=account.owner_member_ids,
+                contributed=float(from_cents(cents)),
+                lifetime_contributions=total,
+                lifetime_limit=RESP_LIFETIME_LIMIT,
+                # Not proof of an excess: a family plan has a limit per child.
+                exceeds_lifetime_amount=total > RESP_LIFETIME_LIMIT,
+                estimated_grant=float(from_cents(min(round(cents * CESG_PERCENT / 100), CESG_ANNUAL_CENTS))),
+                more_for_full_grant=float(from_cents(max(0, CESG_ANNUAL_CENTS * 100 // CESG_PERCENT - cents))),
+            )
+        )
+    return rows, currencies
+
+
 def get_cra_contribution_summary(
     db: Session,
     year: int | None = None,
     member_id: str | None = None,
 ) -> CraSummaryResponse:
     """
-    A year's contributions against CRA statutory limits for TFSA and FHSA accounts.
+    A year's contributions against CRA statutory limits for TFSA and FHSA accounts,
+    with what went into RRSPs (over the CRA's window) and RESPs.
 
     Room is personal, so each member's is worked out on its own and the
     household figures are the sums over the members who have such an account.
@@ -312,12 +483,14 @@ def get_cra_contribution_summary(
     year_start = date(target_year, 1, 1)
     year_end = date(target_year, 12, 31)
     tfsa_annual_limit = tfsa_limit_for(target_year)
+    rrsp_year = year or rrsp_contribution_year(clock.today())
+    rrsp_start, rrsp_end = rrsp_window(rrsp_year)
 
     # Closed accounts too: what went into one this year used up room.
     q = (
         db.query(Account)
         .options(selectinload(Account.owners))
-        .filter(Account.type.in_([AccountType.TFSA, AccountType.FHSA]))
+        .filter(Account.type.in_([AccountType.TFSA, AccountType.FHSA, AccountType.RRSP]))
     )
     if member_id:
         q = q.filter(Account.owners.any(HouseholdMember.id == member_id))
@@ -336,16 +509,31 @@ def get_cra_contribution_summary(
         grouped.setdefault(key, []).append(acc)
 
     limits_info: list[CraLimitInfo] = []
+    rrsp_info: list[CraRrspInfo] = []
 
     for (acc_type, owner_id), acc_list in grouped.items():
-        lifetime = _contributions(db, [a.id for a in acc_list], year_end)
-        this_year = [c for c in lifetime if c.day >= year_start]
+        is_rrsp = acc_type == AccountType.RRSP
+        start, end = (rrsp_start, rrsp_end) if is_rrsp else (year_start, year_end)
+        lifetime = contributions(db, [a.id for a in acc_list], end)
+        this_year = [c for c in lifetime if c.day >= start]
         if not this_year and not any(a.is_active for a in acc_list):
             continue
         ytd_dollars = _household_dollars(this_year, currency_of, rates)
         member_name = members[owner_id].name if owner_id and owner_id in members else "Household"
 
-        if acc_type == AccountType.TFSA:
+        if is_rrsp:
+            rrsp_info.append(
+                CraRrspInfo(
+                    owner_member_id=owner_id,
+                    owner_member_name=member_name,
+                    contributed=ytd_dollars,
+                    year=rrsp_year,
+                    dollar_limit=rrsp_limit_for(rrsp_year),
+                    window_start=rrsp_start,
+                    window_end=rrsp_end,
+                )
+            )
+        elif acc_type == AccountType.TFSA:
             limits_info.append(
                 CraLimitInfo(
                     account_type="TFSA",
@@ -391,6 +579,8 @@ def get_cra_contribution_summary(
             annual_limit * len(rows),
         )
 
+    resp_info, resp_currencies = _resp_summary(db, target_year, member_id, rates)
+
     tfsa_contributed, tfsa_remaining, tfsa_total_limit = totals("TFSA", tfsa_annual_limit)
     fhsa_contributed, fhsa_remaining, fhsa_total_limit = totals("FHSA", FHSA_ANNUAL_LIMIT)
 
@@ -408,5 +598,12 @@ def get_cra_contribution_summary(
         fhsa_remaining_room=fhsa_remaining,
         notes=f"{target_year} Canadian Statutory CRA Limits: TFSA ${tfsa_annual_limit:,.0f}/yr; FHSA ${FHSA_ANNUAL_LIMIT:,.0f}/yr.",
         limits=limits_info,
-        unconverted_currencies=unconverted(currency_of.values(), rates),
+        unconverted_currencies=unconverted([*currency_of.values(), *resp_currencies], rates),
+        rrsp_year=rrsp_year,
+        rrsp_annual_limit=rrsp_limit_for(rrsp_year),
+        rrsp_window_start=rrsp_start,
+        rrsp_window_end=rrsp_end,
+        rrsp=rrsp_info,
+        resp_lifetime_limit=RESP_LIFETIME_LIMIT,
+        resp=resp_info,
     )

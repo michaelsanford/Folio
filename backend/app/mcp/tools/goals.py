@@ -29,7 +29,8 @@ def register_goal_tools(mcp: MCPServer) -> None:
         name="list_goals",
         description=(
             "List household savings, net worth, debt payoff, emergency fund, and CRA contribution goals. "
-            "A NET_WORTH goal's effective_current_amount is the household's net worth today."
+            "A NET_WORTH goal's effective_current_amount is the household's net worth today; a TFSA, FHSA, RRSP "
+            "or RESP one's is the year's contributions."
         ),
         annotations=READ_ONLY,
     )
@@ -125,7 +126,12 @@ def register_goal_tools(mcp: MCPServer) -> None:
 
     @mcp.tool(
         name="get_cra_contribution_limits",
-        description="Get Canadian TFSA and FHSA statutory contribution room and utilization per household member.",
+        description=(
+            "Get Canadian TFSA and FHSA statutory contribution room and utilization per household member, "
+            "RRSP contributions per member over the CRA's contribution window, and each RESP's contributions "
+            "with an estimate of the basic grant. Folio doesn't know anyone's personal room here: "
+            "rrsp dollar_limit is only the most anyone can add in new room."
+        ),
         annotations=READ_ONLY,
     )
     def get_cra_contribution_limits(

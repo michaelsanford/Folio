@@ -39,6 +39,7 @@ function paceText(goal: Goal): string | null {
       const amount = wholeMoney(Math.ceil(pace.perMonth));
       if (goal.type === "NET_WORTH") return `Needs to grow by ${amount} a month`;
       if (goal.type === "DEBT_PAYOFF") return `Pay off ${amount} a month to get there`;
+      if (goal.tracks_contributions) return `Contribute ${amount} a month to get there`;
       return `Save ${amount} a month to get there`;
     }
   }
@@ -59,6 +60,7 @@ function coverText(goal: Goal, cashMonths: number | null): string | null {
 const GoalItem: React.FC<{ goal: Goal; cashMonths: number | null }> = ({ goal, cashMonths }) => {
   const progress = Math.min(100, Math.max(0, goal.progress_percentage || 0));
   const details = [
+    goal.tracks_contributions ? `Contributed in ${goal.tracked_year}` : null,
     goal.target_date ? `Target ${formatDate(goal.target_date)}` : null,
     paceText(goal),
     coverText(goal, cashMonths),

@@ -40,6 +40,7 @@ from app.api.auth import router as auth_router  # noqa: E402
 from app.api.accounts import router as accounts_router  # noqa: E402
 from app.api.bootstrap import router as bootstrap_router  # noqa: E402
 from app.api.categories import router as categories_router, seed_default_categories  # noqa: E402
+from app.api.contribution_room import router as contribution_room_router  # noqa: E402
 from app.api.transactions import router as transactions_router  # noqa: E402
 from app.api.rules import router as rules_router, seed_default_rules  # noqa: E402
 from app.api.ingestion import router as ingestion_router  # noqa: E402
@@ -390,6 +391,7 @@ app.include_router(investments_router, prefix=settings.API_V1_STR, dependencies=
 app.include_router(household_router, prefix=settings.API_V1_STR, dependencies=[Depends(authorize)])
 app.include_router(goals_router, prefix=settings.API_V1_STR, dependencies=[Depends(authorize), Depends(totals_view)])
 app.include_router(classification_router, prefix=settings.API_V1_STR, dependencies=[Depends(authorize)])
+app.include_router(contribution_room_router, prefix=settings.API_V1_STR, dependencies=[Depends(authorize)])
 app.include_router(bootstrap_router, prefix=settings.API_V1_STR, dependencies=[Depends(authorize)])
 app.include_router(preferences_router, prefix=settings.API_V1_STR, dependencies=[Depends(authorize)])
 app.include_router(passkeys_router, prefix=settings.API_V1_STR, dependencies=[Depends(authorize)])

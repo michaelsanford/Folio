@@ -613,6 +613,7 @@ function AppContent() {
                   categories={categories}
                   householdMembers={householdMembers}
                   onDataModified={loadAllData}
+                  onManageHousehold={() => setIsHouseholdModalOpen(true)}
                 />
               )}
 

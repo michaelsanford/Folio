@@ -194,8 +194,12 @@ Folio provides statutory tracking for Canadian tax-advantaged accounts:
 - **CRA Statutory Contribution Limits**:
   - **TFSA (Tax-Free Savings Account)**: Tracks the statutory annual limit per tax year ($7,000 for 2026, $7,500 for 2027) with historical room accounting; later years use the newest published limit.
   - **FHSA (First Home Savings Account)**: Tracks the $8,000 annual contribution room and $40,000 lifetime cap.
+  - **RRSP**: Counts each person's contributions over the CRA's window, from the day after one year's 60-day deadline to the next (3 March 2026 to 1 March 2027 for 2026). The year's dollar limit ($33,810 for 2026) is shown as the most anyone can add in new room, not as your room.
+  - **RESP**: Each account shows the year's contributions, the lifetime total Folio has recorded against the $50,000 per child, and an estimate of the basic Canada Education Savings Grant (20%, up to $500 a year). Government grants paid into the plan aren't counted as contributions.
   - Contributions are money put in: buys, sales, dividends, interest and transfers between two of your own accounts of the same kind don't count. For the whole household, the limit is one person's limit times the people with such an account.
   - When someone puts in more than the year's amount, Folio suggests checking their room with the CRA. It calls it an excess only when it is certain (an FHSA over $16,000 in a year or $40,000 in a lifetime), because it doesn't know the room carried forward from earlier years.
+- **Room from your CRA notice**: on the Goals page you can enter your own TFSA, FHSA or RRSP room for a year and see what is left of it. Only you can see it: not other people in the household (owners included), and not connected AI apps. Your sign-in has to be linked to your household member first.
+- **Contribution goals**: a TFSA, FHSA, RRSP or RESP goal follows the contributions of the target date's year (or this year), never an account balance. Room is personal, so all of that person's accounts of the plan count; an RESP goal linked to an account counts that one. A typed amount is used only while there is no account to count. For someone else, only the accounts you can see are counted.
 - **Net worth goals**: a Net worth goal follows the household's whole net worth, whatever the dashboard's account filter hides, with nothing to link or update.
 - **Debt goals**: a debt payoff goal linked to a loan or card shows what has been paid off: the debt to clear, less what is still owed.
 

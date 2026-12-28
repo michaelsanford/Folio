@@ -7,26 +7,28 @@ import {
   Calendar,
   Check,
   CheckCircle2,
-  ArrowRight,
   MoreHorizontal,
 } from "lucide-react";
 import type {
   Goal,
   GoalType,
   Account,
+  AccountType,
   Category,
   HouseholdMember,
   CraSummaryResponse,
   EmergencyFundCalcResponse,
+  RoomPlanName,
 } from "../../types";
 import { api, errorMessage } from "../../services/api";
-import { CRA_URLS } from "../../constants/canadianAccountTypes";
-import { InfoTip } from "../common/InfoTip";
+import { RoomSection } from "./RoomCards";
+import { RoomDialog } from "./RoomDialog";
+import { useMyContributionRoom } from "./useMyContributionRoom";
 import { Money } from "../common/Money";
 import { Figures } from "../common/Figures";
 import { NumberField } from "../common/NumberField";
 import { formatDate, formatMoney, formatPercent, joinNaturally } from "../../utils/format";
-import { useCanEdit } from "../../hooks/useSession";
+import { useCanEdit, useSession } from "../../hooks/useSession";
 import { getSession } from "../../utils/session";
 import { takeNewGoal } from "../../utils/newGoal";
 import { useIsPhone } from "../../hooks/useMediaQuery";
@@ -46,9 +48,6 @@ import {
   pageStack,
   primaryButton,
   secondaryButton,
-  section,
-  sectionHeader,
-  sectionSub,
   sectionTitle,
   segmentButton,
   segmentTrack,
@@ -59,6 +58,8 @@ interface GoalsViewProps {
   categories: Category[];
   householdMembers: HouseholdMember[];
   onDataModified?: () => void;
+  /** Opens the household dialog, where a sign-in is linked to a member. */
+  onManageHousehold?: () => void;
 }
 
 const GOAL_TYPE_META: Record<GoalType, { label: string; color: string; description: string }> = {
@@ -82,6 +83,16 @@ const GOAL_TYPE_META: Record<GoalType, { label: string; color: string; descripti
     color: "#EC4899",
     description: "First Home Savings Account annual room and lifetime ceiling",
   },
+  RRSP_ANNUAL: {
+    label: "RRSP contributions",
+    color: "#6366F1",
+    description: "What goes into your RRSP for a year, over the CRA's contribution window",
+  },
+  RESP_ANNUAL: {
+    label: "RESP contributions",
+    color: "#14B8A6",
+    description: "What goes into an education savings plan in a year, grants not included",
+  },
   HBP_REPAYMENT: {
     label: "Home Buyers' Plan",
     color: "#F59E0B",
@@ -99,136 +110,34 @@ const GOAL_TYPE_META: Record<GoalType, { label: string; color: string; descripti
   },
 };
 
+/** The types whose progress is the year's contributions to a plan. */
+const PLAN_OF: Partial<Record<GoalType, AccountType>> = {
+  TFSA_ANNUAL: "TFSA",
+  FHSA_ANNUAL: "FHSA",
+  RRSP_ANNUAL: "RRSP",
+  RESP_ANNUAL: "RESP",
+};
+
+const textButton =
+  "min-h-11 md:min-h-0 inline-flex items-center font-semibold text-accent-subtle underline underline-offset-4 cursor-pointer";
+
 const btnPrimary = primaryButton;
 const btnSecondary = secondaryButton;
 const inputCls = inputClass;
 const labelCls = `block ${labelText} mb-1`;
 const segment = segmentButton;
 
-interface CraRoomCardProps {
-  title: string;
-  tag: string;
-  infoLabel: string;
-  infoDescription: string;
-  infoUrl: string;
-  infoLinkLabel: string;
-  contributed: number;
-  limit: number;
-  remainingRaw: number | undefined;
-  /** More than this year's amount went in: someone should check their room. */
-  exceeded: boolean;
-  /** Over whatever room was carried forward, so a real excess. */
-  certain: boolean;
-  warning: string;
-  warningLabel: string;
-  warningUrl: string;
-  warningLinkLabel: string;
-  footnote: string;
-  /** Left out for people who can only look. */
-  onTrack?: () => void;
-}
-
-/** One CRA statutory room section (TFSA or FHSA). */
-const CraRoomCard: React.FC<CraRoomCardProps> = ({
-  title,
-  tag,
-  infoLabel,
-  infoDescription,
-  infoUrl,
-  infoLinkLabel,
-  contributed,
-  limit,
-  remainingRaw,
-  exceeded,
-  certain,
-  warning,
-  warningLabel,
-  warningUrl,
-  warningLinkLabel,
-  footnote,
-  onTrack,
-}) => {
-  const isOver = (remainingRaw ?? limit) < 0;
-  const remainingAbs = Math.abs(remainingRaw ?? limit);
-
-  return (
-    <section className={`${section} flex flex-col justify-between`}>
-      <div>
-        <div className={sectionHeader}>
-          <div className="flex items-center gap-1.5">
-            <h2 className={sectionTitle}>{title}</h2>
-            <InfoTip
-              label={infoLabel}
-              title={title}
-              description={infoDescription}
-              href={infoUrl}
-              linkLabel={infoLinkLabel}
-            />
-          </div>
-          <p className={sectionSub}>{tag}</p>
-        </div>
-
-        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-2">
-          <div className="font-display text-2xl md:text-3xl font-medium leading-tight text-main break-words min-w-0">
-            <Money value={contributed ?? 0} />
-            <span className="ml-2 font-sans text-sm text-sub">
-              of <Money value={limit} cents={false} /> this year
-            </span>
-          </div>
-          <span className={`inline-flex items-center gap-1 text-sm ${certain ? "text-negative" : isOver ? "text-warning" : "text-sub"}`}>
-            <span>
-              <Money value={remainingAbs} cents={false} tone={certain ? "neg" : isOver ? "warn" : "auto"} />{" "}
-              {isOver ? "over this year's amount" : "remaining"}
-            </span>
-            {exceeded && (
-              <InfoTip
-                tone={certain ? "negative" : "subtle"}
-                label={warningLabel}
-                title={certain ? "Over the limit" : "Check your room"}
-                description={warning}
-                href={warningUrl}
-                linkLabel={warningLinkLabel}
-              />
-            )}
-          </span>
-        </div>
-
-        <div className="mt-4 w-full h-1.5 rounded-full bg-surface-subtle overflow-hidden">
-          <div
-            className={`h-full rounded-full transition-[width] duration-500 ${
-              certain ? "bg-negative" : exceeded ? "bg-warning" : ""
-            }`}
-            style={{
-              width: `${limit > 0 ? Math.min(100, (contributed / limit) * 100) : 0}%`,
-              backgroundColor: exceeded ? undefined : "var(--text-secondary)",
-            }}
-          />
-        </div>
-      </div>
-
-      <div className={`mt-5 pt-3 ${hairline} flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-sm text-sub`}>
-        <span>{footnote}</span>
-        {onTrack && (
-          <button
-            type="button"
-            onClick={onTrack}
-            className="min-h-11 md:min-h-0 inline-flex items-center gap-1 text-base md:text-sm font-semibold text-accent-subtle hover:underline underline-offset-4 cursor-pointer"
-          >
-            Track as a goal <ArrowRight className="w-4 h-4" strokeWidth={1.5} />
-          </button>
-        )}
-      </div>
-    </section>
-  );
-};
-
 export const GoalsView: React.FC<GoalsViewProps> = ({
   accounts,
   categories,
   householdMembers,
   onDataModified,
+  onManageHousehold,
 }) => {
   const canEdit = useCanEdit();
+  const myMemberId = useSession().me?.member_id ?? null;
+  const myRoom = useMyContributionRoom();
+  const [roomDialog, setRoomDialog] = useState<{ plan: RoomPlanName; year: number } | null>(null);
   const categoryById = new Map(categories.map((c) => [c.id, c]));
   /** A breakdown row's category as a chip: its stored colour and icon, or Uncategorized. */
   const breakdownCategory = (row: { category_id: string; category_name: string }): CategoryStyleLike | null =>
@@ -418,23 +327,28 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
     }
   };
 
-  const handleOpenCreateGoal = (presetType: GoalType = "SAVINGS") => {
+  // The statutory limits come from the server (the CRA room cards' figures).
+  const defaultTargetFor = (type: GoalType): number | null => {
+    // Nobody's net worth goal is a round $5,000, and nobody's RRSP room is the
+    // dollar limit (their own room is private, the target isn't): ask.
+    if (type === "NET_WORTH" || type === "RRSP_ANNUAL") return null;
+    if (type === "RESP_ANNUAL") return 2500;
+    if (type === "TFSA_ANNUAL" && craSummary) return craSummary.tfsa_annual_limit;
+    if (type === "FHSA_ANNUAL" && craSummary) return craSummary.fhsa_annual_limit;
+    return 5000;
+  };
+
+  const handleOpenCreateGoal = (presetType: GoalType = "SAVINGS", accountId = "") => {
     setEditingGoal(null);
     setSaveError(null);
-    // The statutory limits come from the server (the CRA room cards' figures).
-    let defaultTarget: number | null = 5000;
-    // Nobody's net worth goal is a round $5,000: ask.
-    if (presetType === "NET_WORTH") defaultTarget = null;
-    if (presetType === "TFSA_ANNUAL" && craSummary) defaultTarget = craSummary.tfsa_annual_limit;
-    if (presetType === "FHSA_ANNUAL" && craSummary) defaultTarget = craSummary.fhsa_annual_limit;
 
     setGoalForm({
       name: "",
       type: presetType,
-      target_amount: defaultTarget,
+      target_amount: defaultTargetFor(presetType),
       current_amount: null,
       target_date: "",
-      linked_account_id: "",
+      linked_account_id: accountId,
       // The household's net worth is nobody's in particular.
       owner_member_id:
         presetType === "NET_WORTH"
@@ -486,7 +400,8 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
       name: goalForm.name.trim(),
       type: goalForm.type,
       target_amount: goalForm.target_amount ?? 0,
-      current_amount: followsTotal ? 0 : goalForm.current_amount ?? 0,
+      // Left as it is while Folio counts contributions instead.
+      current_amount: followsTotal ? 0 : countsSomething ? undefined : goalForm.current_amount ?? 0,
       target_date: goalForm.target_date || blank,
       linked_account_id: (!followsTotal && goalForm.linked_account_id) || blank,
       owner_member_id: goalForm.owner_member_id || blank,
@@ -528,16 +443,38 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
   };
 
   const formIsDebt = goalForm.type === "DEBT_PAYOFF";
+  const formPlan = PLAN_OF[goalForm.type];
+  // The accounts Folio would count for the goal as the form stands; while there
+  // is one, a typed amount isn't used.
+  const countsSomething = (() => {
+    if (!formPlan) return false;
+    const inPlan = accounts.filter((a) => a.type === formPlan);
+    const linked = accounts.find((a) => a.id === goalForm.linked_account_id);
+    if (formPlan === "RESP" && linked?.type === "RESP") return true;
+    const person = goalForm.owner_member_id || linked?.owner_member_ids?.[0];
+    if (!person) return inPlan.length > 0;
+    return inPlan.some((a) =>
+      formPlan === "RESP" ? a.owner_member_ids?.includes(person) : a.owner_member_ids?.[0] === person,
+    );
+  })();
+  const linkable = formPlan
+    ? accounts.filter((a) => a.type === formPlan || a.id === goalForm.linked_account_id)
+    : accounts;
 
-  /** Whether anyone put in more than this year's amount, and whether that is surely an excess. */
-  const roomFor = (accountType: string, contributed: number, limit: number) => {
-    const people = craSummary?.limits?.filter((l) => l.account_type === accountType);
-    if (!people?.length) return { exceeded: contributed > limit, certain: false };
-    const certain = people.some((l) => l.is_over_limit);
-    return { exceeded: certain || people.some((l) => l.exceeds_annual_amount), certain };
+  const changeType = (type: GoalType) => {
+    const plan = PLAN_OF[type];
+    const linked = accounts.find((a) => a.id === goalForm.linked_account_id);
+    setGoalForm({
+      ...goalForm,
+      type,
+      // A new goal's untouched target follows the type.
+      target_amount:
+        !editingGoal && goalForm.target_amount === defaultTargetFor(goalForm.type)
+          ? defaultTargetFor(type)
+          : goalForm.target_amount,
+      linked_account_id: plan && linked && linked.type !== plan ? "" : goalForm.linked_account_id,
+    });
   };
-  const tfsaRoom = roomFor("TFSA", craSummary?.tfsa_contributed ?? 0, craSummary?.tfsa_annual_limit ?? 0);
-  const fhsaRoom = roomFor("FHSA", craSummary?.fhsa_contributed ?? 0, craSummary?.fhsa_annual_limit ?? 0);
 
   return (
     <div className={`max-w-7xl mx-auto ${pageStack}`}>
@@ -549,7 +486,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
             <span className="text-sm text-sub">Canadian edition</span>
           </div>
           <p className="mt-1 text-sm text-sub">
-            Savings envelopes, CRA TFSA and FHSA annual room, and emergency buffers
+            Savings envelopes, TFSA, FHSA, RRSP and RESP contributions, and emergency buffers
           </p>
         </div>
 
@@ -589,55 +526,46 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
       <>
       {/* CRA statutory room */}
       {craSummary && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-12 lg:gap-16">
-          <CraRoomCard
-            title={`TFSA contribution room (${craSummary.tax_year})`}
-            tag="Statutory individual room"
-            infoLabel="TFSA CRA contribution room rules"
-            infoDescription="Statutory individual room indexed to inflation. Unused room carries forward indefinitely; withdrawals are re-added on January 1 of the following year."
-            infoUrl={CRA_URLS.tfsaContributing}
-            infoLinkLabel="CRA TFSA contribution rules (Canada.ca)"
-            contributed={craSummary.tfsa_contributed}
-            limit={craSummary.tfsa_total_limit ?? craSummary.tfsa_annual_limit}
-            remainingRaw={craSummary.tfsa_remaining_room}
-            exceeded={tfsaRoom.exceeded}
-            certain={tfsaRoom.certain}
-            warning={`More than this year's ${formatMoney(craSummary.tfsa_annual_limit, { cents: false })} went in. That is fine if unused room from earlier years, or withdrawals made last year, cover it. Folio doesn't know that room, so check it in CRA My Account. The 1% per month penalty tax applies only to a real excess.`}
-            warningLabel="Check your TFSA contribution room"
-            warningUrl={CRA_URLS.tfsaOvercontribute}
-            warningLinkLabel="CRA TFSA excess rules (Canada.ca)"
-            footnote="Federal annual limit indexed to inflation"
-            onTrack={canEdit ? () => handleOpenCreateGoal("TFSA_ANNUAL") : undefined}
-          />
-          <CraRoomCard
-            title={`FHSA contribution room (${craSummary.tax_year})`}
-            tag="Tax-deductible and tax-free"
-            infoLabel="FHSA CRA contribution room rules"
-            infoDescription={`Tax-deductible contributions and tax-free qualifying withdrawals, up to ${formatMoney(craSummary.fhsa_annual_limit, { cents: false })} per year (${formatMoney(craSummary.fhsa_lifetime_limit, { cents: false })} lifetime ceiling). Unused room carries forward, up to one year's limit.`}
-            infoUrl={CRA_URLS.fhsaContributing}
-            infoLinkLabel="CRA FHSA contribution rules (Canada.ca)"
-            contributed={craSummary.fhsa_contributed}
-            limit={craSummary.fhsa_total_limit ?? craSummary.fhsa_annual_limit}
-            remainingRaw={craSummary.fhsa_remaining_room}
-            exceeded={fhsaRoom.exceeded}
-            certain={fhsaRoom.certain}
-            warning={
-              fhsaRoom.certain
-                ? `FHSA contributions are over the most anyone can have: ${formatMoney(craSummary.fhsa_annual_limit * 2, { cents: false })} in a year, with a full year carried forward, or ${formatMoney(craSummary.fhsa_lifetime_limit, { cents: false })} in a lifetime. A 1% per month tax penalty applies to the excess.`
-                : `More than this year's ${formatMoney(craSummary.fhsa_annual_limit, { cents: false })} went in. That is fine if up to one year's unused room was carried forward. Folio doesn't know that room, so check it in CRA My Account. A 1% per month tax penalty applies only to a real excess.`
-            }
-            warningLabel={fhsaRoom.certain ? "FHSA CRA excess contribution warning" : "Check your FHSA contribution room"}
-            warningUrl={CRA_URLS.fhsaOvercontribute}
-            warningLinkLabel="CRA FHSA excess rules (Canada.ca)"
-            footnote={`${formatMoney(craSummary.fhsa_lifetime_limit, { cents: false })} lifetime statutory ceiling`}
-            onTrack={canEdit ? () => handleOpenCreateGoal("FHSA_ANNUAL") : undefined}
-          />
-          {(craSummary.unconverted_currencies ?? []).length > 0 && (
-            <p className="md:col-span-2 text-sm text-sub break-words">
-              Not included: contributions in {joinNaturally(craSummary.unconverted_currencies ?? [])} (no exchange rate yet).
-            </p>
+        <RoomSection
+          summary={craSummary}
+          room={myRoom.room}
+          selectedMemberId={selectedMemberId}
+          householdMembers={householdMembers}
+          myMemberId={myMemberId}
+          canEdit={canEdit}
+          onTrack={handleOpenCreateGoal}
+          onEditRoom={(plan, year) => setRoomDialog({ plan, year })}
+        />
+      )}
+      {myRoom.failed && (
+        <p className="text-sm text-sub break-words">
+          Couldn't load your own room.{" "}
+          <button type="button" onClick={() => void myRoom.reload()} className={textButton}>
+            Retry
+          </button>
+        </p>
+      )}
+      {myRoom.room && !myRoom.room.linked && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-sub">
+          <p className="min-w-0 break-words">
+            {canEdit
+              ? "To keep your own room from your CRA notice here, say which household member you are under Household, Sign-ins."
+              : "To see your own room from your CRA notice here, ask the household owner to link your sign-in to a member."}
+          </p>
+          {canEdit && onManageHousehold && (
+            <button type="button" onClick={onManageHousehold} className={textButton}>
+              Open household
+            </button>
           )}
         </div>
+      )}
+      {roomDialog && (
+        <RoomDialog
+          plan={roomDialog.plan}
+          year={roomDialog.year}
+          onClose={() => setRoomDialog(null)}
+          onChanged={() => void myRoom.reload()}
+        />
       )}
 
       {/* Goal type filter */}
@@ -650,7 +578,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
         >
           All goals <span className="tabular-nums text-sub">{goals.length}</span>
         </button>
-        {(["EMERGENCY_FUND", "SAVINGS", "TFSA_ANNUAL", "FHSA_ANNUAL", "HBP_REPAYMENT", "DEBT_PAYOFF", "NET_WORTH"] as GoalType[]).map(
+        {(["EMERGENCY_FUND", "SAVINGS", "TFSA_ANNUAL", "FHSA_ANNUAL", "RRSP_ANNUAL", "RESP_ANNUAL", "HBP_REPAYMENT", "DEBT_PAYOFF", "NET_WORTH"] as GoalType[]).map(
           (t) => {
             const count = goals.filter((g) => g.type === t).length;
             if (count === 0 && typeFilter !== t) return null;
@@ -734,6 +662,8 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
             // A debt goal counts what has been paid off, not what is saved up.
             const isDebt = g.type === "DEBT_PAYOFF";
             const isNetWorth = g.type === "NET_WORTH";
+            const plan = PLAN_OF[g.type];
+            const counted = !!plan && !!g.tracks_contributions;
 
             return (
               <div key={g.id} className={`min-w-0 pt-5 ${hairline} flex flex-col justify-between`}>
@@ -803,7 +733,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                       )}
                     </div>
                     <div className="text-right text-main">
-                      <div className="text-sm text-sub">{isDebt ? "Paid off" : isNetWorth ? "Net worth today" : "Saved"}</div>
+                      <div className="text-sm text-sub">{isDebt ? "Paid off" : isNetWorth ? "Net worth today" : counted ? "Contributed" : "Saved"}</div>
                       <Money value={current} cents={false} className="font-display text-2xl font-medium" />
                     </div>
                   </div>
@@ -825,6 +755,15 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                     />
                   </div>
 
+                  {counted && (
+                    <p className="mt-2 text-sm text-sub break-words">
+                      {formatMoney(current, { cents: false })} of {formatMoney(g.target_amount, { cents: false })}{" "}
+                      contributed in {g.tracked_year}
+                      {g.type === "RRSP_ANNUAL" &&
+                        `, counts ${formatDate(g.tracked_start)} to ${formatDate(g.tracked_end)}`}
+                    </p>
+                  )}
+
                   {/* Target, what's left and the linked account, in the card's decimal column */}
                   <Figures
                     className="mt-4"
@@ -833,8 +772,9 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                       { label: isDebt ? "Debt to clear" : "Target", value: g.target_amount ?? 0 },
                       ...(isCompleted
                         ? []
-                        : [{ label: isDebt ? "Left to pay" : isNetWorth ? "Left to go" : "Left to save", value: Math.max(0, (g.target_amount ?? 0) - current) }]),
-                      ...(linked
+                        : [{ label: isDebt ? "Left to pay" : isNetWorth ? "Left to go" : counted ? "Left to contribute" : "Left to save", value: Math.max(0, (g.target_amount ?? 0) - current) }]),
+                      // A contribution goal never follows a balance.
+                      ...(linked && !plan
                         ? [
                             {
                               label: `Linked account: ${linked.name}`,
@@ -850,13 +790,21 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                   <div className="mt-4 flex flex-col gap-1 text-sm text-sub">
                     {isNetWorth ? (
                       <div>Follows all the household's accounts</div>
+                    ) : plan ? (
+                      <>
+                        {!counted && <div>Nothing for Folio to count yet, so this is the amount typed in</div>}
+                        {/* Always, for anyone else: saying so only when something is hidden would give it away. */}
+                        {(!myMemberId || g.tracked_member_id !== myMemberId) && (
+                          <div>Counts only accounts you can see</div>
+                        )}
+                      </>
                     ) : (
                       !g.linked_account_id && <div>Manual tracking, no linked account</div>
                     )}
                     {g.unconverted_currency && (
                       <div className="break-words">
                         No exchange rate for {g.unconverted_currency} yet, so{" "}
-                        {isNetWorth ? "accounts in it aren't" : "the linked balance isn't"} counted.
+                        {isNetWorth ? "accounts in it aren't" : plan ? "contributions in it aren't" : "the linked balance isn't"} counted.
                       </div>
                     )}
 
@@ -1135,9 +1083,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                 <select
                   id={`${uid}-type`}
                   value={goalForm.type}
-                  onChange={(e) =>
-                    setGoalForm({ ...goalForm, type: e.target.value as GoalType })
-                  }
+                  onChange={(e) => changeType(e.target.value as GoalType)}
                   className={inputCls}
                 >
                   {Object.entries(GOAL_TYPE_META).map(([key, m]) => (
@@ -1167,7 +1113,15 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
             {goalForm.type === "NET_WORTH" ? (
               <p className="text-base md:text-sm text-sub">{GOAL_TYPE_META.NET_WORTH.description}.</p>
             ) : (
+              <>
+              {formPlan && (
+                <p className="text-base md:text-sm text-sub break-words">
+                  Folio counts {formPlan} contributions itself, for the year of the target date or else this year.
+                  Account balances aren't used.
+                </p>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {!countsSomething && (
                 <div>
                   <label htmlFor={`${uid}-current`} className={labelCls}>
                     {formIsDebt ? "Paid off so far (CAD)" : "Current amount (CAD)"}
@@ -1184,9 +1138,12 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                   <span id={`${uid}-current-hint`} className="mt-1 block text-sm text-sub">
                     {formIsDebt
                       ? "A linked loan or card sets this: the debt to clear, less what is still owed"
-                      : "A linked account overrides this"}
+                      : formPlan
+                        ? `Used only while there is no ${formPlan} account to count`
+                        : "A linked account overrides this"}
                   </span>
                 </div>
+                )}
 
                 <div>
                   <label htmlFor={`${uid}-account`} className={labelCls}>Linked account (optional)</label>
@@ -1198,8 +1155,8 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                     }
                     className={inputCls}
                   >
-                    <option value="">None (manual balance)</option>
-                    {accounts.map((a) => (
+                    <option value="">{formPlan ? "None" : "None (manual balance)"}</option>
+                    {linkable.map((a) => (
                       <option key={a.id} value={a.id}>
                         {a.name} ({formatMoney(a.current_balance, { currency: a.currency })})
                       </option>
@@ -1207,6 +1164,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                   </select>
                 </div>
               </div>
+              </>
             )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
