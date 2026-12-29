@@ -150,6 +150,7 @@ def test_the_receipt_list_names_each_file_with_its_checksum(as_person, records, 
     (row,) = res.json()
     assert row == {
         "id": added["id"],
+        "filename": "bill.pdf",
         "path": row["path"],
         "sha256": hashlib.sha256(data).hexdigest(),
         "size_bytes": len(data),

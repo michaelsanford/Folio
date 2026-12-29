@@ -90,6 +90,7 @@ def download_backup(actor: Actor = Depends(require_owner), db: Session = Depends
 
 class BackupReceipt(BaseModel):
     id: str
+    filename: str
     path: str
     sha256: str
     size_bytes: int
@@ -102,10 +103,14 @@ def list_backup_receipts(response: Response, db: Session = Depends(get_db)):
     _refuse_hidden_accounts(db)
     with unrestricted():
         rows = db.execute(
-            select(Receipt.id, Receipt.storage_key, Receipt.sha256, Receipt.size_bytes).order_by(Receipt.id)
+            select(Receipt.id, Receipt.filename, Receipt.storage_key, Receipt.sha256, Receipt.size_bytes)
+            .order_by(Receipt.id)
         ).all()
     response.headers["Cache-Control"] = "no-store"
-    return [BackupReceipt(id=i, path=key, sha256=digest, size_bytes=size) for i, key, digest, size in rows]
+    return [
+        BackupReceipt(id=i, filename=name, path=key, sha256=digest, size_bytes=size)
+        for i, name, key, digest, size in rows
+    ]
 
 
 def forbid_in_production() -> None:

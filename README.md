@@ -388,7 +388,7 @@ Folio provides statutory tracking for Canadian tax-advantaged accounts:
 - **Privacy**: a receipt, and the text read from it, is seen only by people who can see its transaction. Files are always served through the app, which checks that first; there are no public links.
 - **Closed years**: once a transaction's year is closed, receipts can't be added to it, deleted from it or newly read. You can still open them, and search those already read. The year's archive doesn't include them.
 - Deleting a transaction or an account deletes its receipts.
-- **Where they are kept**: under `receipts/` in the private S3 bucket on AWS (Standard storage), and in `FOLIO_DATA_DIR/receipts` (by default `backend/data/receipts`) on Docker and local installs. Database exports and AWS Backup don't contain the files; see [Backups & Restore](#backups--restore).
+- **Where they are kept**: under `receipts/` in the private S3 bucket on AWS (Standard storage), and in `FOLIO_DATA_DIR/receipts` (by default `backend/data/receipts`) on Docker and local installs. Backups made with **Download backup** or `export` include the files; AWS Backup doesn't. See [Backups & Restore](#backups--restore).
 
 ---
 
@@ -651,7 +651,7 @@ Folio implements a defense-in-depth security model for hosting financial data:
 ## Limits
 
 - **Upload size**: `FOLIO_MAX_UPLOAD_MB`, 25 MB by default. The SAM template sets it to 4 MB because a Lambda Function URL rejects request payloads above 6 MB and multipart uploads are base64-encoded in the Lambda event, which adds about a third. The upload screen shows the active limit.
-- **Downloads**: a CSV export or a backup made in the browser can be up to 100 MB, or 4 MB on AWS, where a response is capped at 6 MB and files are base64-encoded in it. A CSV export also stops at 100,000 transactions. Over the limit, export a shorter date range, or make the backup on the command line.
+- **Downloads**: a CSV export, or the database part of a backup made in the browser, can be up to 100 MB, or 4 MB on AWS, where a response is capped at 6 MB and files are base64-encoded in it. Receipt files are fetched one by one and don't count toward that, but a browser backup is limited to 4 GB in all. A CSV export also stops at 100,000 transactions. Over a limit, export a shorter date range, or make the backup on the command line.
 - **Receipts**: JPEG, PNG, WebP or PDF, up to 10 per transaction, each within the upload size above. On AWS a file also has to fit the 6 MB response limit to be downloaded, so a receipt over about 4 MB that was imported from a Docker or local install can't be opened there.
 - **PDF statements**: a PDF whose compressed contents expand past 32 MB is refused, so a small upload can't exhaust memory.
 - **Reading receipts**: the first 3 pages of a PDF, and up to 20,000 characters. Handwriting, faded print and blurred photos may be read wrongly or not at all.
@@ -861,9 +861,9 @@ For a single household the deployment typically costs a few dollars a month:
 **What exists**:
 
 - **AWS Backup** (AWS only): a daily backup of the database, kept 14 days, in the `folio-<env>-<region>` backup vault.
-- **Exports**: `python -m app.cli export <file>.db.zst` writes every table to a compressed SQLite file that opens in any SQLite tool (after decompressing it). `teardown.ps1` writes one before deleting the database. Run one yourself before a risky change.
-- **Download backup** (your profile > Backup, owners only): the same file from the browser, without a command line. It is refused while any account isn't visible to you. When people sign in with their own accounts, it leaves out what is private to the others: their contribution room, their preferences (such as birth year and postal code) and statement files they uploaded that belong to no account. Use the command line for a complete copy.
-- **Receipt files** are not in the database, so neither AWS Backup nor an export on its own contains them. Copy them with `export --receipts` (below). On AWS the bucket also keeps a deleted receipt as an old version for 30 days.
+- **Exports**: `python -m app.cli export <file>.zip` writes the database (`folio-backup.db.zst`, a compressed SQLite file that opens in any SQLite tool after decompressing it), every receipt file and `checksums.txt`. `--no-receipts` leaves the receipt files out, and a path ending in `.db.zst` writes the database alone, as `teardown.ps1` does before deleting the database. Run an export yourself before a risky change.
+- **Download backup** (your profile > Backup, owners only): the same `.zip`, receipt files included, from the browser, without a command line. A receipt that can't be fetched is named on screen and in `missing.txt`, and the rest are still saved. It is refused while any account isn't visible to you. When people sign in with their own accounts, it leaves out what is private to the others: their contribution room, their preferences (such as birth year and postal code) and statement files they uploaded that belong to no account. Use the command line for a complete copy.
+- **Receipt files** are not in the database, so AWS Backup doesn't contain them, and neither does a `.db.zst` export. Use a `.zip` backup. On AWS the bucket also keeps a deleted receipt as an old version for 30 days.
 - **Closed-year archives**: one read-only `folio-<year>-<timestamp>.db.zst` per closing, in `archives/<year>/` in the archive bucket (Glacier Instant Retrieval, never expired) or `backend/data/archives/<year>/` on Docker and local installs. Each closing records the file's SHA-256, which the download returns in the `X-Archive-SHA256` header. These are a record of the year as closed, not a way to roll the database back.
 
 **Export and import** (any install; on AWS, set `DSQL_ENDPOINT` and use credentials allowed `dsql:DbConnectAdmin`):
@@ -873,24 +873,21 @@ Exports are unencrypted copies of your financial data, so keep them outside the 
 ```powershell
 cd backend
 New-Item -ItemType Directory -Force "$HOME\Folio-backups" | Out-Null
-uv run python -m app.cli export "$HOME\Folio-backups\folio-backup.db.zst"   # local Postgres (DATABASE_URL)
+uv run python -m app.cli export "$HOME\Folio-backups\folio-backup.zip"   # local Postgres (DATABASE_URL)
 
 $env:DSQL_ENDPOINT = "<DatabaseEndpoint output>"
-uv run python -m app.cli export "$HOME\Folio-backups\folio-backup.db.zst"   # the AWS database, as its admin role
+$env:S3_BUCKET_NAME = "<S3VaultBucket output>"   # for the receipt files
+uv run python -m app.cli export "$HOME\Folio-backups\folio-backup.zip"   # the AWS database, as its admin role
 
-uv run python scripts/vault_zstd.py decompress "$HOME\Folio-backups\folio-backup.db.zst" "$HOME\Folio-backups\folio-backup.db"   # open in a SQLite tool
+Expand-Archive "$HOME\Folio-backups\folio-backup.zip" "$HOME\Folio-backups\folio-backup"
+uv run python scripts/vault_zstd.py decompress "$HOME\Folio-backups\folio-backup\folio-backup.db.zst" "$HOME\Folio-backups\folio-backup.db"   # open in a SQLite tool
 ```
 
-**Receipt files**: add `--receipts <folder>` to `export` to copy the receipt files too, and to `import` to load them back. Keep that folder outside the repository, like the export. Files that are missing or damaged are listed, and the rest are still copied. An import can't be repeated on a database that already has data, so to add files later copy them straight into the receipts folder (or bucket), keeping their `<household>/<year>/<id>` layout.
+**Receipt files**: `import` puts the files in a `.zip` back and checks each one. A missing or damaged file is listed and the rest are restored; a damaged database part stops the import before anything is written. An import can't be repeated on a database that already has data, so to add files later copy them from the `.zip`'s `receipts/` folder into the receipts folder (or bucket), keeping their `<household>/<year>/<id>` layout. A folder made with `export --receipts <folder>` still works with `import --receipts <folder>`.
 
-```powershell
-uv run python -m app.cli export "$HOME\Folio-backups\folio-backup.db.zst" --receipts "$HOME\Folio-backups\folio-receipts"
-uv run python -m app.cli import "$HOME\Folio-backups\folio-backup.db.zst" --receipts "$HOME\Folio-backups\folio-receipts"
-```
+On AWS, exporting or importing receipt files needs `S3_BUCKET_NAME` as well as `DSQL_ENDPOINT`, with credentials allowed to read and write `receipts/*`.
 
-For the AWS bucket, set `$env:S3_BUCKET_NAME` to the `S3VaultBucket` output as well as `DSQL_ENDPOINT`, with credentials allowed to read and write `receipts/*`.
-
-`python -m app.cli import <file>.db.zst` loads an export into a freshly migrated database (it replaces the default categories and rules, and refuses a database that already has transactions or other rows). Import before anyone signs in. Use it to restore after a teardown, or to move a household between Docker and AWS.
+`python -m app.cli import <file>.zip` (or a `.db.zst`) loads an export into a freshly migrated database (it replaces the default categories and rules, and refuses a database that already has transactions or other rows). Import before anyone signs in. Use it to restore after a teardown, or to move a household between Docker and AWS.
 
 **Restore from AWS Backup**: AWS Backup restores a recovery point into a **new** cluster (console: AWS Backup > Backup vaults > `folio-<env>-<region>` > the recovery point > Restore). Then either point the app at it, or export from the new cluster and import into the stack's own database:
 
@@ -899,7 +896,7 @@ For the AWS bucket, set `$env:S3_BUCKET_NAME` to the `S3VaultBucket` output as w
 
 Expect any edit made between the recovery point and now to be lost.
 
-**Restore on Docker**: `-Clean` also deletes receipt files and closed-year archives, so first copy `backend/data/receipts` and `backend/data/archives` somewhere safe and put them back afterwards (or export with `--receipts`, and import with it too). Stop the app, wipe the database (`.\dev.ps1 -Clean`, or drop and recreate the `public` schema), start the app once so it migrates, stop it, then `uv run python -m app.cli import <file>.db.zst`.
+**Restore on Docker**: `-Clean` also deletes receipt files and closed-year archives, so first copy `backend/data/receipts` and `backend/data/archives` somewhere safe and put them back afterwards (or export to a `.zip`, which carries the receipts). Stop the app, wipe the database (`.\dev.ps1 -Clean`, or drop and recreate the `public` schema), start the app once so it migrates, stop it, then `uv run python -m app.cli import <file>.zip`.
 
 ---
 

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Download } from "lucide-react";
 import { api, ApiError, errorMessage } from "../../services/api";
+import type { BackupReceipt } from "../../types";
 import { buildBackup } from "../../utils/backupArchive";
 import { saveBlob } from "../../utils/download";
 import { todayIsoDate } from "../../utils/format";
@@ -14,7 +15,7 @@ const SHOWN = 10;
 export const BackupPanel: React.FC = () => {
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
-  const [missing, setMissing] = useState<string[]>([]);
+  const [missing, setMissing] = useState<BackupReceipt[]>([]);
   const [error, setError] = useState<string | null>(null);
   const running = useRef<AbortController | null>(null);
 
@@ -35,7 +36,7 @@ export const BackupPanel: React.FC = () => {
       const name = `folio-backup-${todayIsoDate()}.zip`;
       saveBlob(backup.blob, name);
       setStatus(`Saved ${name}`);
-      setMissing(backup.missing.map((r) => r.id));
+      setMissing(backup.missing);
     } catch (err) {
       if (signal.aborted) return;
       setStatus(null);
@@ -80,9 +81,9 @@ export const BackupPanel: React.FC = () => {
             Everything else was saved, and missing.txt in the .zip lists what was left out.
           </p>
           <ul className="space-y-1">
-            {missing.slice(0, SHOWN).map((id) => (
-              <li key={id} className="break-all">
-                Receipt {id}
+            {missing.slice(0, SHOWN).map((r) => (
+              <li key={r.id} className="break-all">
+                {r.filename}
               </li>
             ))}
           </ul>

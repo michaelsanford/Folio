@@ -287,6 +287,7 @@ export interface ReceiptSuggestion {
 /** One receipt file in a backup; `path` is its place in the archive. */
 export interface BackupReceipt {
   id: string;
+  filename: string;
   path: string;
   sha256: string;
   size_bytes: number;

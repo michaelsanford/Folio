@@ -25,6 +25,7 @@ const owner: Me = {
 const bytes = (text: string) => new TextEncoder().encode(text);
 const receipt = async (id: string, text: string) => ({
   id,
+  filename: `${id}.jpg`,
   path: `receipts/house/2026/${id}`,
   sha256: await sha256Hex(bytes(text)),
   size_bytes: bytes(text).length,
@@ -136,7 +137,7 @@ describe("Backup", () => {
     fireEvent.click(openBackup());
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("2 receipt files couldn't be included.");
-    expect([...alert.querySelectorAll("li")].map((li) => li.textContent)).toEqual(["Receipt altered", "Receipt gone"]);
+    expect([...alert.querySelectorAll("li")].map((li) => li.textContent)).toEqual(["altered.jpg", "gone.jpg"]);
     const files = await saved();
     expect(files["missing.txt"]).toBe("receipts/house/2026/altered\nreceipts/house/2026/gone\n");
     expect(files["receipts/house/2026/altered"]).toBeUndefined();
