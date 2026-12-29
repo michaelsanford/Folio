@@ -112,6 +112,12 @@ def test_the_transaction_never_changes_a_clear_date():
     assert _find("2026-02-01", near=date(2026, 12, 1)).date == date(2026, 2, 1)
 
 
+@pytest.mark.parametrize("near", [date(2026, 12, 24), date(2027, 1, 4)])
+def test_the_right_day_in_the_wrong_year_is_in_doubt(near):
+    assert _find("2025-12-22", near=near).date is None
+    assert _find("2026-12-22", near=near).date == date(2026, 12, 22)
+
+
 @pytest.mark.parametrize("number", ["4111 1111 1111 1111", "4111-1111-1111-1111", "4111111111111111", "378282246310005"])
 def test_card_numbers_are_removed(number):
     cleaned = without_card_numbers(f"Visa {number} OK\nTotal 12.00")

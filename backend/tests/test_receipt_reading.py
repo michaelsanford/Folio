@@ -189,3 +189,31 @@ def test_viewers_cannot_have_it_read(as_person, household, db_session, photos): 
     invited(db_session, "val-sub", "val@example.com", role="VIEWER")
     assert as_person("val-sub", "val@example.com").post(f"/api/receipts/{receipt_id}/read").status_code == 403
     assert photos.seen == []
+
+
+class Busy(Exception):
+    response = {"Error": {"Code": "ProvisionedThroughputExceededException"}}
+
+
+def test_waits_when_the_reader_is_busy(client, txn, photos, monkeypatch):
+    waits = []
+    monkeypatch.setattr(receipt_reader.time, "sleep", waits.append)
+    original, answers = photos.detect_document_text, [Busy(), Busy()]
+
+    def busy_at_first(Document):
+        if answers:
+            raise answers.pop()
+        return original(Document)
+
+    monkeypatch.setattr(photos, "detect_document_text", busy_at_first)
+    receipt_id = _saved(client, txn, picture())
+    assert client.post(f"/api/receipts/{receipt_id}/read").json()["read_status"] == "read"
+    assert len(waits) == 2
+
+
+def test_gives_up_when_it_stays_busy(client, txn, photos, monkeypatch):
+    monkeypatch.setattr(receipt_reader, "_BUSY_SECONDS", 0.1)
+    photos.error = Busy()
+    receipt_id = _saved(client, txn, picture())
+    assert client.post(f"/api/receipts/{receipt_id}/read").json()["read_status"] == "failed"
+    assert len(photos.seen) == 1

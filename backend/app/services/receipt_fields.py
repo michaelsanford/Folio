@@ -182,6 +182,18 @@ def _dates(line: str) -> set[date]:
     return set()
 
 
+def _wrong_year(found: date, near: date) -> bool:
+    """The transaction's day, give or take, in another year: a blurred digit
+    far more often than a receipt kept for exactly that long."""
+    if abs(found - near) <= NEAR:
+        return False
+    return any(
+        abs(same_day - near) <= NEAR
+        for year in (near.year - 1, near.year, near.year + 1)
+        for same_day in _real(year, found.month, min(found.day, 28))
+    )
+
+
 def _month(word: str) -> int | None:
     return next((n for name, n in _MONTHS.items() if word.startswith(name)), None)
 
@@ -191,7 +203,8 @@ def _date(lines: _Lines, near: date | None, today: date) -> date | None:
     for line in sorted(usable, key=lambda text: "date" not in text):
         options = {d for d in _dates(line) if today - OLDEST <= d <= today + timedelta(days=1)}
         if len(options) == 1:
-            return options.pop()
+            found = options.pop()
+            return None if near is not None and _wrong_year(found, near) else found
         if options and near is not None:
             closest = min(options, key=lambda d: abs(d - near))
             if abs(closest - near) <= NEAR:
@@ -200,7 +213,8 @@ def _date(lines: _Lines, near: date | None, today: date) -> date | None:
 
 
 def find_fields(text: str, *, near: date | None = None, today: date) -> ReceiptFields:
-    """``near`` is the transaction's date: it only settles a date like 03/04/2026."""
+    """``near`` is the transaction's date: it settles a date like
+    03/04/2026, and drops one that fits it in all but the year."""
     lines = _Lines(text)
     taxes = _taxes(lines)
     amounts = [v for k, v in taxes.items() if k.endswith("_cents") and v is not None]

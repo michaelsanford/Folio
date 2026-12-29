@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import io
 import logging
+import random
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -29,6 +31,9 @@ _MAX_PIXELS = 60_000_000
 
 # Inside one request, which has 30 s in all: a single attempt, pages side by side.
 _CLIENT_CONFIG = Config(connect_timeout=3, read_timeout=18, retries={"max_attempts": 1, "mode": "standard"})
+
+_BUSY = frozenset({"ProvisionedThroughputExceededException", "ThrottlingException", "LimitExceededException"})
+_BUSY_SECONDS = 9.0
 
 _client_lock = threading.Lock()
 _client: Any = None
@@ -102,8 +107,26 @@ def _picture(data: bytes, content_type: str) -> bytes:
         return _jpeg(ImageOps.exif_transpose(image))
 
 
+def _detect(picture: bytes) -> dict:
+    """Some regions allow one call a second, so several receipts added together
+    are turned away at once: wait a little and ask again."""
+    give_up = time.monotonic() + _BUSY_SECONDS
+    while True:
+        try:
+            return _textract().detect_document_text(Document={"Bytes": picture})
+        except Exception as exc:
+            wait = random.uniform(0.5, 1.5)  # noqa: S311 - spreads callers out, not a secret
+            if _error_code(exc) not in _BUSY or time.monotonic() + wait > give_up:
+                raise
+            time.sleep(wait)
+
+
+def _error_code(exc: Exception) -> str:
+    return getattr(exc, "response", {}).get("Error", {}).get("Code", "")
+
+
 def _picture_text(picture: bytes) -> str:
-    answer = _textract().detect_document_text(Document={"Bytes": picture})
+    answer = _detect(picture)
     return "\n".join(b.get("Text", "") for b in answer.get("Blocks", []) if b.get("BlockType") == "LINE")
 
 
@@ -126,8 +149,7 @@ def read_text(data: bytes, content_type: str) -> str:
         raise
     except Exception as exc:
         # Every library here has its own errors for a damaged file or a refusal.
-        code = getattr(exc, "response", {}).get("Error", {}).get("Code", "")
-        logger.warning("A receipt couldn't be read (%s %s)", type(exc).__name__, code)
+        logger.warning("A receipt couldn't be read (%s %s)", type(exc).__name__, _error_code(exc))
         raise UnreadableError("The file couldn't be read") from exc
     if not text:
         raise UnreadableError("There is no text")
