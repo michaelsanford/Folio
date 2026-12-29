@@ -60,6 +60,15 @@ Parameters:
       amazon.nova-micro-v1:0, or a cross-region profile such as
       us.amazon.nova-micro-v1:0). IAM access is granted to this ID only.
 
+  EnableReceiptReading:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+    Description: >-
+      Read the text of receipt photos and scanned PDFs with Amazon Textract in
+      this region, so receipts can be searched. PDFs that hold text are read
+      inside the function either way.
+
   EnableMcp:
     Type: String
     Default: 'true'
@@ -149,6 +158,7 @@ Conditions:
   CreateVaultBucket: !Equals [!Ref ExistingVaultBucketName, '']
   UseCognito: !Equals [!Ref EnableCognito, 'true']
   UseBedrock: !Equals [!Ref EnableBedrock, 'true']
+  UseReceiptReading: !Equals [!Ref EnableReceiptReading, 'true']
   UseMcp: !Equals [!Ref EnableMcp, 'true']
   HasAlarmEmail: !Not [!Equals [!Ref AlarmEmail, '']]
   UseBackups: !Equals [!Ref EnableBackups, 'true']
@@ -762,6 +772,7 @@ Resources:
           FOLIO_CORS_ORIGINS: !Ref AllowedOrigin
           FOLIO_BEDROCK_ENABLED: !Ref EnableBedrock
           FOLIO_BEDROCK_MODEL_ID: !Ref BedrockModelId
+          FOLIO_RECEIPT_READING: !Ref EnableReceiptReading
           FOLIO_MCP_ENABLED: !Ref EnableMcp
           FOLIO_PUBLIC_URL: !Ref McpPublicUrl
       FunctionUrlConfig:
@@ -837,6 +848,15 @@ Resources:
                   # Names captured at invitation and on first sign-in.
                   - 'cognito-idp:AdminUpdateUserAttributes'
                 Resource: !GetAtt FolioUserPool.Arn
+          - !Ref AWS::NoValue
+        - !If
+          - UseReceiptReading
+          - Statement:
+              # Textract has no resources to name: the action takes only "*".
+              - Sid: ReadReceiptText
+                Effect: Allow
+                Action: 'textract:DetectDocumentText'
+                Resource: '*'
           - !Ref AWS::NoValue
         - !If
           - UseBedrock

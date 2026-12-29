@@ -71,7 +71,11 @@ def test_the_bytes_decide_the_type_and_it_is_served_safely(client, db_session, s
     res = _add(client, txn, data, name="caf\u00e9.jpg", declared="text/html")
     assert res.status_code == 201, res.text
     body = res.json()
-    assert set(body) == {"id", "transaction_id", "filename", "content_type", "size_bytes", "created_at"}
+    # Never the storage key, nor the text read from the file.
+    figures = ("status", "total_cents", "date", "gst_cents", "hst_cents", "provincial_cents", "provincial_kind", "tax_cents")
+    assert set(body) == {
+        "id", "transaction_id", "filename", "content_type", "size_bytes", "created_at", *(f"read_{f}" for f in figures)
+    }
     assert body["content_type"] == expected and body["size_bytes"] == len(data)
     row = _rows(db_session)[0]
     assert row.storage_key == f"receipts/{row.household_id}/{clock.today().year}/{row.id}"

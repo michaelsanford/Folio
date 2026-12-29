@@ -114,6 +114,10 @@
 .PARAMETER BedrockModelId
     Bedrock model ID or inference profile ID (template default amazon.nova-micro-v1:0).
 
+.PARAMETER EnableReceiptReading
+    Read receipt photos and scanned PDFs with Amazon Textract so they can be searched (enabled by
+    default). -EnableReceiptReading:$false disables it.
+
 .PARAMETER EnableMcp
     Enable the remote Streamable HTTP MCP server (/mcp) and OAuth 2.1 server for ChatGPT, Claude,
     and Antigravity/Gemini (enabled by default). -EnableMcp:$false disables it.
@@ -177,6 +181,7 @@ param (
     [switch]$DisableCognito,
     [switch]$EnableBedrock,
     [string]$BedrockModelId = "",
+    [switch]$EnableReceiptReading,
     [switch]$EnableMcp,
     [string]$McpPublicUrl = "",
     [string]$AlarmEmail = "",
@@ -555,6 +560,7 @@ if ($PSBoundParameters.ContainsKey("AllowedOrigin")) { $Overrides["AllowedOrigin
 if ($PSBoundParameters.ContainsKey("ReservedConcurrency")) { $Overrides["ReservedConcurrency"] = "$ReservedConcurrency" }
 if ($PSBoundParameters.ContainsKey("ExistingVaultBucket")) { $Overrides["ExistingVaultBucketName"] = $ExistingVaultBucket.Trim() }
 if ($PSBoundParameters.ContainsKey("EnableBedrock")) { $Overrides["EnableBedrock"] = if ($EnableBedrock) { "true" } else { "false" } }
+if ($PSBoundParameters.ContainsKey("EnableReceiptReading")) { $Overrides["EnableReceiptReading"] = if ($EnableReceiptReading) { "true" } else { "false" } }
 if ($PSBoundParameters.ContainsKey("BedrockModelId")) { $Overrides["BedrockModelId"] = $BedrockModelId.Trim() }
 if ($PSBoundParameters.ContainsKey("EnableMcp")) { $Overrides["EnableMcp"] = if ($EnableMcp) { "true" } else { "false" } }
 if ($PSBoundParameters.ContainsKey("McpPublicUrl")) { $Overrides["McpPublicUrl"] = $McpPublicUrl.Trim().TrimEnd('/') }

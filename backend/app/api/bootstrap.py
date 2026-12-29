@@ -12,7 +12,7 @@ Response shape::
       "categories":        [CategoryResponse, ...],         # == GET /api/categories
       "analytics":         DashboardAnalyticsResponse,      # == GET /api/analytics/dashboard
       "household_members": [HouseholdMemberResponse, ...],  # == GET /api/household/members
-      "limits":            {"max_upload_mb": int},
+      "limits":            {"max_upload_mb": int, "reads_photos": bool},
       "me":                MeResponse,                      # == GET /api/people/me
       "people":            [PersonSummary, ...],            # names for created_by / updated_by
       "closed_through_year": int | None,                    # transactions up to Dec 31 are locked
@@ -53,6 +53,7 @@ router = APIRouter(tags=["Bootstrap"])
 
 class BootstrapLimits(BaseModel):
     max_upload_mb: int
+    reads_photos: bool = False  # receipts that are pictures can be made searchable
 
 
 class BootstrapResponse(BaseModel):
@@ -92,7 +93,7 @@ def get_bootstrap(
         "categories": list_categories(db=db),
         "analytics": analytics,
         "household_members": list_household_members(db=db),
-        "limits": {"max_upload_mb": settings.MAX_UPLOAD_MB},
+        "limits": {"max_upload_mb": settings.MAX_UPLOAD_MB, "reads_photos": settings.FOLIO_RECEIPT_READING},
         "me": me_response(actor),
         "people": people_summaries(db),
         "closed_through_year": closed_through_year(db),

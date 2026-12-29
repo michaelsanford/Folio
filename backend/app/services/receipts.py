@@ -13,6 +13,7 @@ from collections.abc import Sequence
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import StaleDataError
 
 from app.core import clock, receipt_store
 from app.core.household import current_household_id
@@ -20,6 +21,8 @@ from app.core.period_lock import PeriodClosedError, locked_before
 from app.core.visibility import unrestricted
 from app.models.receipt import Receipt
 from app.models.transaction import Transaction
+from app.services.receipt_fields import find_fields, fold, without_card_numbers
+from app.services.receipt_reader import UnreadableError, read_text
 
 logger = logging.getLogger("folio.receipts")
 
@@ -122,6 +125,50 @@ def add_receipt(
         raise
     logger.info("Added receipt %s to transaction %s", receipt.id, receipt.transaction_id)
     return receipt, True
+
+
+def read_receipt(db: Session, receipt: Receipt) -> Receipt | None:
+    """Read the file and keep its text and figures. None if the receipt went
+    meanwhile. Raises ReadingOffError, and PeriodClosedError in a closed year."""
+    txn = transaction_for(db, receipt.transaction_id)
+    if txn is None:
+        return None
+    refuse_if_closed(db, txn)
+    if receipt.read_status == "read":
+        return receipt
+    receipt_id, key, content_type = receipt.id, receipt.storage_key, receipt.content_type
+    near = txn.transaction_date.date()
+    # Reading takes seconds: no database transaction stays open meanwhile.
+    db.commit()
+    try:
+        text = without_card_numbers(read_text(receipt_store.get(key), content_type))
+    except (UnreadableError, receipt_store.ReceiptStorageError):
+        text = None
+
+    current = get_receipt(db, receipt_id)
+    if current is None:
+        return None
+    if text is None:
+        current.read_status = "failed"
+    else:
+        found = find_fields(text, near=near, today=clock.today())
+        current.read_status = "read"
+        current.read_text = text
+        current.read_search = fold(text)
+        current.read_total_cents = found.total_cents
+        current.read_date = found.date
+        current.read_gst_cents = found.gst_cents
+        current.read_hst_cents = found.hst_cents
+        current.read_provincial_cents = found.provincial_cents
+        current.read_provincial_kind = found.provincial_kind
+        current.read_tax_cents = found.tax_cents
+    try:
+        db.commit()  # The closed-year lock runs on flush.
+    except StaleDataError:
+        db.rollback()
+        return None
+    logger.info("Receipt %s: %s", receipt_id, current.read_status)
+    return current
 
 
 def remove_receipt(db: Session, receipt: Receipt) -> None:

@@ -235,6 +235,12 @@ class Settings(BaseSettings):
     FOLIO_BEDROCK_ENABLED: bool = os.getenv("FOLIO_BEDROCK_ENABLED", "").lower() in ("1", "true", "yes")
     FOLIO_BEDROCK_MODEL_ID: str = os.getenv("FOLIO_BEDROCK_MODEL_ID", "amazon.nova-micro-v1:0")
     FOLIO_BEDROCK_REGION: str = os.getenv("FOLIO_BEDROCK_REGION", os.getenv("AWS_DEFAULT_REGION", "ca-central-1"))
+    # Reading photos of receipts (AWS Textract). The template turns it on; PDFs
+    # that hold text are read without it.
+    FOLIO_RECEIPT_READING: bool = os.getenv("FOLIO_RECEIPT_READING", "").strip().lower() in ("1", "true", "yes")
+    FOLIO_RECEIPT_READING_REGION: str = (
+        os.getenv("FOLIO_RECEIPT_READING_REGION") or os.getenv("AWS_REGION") or os.getenv("AWS_DEFAULT_REGION") or "ca-central-1"
+    )
     FOLIO_CLASSIFICATION_THRESHOLD: float = float(os.getenv("FOLIO_CLASSIFICATION_THRESHOLD", "0.75"))
 
     # Model Context Protocol (MCP) Remote Server & Built-in OAuth 2.1

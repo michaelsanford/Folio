@@ -264,6 +264,32 @@ export interface Receipt {
   content_type: string;
   size_bytes: number;
   created_at: string;
+  /** Null or missing: reading hasn't been tried. */
+  read_status?: "read" | "failed" | null;
+  /** What the receipt says, null when in doubt. */
+  read_total_cents?: number | null;
+  read_date?: string | null;
+  read_gst_cents?: number | null;
+  read_hst_cents?: number | null;
+  read_provincial_cents?: number | null;
+  read_provincial_kind?: "QST" | "PST" | null;
+  /** One figure printed for several taxes. */
+  read_tax_cents?: number | null;
+}
+
+/** A category the household's own rules find in a receipt's text. */
+export interface ReceiptSuggestion {
+  receipt_id: string;
+  category_id: string;
+  category_name: string;
+}
+
+/** One receipt file in a backup; `path` is its place in the archive. */
+export interface BackupReceipt {
+  id: string;
+  path: string;
+  sha256: string;
+  size_bytes: number;
 }
 
 export interface Transaction extends Attributed {
@@ -781,6 +807,8 @@ export interface DashboardAnalyticsResponse {
 export interface ServerLimits {
   /** Largest statement upload the server accepts, in megabytes. */
   max_upload_mb: number;
+  /** Receipts that are pictures can be made searchable. */
+  reads_photos?: boolean;
 }
 
 /** `GET /api/bootstrap`: everything the shell needs on first load, in one round trip. */

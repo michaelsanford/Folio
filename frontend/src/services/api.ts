@@ -7,7 +7,9 @@ import type {
   CategoryUsage,
   Transaction,
   Tag,
+  BackupReceipt,
   Receipt,
+  ReceiptSuggestion,
   TransactionCreateInput,
   TransactionListResponse,
   CategorizationRule,
@@ -886,6 +888,12 @@ export const api = {
   },
   /** Fetched rather than linked: the request needs the auth header. */
   getReceiptFile: async (id: string): Promise<Blob> => (await send(`/receipts/${id}/file`)).blob(),
+  /** Makes a saved receipt searchable; `read_status` says whether it worked. */
+  readReceipt: (id: string) => request<Receipt>(`/receipts/${id}/read`, { method: "POST" }),
+  /** For a transaction without a category; null when nothing clear is found. */
+  getReceiptSuggestion: (transactionId: string) =>
+    request<ReceiptSuggestion | null>(`/transactions/${transactionId}/receipt-suggestion`),
+  getBackupReceipts: () => request<BackupReceipt[]>("/maintenance/backup/receipts"),
   deleteReceipt: (id: string) => request<void>(`/receipts/${id}`, { method: "DELETE" }),
 
   // Categorization Rules

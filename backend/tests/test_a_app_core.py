@@ -425,7 +425,7 @@ def test_bootstrap_matches_the_four_initial_requests(client):
     assert body["categories"] == client.get("/api/categories").json()
     assert body["household_members"] == client.get("/api/household/members").json()
     assert body["analytics"].keys() == client.get("/api/analytics/dashboard").json().keys()
-    assert body["limits"] == {"max_upload_mb": settings.MAX_UPLOAD_MB}
+    assert body["limits"] == {"max_upload_mb": settings.MAX_UPLOAD_MB, "reads_photos": False}
 
 
 def test_bootstrap_carries_exchange_rates(client, db_session):

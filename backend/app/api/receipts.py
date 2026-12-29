@@ -1,4 +1,4 @@
-"""Receipts on transactions: list, add, open and delete."""
+"""Receipts on transactions: list, add, read, open and delete."""
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile, status
@@ -11,6 +11,7 @@ from app.models.receipt import Receipt
 from app.models.transaction import Transaction
 from app.schemas.receipt import ReceiptResponse
 from app.services import receipts
+from app.services.receipt_reader import ReadingOffError
 
 router = APIRouter(tags=["Receipts"])
 
@@ -89,6 +90,19 @@ def add_receipt(
         ) from None
     if not created:
         response.status_code = status.HTTP_200_OK
+    return receipt
+
+
+@router.post("/receipts/{receipt_id}/read", response_model=ReceiptResponse)
+def read_receipt(receipt_id: str, db: Session = Depends(get_db)):
+    """Make a saved receipt searchable. A file that can't be read answers 200
+    with ``read_status`` "failed"; asking again tries again."""
+    try:
+        receipt = receipts.read_receipt(db, _receipt(db, receipt_id))
+    except ReadingOffError:
+        raise _refused(409, "reading_off", "Reading photos isn't turned on for this copy of Folio.") from None
+    if receipt is None:
+        raise HTTPException(status_code=404, detail="Receipt not found")
     return receipt
 
 
