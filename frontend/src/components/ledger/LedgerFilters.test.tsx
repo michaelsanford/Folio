@@ -53,7 +53,7 @@ const goBackTo = (state: unknown, url: string) =>
     window.history.replaceState(state, "", url);
     window.dispatchEvent(new PopStateEvent("popstate", { state }));
   });
-const searchBox = () => screen.getByLabelText<HTMLInputElement>("Search payees, notes and amounts");
+const searchBox = () => screen.getByLabelText<HTMLInputElement>("Search payees, notes, amounts and receipts");
 const openPanel = () => {
   fireEvent.click(screen.getByRole("button", { name: /^Filters/ }));
   return screen.getByRole("dialog", { name: "Filter and sort" });

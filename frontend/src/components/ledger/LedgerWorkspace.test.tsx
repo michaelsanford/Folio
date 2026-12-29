@@ -424,7 +424,7 @@ describe("LedgerWorkspace loading and layout", () => {
     const { container } = renderLedger();
     await waitFor(() => expect(screen.getByText("Loblaws")).toBeDefined());
 
-    fireEvent.change(screen.getByLabelText("Search payees, notes and amounts"), { target: { value: "hydro" } });
+    fireEvent.change(screen.getByLabelText("Search payees, notes, amounts and receipts"), { target: { value: "hydro" } });
     await waitFor(() => expect(call).toBe(2));
     expect(screen.getByText("Loblaws")).toBeDefined();
     expect(container.querySelector('section[aria-busy="true"]')).not.toBeNull();
@@ -452,7 +452,7 @@ describe("LedgerWorkspace loading and layout", () => {
     renderLedger();
     await waitFor(() => expect(signals.length).toBe(1));
 
-    fireEvent.change(screen.getByLabelText("Search payees, notes and amounts"), {
+    fireEvent.change(screen.getByLabelText("Search payees, notes, amounts and receipts"), {
       target: { value: "hydro" },
     });
     await waitFor(() => expect(screen.getByText("Hydro One")).toBeDefined());

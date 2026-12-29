@@ -90,8 +90,8 @@ export const LedgerFilterBar: React.FC<Props> = ({
             <input
               id={searchId}
               type="text"
-              placeholder="Payees, notes and amounts"
-              aria-label="Search payees, notes and amounts"
+              placeholder="Payees, amounts, receipts"
+              aria-label="Search payees, notes, amounts and receipts"
               value={typed.q}
               onChange={(e) => type("q", e.target.value)}
               className={`w-full pl-9 ${inputClass}`}

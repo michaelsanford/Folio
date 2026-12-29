@@ -101,7 +101,7 @@ describe("Exporting the ledger", () => {
     list();
     const send = vi.spyOn(api, "exportTransactions").mockResolvedValue(new Blob());
     await open();
-    fireEvent.change(screen.getByRole("textbox", { name: "Search payees, notes and amounts" }), {
+    fireEvent.change(screen.getByRole("textbox", { name: "Search payees, notes, amounts and receipts" }), {
       target: { value: "hyd" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Export 1 transaction" }));
