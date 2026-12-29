@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Eye, Paperclip, Trash2 } from "lucide-react";
-import { api, errorMessage } from "../../services/api";
+import { api, ApiError, errorMessage } from "../../services/api";
 import type { Receipt } from "../../types";
 import { Dialog } from "../common/Dialog";
 import { dangerIconButton, iconButton, primaryButton, secondaryButton } from "../common/ui";
 import { prepareReceipt, sizeText } from "./prepareReceipt";
+import { CategorySuggestion, type CategoryTarget } from "./CategorySuggestion";
+import { mismatchText, readSummary } from "./receiptText";
 
 export const MAX_RECEIPTS = 10;
 const ACCEPT = "image/jpeg,image/png,image/webp,application/pdf";
@@ -18,7 +20,17 @@ interface Props {
   /** A viewer, or a closed year: look only. */
   readOnly?: boolean;
   onCountChange?: CountChange;
+  /** Pictures can be made searchable here (PDFs always can). */
+  readsPhotos?: boolean;
+  /** The transaction's, to compare with what the receipts say. */
+  amount?: number;
+  currency?: string;
+  /** Given when the transaction could take a category from its receipts. */
+  category?: CategoryTarget;
 }
+
+/** A request to read that is under way, or one that failed. */
+type Attempt = { busy: true } | { busy: false; message: string; retry: boolean };
 
 const DeleteReceiptDialog: React.FC<{ receipt: Receipt; onClose: () => void; onDone: () => void }> = ({
   receipt,
@@ -68,7 +80,16 @@ const DeleteReceiptDialog: React.FC<{ receipt: Receipt; onClose: () => void; onD
 };
 
 /** A transaction's receipts. Adding and deleting save at once, apart from the form around it. */
-export const ReceiptsSection: React.FC<Props> = ({ transactionId, maxUploadMb, readOnly, onCountChange }) => {
+export const ReceiptsSection: React.FC<Props> = ({
+  transactionId,
+  maxUploadMb,
+  readOnly,
+  onCountChange,
+  readsPhotos = false,
+  amount,
+  currency = "CAD",
+  category,
+}) => {
   const headingId = useId();
   const [items, setItems] = useState<Receipt[] | null>(null);
   // The truth for counting, still right if the dialog closes during an upload.
@@ -79,6 +100,8 @@ export const ReceiptsSection: React.FC<Props> = ({ transactionId, maxUploadMb, r
   const [deleting, setDeleting] = useState<Receipt | null>(null);
   const [image, setImage] = useState<{ url: string; name: string } | null>(null);
   const [refocus, setRefocus] = useState(false);
+  const [attempts, setAttempts] = useState<Record<string, Attempt>>({});
+  const readingRef = useRef(new Set<string>());
   const fileRef = useRef<HTMLInputElement>(null);
   const addRef = useRef<HTMLButtonElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -126,6 +149,28 @@ export const ReceiptsSection: React.FC<Props> = ({ transactionId, maxUploadMb, r
     setRefocus(false);
   }, [refocus]);
 
+  const canRead = (r: Receipt) => !readOnly && (readsPhotos || r.content_type === "application/pdf");
+
+  // Runs on if the dialog closes: the receipt still becomes searchable.
+  const read = async (id: string) => {
+    if (readingRef.current.has(id)) return;
+    readingRef.current.add(id);
+    setAttempts((all) => ({ ...all, [id]: { busy: true } }));
+    let failure: Attempt | null = null;
+    try {
+      const result = await api.readReceipt(id);
+      // Not if it was deleted meanwhile.
+      if (alive.current) show(itemsRef.current.map((r) => (r.id === id ? result : r)));
+    } catch (err) {
+      // The server's own sentence when asking again can't help.
+      const final = err instanceof ApiError && (err.code === "reading_off" || err.code === "period_closed");
+      failure = { busy: false, message: final ? err.message : "Couldn't read this", retry: !final };
+    }
+    readingRef.current.delete(id);
+    if (!alive.current) return;
+    setAttempts(({ [id]: _done, ...rest }) => (failure ? { ...rest, [id]: failure } : rest));
+  };
+
   const upload = async (files: File[]) => {
     setFailures([]);
     for (const [index, file] of files.entries()) {
@@ -134,6 +179,7 @@ export const ReceiptsSection: React.FC<Props> = ({ transactionId, maxUploadMb, r
         const saved = await api.uploadReceipt(transactionId, await prepareReceipt(file, maxUploadMb));
         // A duplicate comes back as the receipt already listed.
         changed([...itemsRef.current.filter((r) => r.id !== saved.id), saved]);
+        if (!saved.read_status && canRead(saved)) void read(saved.id);
       } catch (err) {
         const message = err instanceof Error && err.name === "Error" ? err.message : errorMessage(err);
         setFailures((all) => [...all, { name: file.name, message }]);
@@ -164,6 +210,47 @@ export const ReceiptsSection: React.FC<Props> = ({ transactionId, maxUploadMb, r
   };
 
   const full = (items?.length ?? 0) >= MAX_RECEIPTS;
+  const mismatch = amount === undefined || progress ? null : mismatchText(items ?? [], amount, currency);
+  const readKey = (items ?? [])
+    .filter((r) => r.read_status === "read")
+    .map((r) => r.id)
+    .join();
+
+  const reading = (r: Receipt) => {
+    const attempt = attempts[r.id];
+    let text = "";
+    let action = "";
+    if (attempt?.busy) text = "Reading…";
+    else if (r.read_status === "read") text = readSummary(r, currency);
+    else if (attempt) {
+      text = attempt.message;
+      if (attempt.retry) action = "Try again";
+    } else if (r.read_status === "failed") {
+      text = "Couldn't read this";
+      action = "Try again";
+    } else action = "Make searchable";
+    return (
+      <span className="basis-full flex flex-wrap items-center gap-x-2">
+        <span role="status" className="min-w-0 break-words text-sm text-sub tabular-nums">
+          {text}
+        </span>
+        {action && canRead(r) && (
+          <button
+            type="button"
+            onClick={(e) => {
+              // The button goes while reading: focus stays on its row.
+              e.currentTarget.closest("li")?.focus();
+              void read(r.id);
+            }}
+            aria-label={`${action}: ${r.filename}`}
+            className={`${secondaryButton} ${text ? "" : "-ml-4"}`}
+          >
+            {action}
+          </button>
+        )}
+      </span>
+    );
+  };
 
   return (
     <section aria-labelledby={headingId} className="space-y-2">
@@ -188,7 +275,7 @@ export const ReceiptsSection: React.FC<Props> = ({ transactionId, maxUploadMb, r
       ) : (
         <ul aria-label="Receipts" className="border-y border-subtle divide-y divide-[var(--border-subtle)]">
           {items.map((r) => (
-            <li key={r.id} className="flex flex-wrap items-center gap-x-3 py-1">
+            <li key={r.id} tabIndex={-1} className="flex flex-wrap items-center gap-x-3 py-1">
               <span className="min-w-0 flex-1 basis-32">
                 <span className="block text-base md:text-sm text-main break-all">{r.filename}</span>
                 <span className="block text-sm text-sub tabular-nums">{sizeText(r.size_bytes)}</span>
@@ -209,9 +296,24 @@ export const ReceiptsSection: React.FC<Props> = ({ transactionId, maxUploadMb, r
                   </button>
                 )}
               </span>
+              {reading(r)}
             </li>
           ))}
         </ul>
+      )}
+
+      {amount !== undefined && (
+        <p role="status" className="text-sm text-main break-words">
+          {mismatch}
+        </p>
+      )}
+      {category && !readOnly && (
+        <CategorySuggestion
+          {...category}
+          transactionId={transactionId}
+          readKey={readKey}
+          onDismiss={() => headingRef.current?.focus()}
+        />
       )}
 
       {!readOnly && items !== null && (

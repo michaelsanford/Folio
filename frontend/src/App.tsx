@@ -634,6 +634,7 @@ function AppContent() {
                   onDataModified={refreshAfterLedgerEdit}
                   demoDataAvailable={demoDataAvailable}
                   maxUploadMb={limits.max_upload_mb}
+                  readsPhotos={limits.reads_photos}
                 />
               )}
 

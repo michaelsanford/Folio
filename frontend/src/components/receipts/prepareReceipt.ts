@@ -1,5 +1,6 @@
-const LONGEST_SIDE = 2400;
-const QUALITIES = [0.85, 0.7, 0.55, 0.4];
+const LONGEST_SIDE = 2000;
+const SMALLEST_SIDE = 600;
+const QUALITIES = [0.8, 0.65, 0.5];
 
 export const sizeText = (bytes: number): string =>
   bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -7,14 +8,24 @@ export const sizeText = (bytes: number): string =>
 const toJpeg = (canvas: HTMLCanvasElement, quality: number): Promise<Blob | null> =>
   new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
 
+/** By its first bytes, as the server decides: a photo named .pdf is still a photo. */
+const isPdf = (file: File): Promise<boolean> =>
+  new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result === "%PDF-");
+    reader.onerror = () => resolve(false);
+    reader.readAsText(file.slice(0, 5));
+  });
+
 /**
- * The file to send: as it is when within the limit, otherwise an image scaled
- * down to a JPEG. Throws a sentence for the person when it can't be made to fit.
+ * The file to send. A PDF goes as it is. Anything else is redrawn as a JPEG,
+ * which leaves behind where and when a photo was taken: the original is never
+ * sent. Throws a sentence for the person when that can't be done.
  */
 export async function prepareReceipt(file: File, maxMb: number): Promise<File> {
   const max = maxMb * 1024 * 1024;
-  if (file.size <= max) return file;
-  if (!file.type.startsWith("image/")) {
+  if (await isPdf(file)) {
+    if (file.size <= max) return file;
     throw new Error(`This file is ${sizeText(file.size)}. The limit is ${maxMb} MB.`);
   }
   let bitmap: ImageBitmap;
@@ -22,16 +33,16 @@ export async function prepareReceipt(file: File, maxMb: number): Promise<File> {
     // Turned upright from the camera's EXIF note, which the new JPEG won't carry.
     bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
   } catch {
-    throw new Error("Couldn't read this image to make it smaller.");
+    throw new Error("Your browser couldn't open this as a photo, so it wasn't added. Try a JPEG, PNG or PDF.");
   }
   try {
     const canvas = document.createElement("canvas");
-    for (let side = LONGEST_SIDE; side >= 600; side = Math.round(side * 0.7)) {
+    for (let side = LONGEST_SIDE; side >= SMALLEST_SIDE; side = Math.round(side * 0.8)) {
       const scale = Math.min(1, side / Math.max(bitmap.width, bitmap.height));
       canvas.width = Math.max(1, Math.round(bitmap.width * scale));
       canvas.height = Math.max(1, Math.round(bitmap.height * scale));
       const context = canvas.getContext("2d");
-      if (!context) break;
+      if (!context) throw new Error("Your browser couldn't prepare this photo, so it wasn't added.");
       // JPEG has no transparency; without this it would turn black.
       context.fillStyle = "#ffffff";
       context.fillRect(0, 0, canvas.width, canvas.height);
@@ -39,7 +50,8 @@ export async function prepareReceipt(file: File, maxMb: number): Promise<File> {
       for (const quality of QUALITIES) {
         const blob = await toJpeg(canvas, quality);
         if (blob && blob.size <= max) {
-          return new File([blob], `${file.name.replace(/\.[^.]*$/, "")}.jpg`, { type: "image/jpeg" });
+          const stem = file.name.replace(/\.[^.]*$/, "") || "receipt";
+          return new File([blob], `${stem}.jpg`, { type: "image/jpeg" });
         }
       }
     }

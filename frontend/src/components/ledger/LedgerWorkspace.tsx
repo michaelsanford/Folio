@@ -80,6 +80,8 @@ interface LedgerWorkspaceProps {
   demoDataAvailable?: boolean;
   /** The server's upload limit; larger pictures are scaled down first. */
   maxUploadMb?: number;
+  /** Receipts that are pictures can be made searchable. */
+  readsPhotos?: boolean;
 }
 
 const PAGE_SIZE = 50;
@@ -126,6 +128,7 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
   onDataModified,
   demoDataAvailable = false,
   maxUploadMb = 25,
+  readsPhotos = false,
 }) => {
   const canEdit = useCanEdit();
   const session = useSession();
@@ -1364,6 +1367,17 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
                 transactionId={editingTxn.id}
                 maxUploadMb={maxUploadMb}
                 onCountChange={setReceiptCount}
+                readsPhotos={readsPhotos}
+                amount={editingTxn.amount}
+                currency={editingTxn.currency}
+                category={
+                  canEditRow(editingTxn) && !isSplitTxn(editingTxn) && !editingTxn.splits?.[0]?.category_id
+                    ? {
+                        categoryId: txnFormData.category_id,
+                        onUse: (category_id) => setTxnFormData((data) => ({ ...data, category_id })),
+                      }
+                    : undefined
+                }
               />
             ) : (
               <p className="text-sm text-sub">You can add receipts once the transaction is saved.</p>
@@ -1435,7 +1449,13 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
           />
           {!canEditRow(sheetTxn) && !!sheetTxn.receipt_count && (
             <div className="mt-4">
-              <ReceiptsSection transactionId={sheetTxn.id} maxUploadMb={maxUploadMb} readOnly />
+              <ReceiptsSection
+                transactionId={sheetTxn.id}
+                maxUploadMb={maxUploadMb}
+                amount={sheetTxn.amount}
+                currency={sheetTxn.currency}
+                readOnly
+              />
             </div>
           )}
           {!isSplitTxn(sheetTxn) && (
@@ -1455,7 +1475,13 @@ export const LedgerWorkspace: React.FC<LedgerWorkspaceProps> = ({
 
       {receiptsTxn && (
         <Dialog title={payeeOf(receiptsTxn)} onClose={() => setReceiptsTxn(null)}>
-          <ReceiptsSection transactionId={receiptsTxn.id} maxUploadMb={maxUploadMb} readOnly />
+          <ReceiptsSection
+            transactionId={receiptsTxn.id}
+            maxUploadMb={maxUploadMb}
+            amount={receiptsTxn.amount}
+            currency={receiptsTxn.currency}
+            readOnly
+          />
         </Dialog>
       )}
 
