@@ -14,6 +14,7 @@ from app.core.household import current_household_id
 from app.core.money import to_cents
 from app.core.period_lock import open_period
 from app.models.category import Category
+from app.models.receipt import Receipt
 from app.models.tag import TransactionTag
 from app.models.transaction import Transaction, TransactionSplit, TransactionStatus
 from app.schemas.transaction import (
@@ -29,6 +30,7 @@ from app.services.ledger import export
 from app.services.ledger import transactions as ledger
 from app.services.ledger.search import MAX_CENTS, like_pattern, parse_amount_search
 from app.services.ledger.transactions import LedgerError
+from app.services.receipt_fields import fold
 
 router = APIRouter(prefix="/transactions", tags=["Transactions"])
 
@@ -36,6 +38,8 @@ router = APIRouter(prefix="/transactions", tags=["Transactions"])
 CATEGORIZE_BATCH = 500
 # Rows one slice may change, under the database's limit of 3,000.
 CATEGORIZE_ROWS = 2000
+# Shorter searches would match nearly every receipt's text.
+RECEIPT_SEARCH_MIN = 3
 
 # Public sort keys -> columns. ``amount`` is a Python property over
 # ``amount_cents``; ordering by the property raised instead of sorting.
@@ -151,13 +155,25 @@ def export_transactions(
     )
 
 
-def search_condition(search: str):
-    """Payee or notes containing the text, or, for an amount, that size in either direction."""
+def search_condition(db: Session, search: str):
+    """Payee, notes or a receipt containing the text, or, for an amount, that size in either direction."""
     pattern = like_pattern(search)
     matches = [
         column.ilike(pattern, escape="\\")
         for column in (Transaction.raw_payee, Transaction.normalized_payee, Transaction.notes)
     ]
+    folded = fold(search)
+    if len(folded.strip()) >= RECEIPT_SEARCH_MIN:
+        # EXISTS for the same reason as the category filter below.
+        matches.append(
+            select(Receipt.id)
+            .where(
+                Receipt.household_id == current_household_id(db),
+                Receipt.transaction_id == Transaction.id,
+                Receipt.read_search.like(like_pattern(folded), escape="\\"),
+            )
+            .exists()
+        )
     cents = parse_amount_search(search)
     if cents is not None:
         either = [cents, -cents]
@@ -287,7 +303,7 @@ def _filtered(
         query = query.filter(tag_condition(db, tag_id))
 
     if search:
-        query = query.filter(search_condition(search))
+        query = query.filter(search_condition(db, search))
 
     return query
 

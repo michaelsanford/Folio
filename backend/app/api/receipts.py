@@ -9,8 +9,8 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.models.receipt import Receipt
 from app.models.transaction import Transaction
-from app.schemas.receipt import ReceiptResponse
-from app.services import receipts
+from app.schemas.receipt import ReceiptResponse, ReceiptSuggestion
+from app.services import receipt_suggestion, receipts
 from app.services.receipt_reader import ReadingOffError
 
 router = APIRouter(tags=["Receipts"])
@@ -57,6 +57,12 @@ def _read(file: UploadFile) -> bytes:
 @router.get("/transactions/{transaction_id}/receipts", response_model=list[ReceiptResponse])
 def list_receipts(transaction_id: str, db: Session = Depends(get_db)):
     return receipts.list_for(db, _transaction(db, transaction_id).id)
+
+
+@router.get("/transactions/{transaction_id}/receipt-suggestion", response_model=ReceiptSuggestion | None)
+def suggest_category(transaction_id: str, db: Session = Depends(get_db)):
+    """A category the transaction's receipts point to, or null. Changes nothing."""
+    return receipt_suggestion.suggest(db, _transaction(db, transaction_id))
 
 
 @router.post(

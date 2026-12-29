@@ -56,7 +56,7 @@ def _parse_dt(value: str | None) -> datetime | None:
 def register_transaction_tools(mcp: MCPServer) -> None:
     @mcp.tool(
         name="search_transactions",
-        description="Search and filter visible ledger transactions with pagination and matching sum. Expenses are negative, income is positive. tag is a tag name or id.",
+        description="Search and filter visible ledger transactions with pagination and matching sum. Expenses are negative, income is positive. search matches payees, notes, amounts and the text of attached receipts (which is never returned). tag is a tag name or id.",
         annotations=READ_ONLY,
     )
     def search_transactions(
@@ -141,7 +141,7 @@ def register_transaction_tools(mcp: MCPServer) -> None:
                 if tag_id:
                     sum_q = sum_q.filter(tag_condition(db, tag_id))
                 if search:
-                    sum_q = sum_q.filter(search_condition(search))
+                    sum_q = sum_q.filter(search_condition(db, search))
                 matching_sum_cents = int(sum_q.scalar() or 0)
 
                 tag_service.attach_labels(db, rows)

@@ -22,3 +22,9 @@ class ReceiptResponse(BaseModel):
     read_tax_cents: int | None = None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class ReceiptSuggestion(BaseModel):
+    receipt_id: str
+    category_id: str
+    category_name: str

@@ -63,6 +63,7 @@ def test_the_file_is_a_utf8_attachment_with_crlf_and_unicode(client, db_session,
         "Notes": "line one\nline two, \"q\"",
         "Status": "Cleared",
         "Transaction ID": txn.id,
+        "Receipts": "",
     }
 
 
