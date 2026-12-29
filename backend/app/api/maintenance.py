@@ -29,6 +29,7 @@ from app.core.database import get_db
 from app.core.log_safety import safe
 from app.core.visibility import unrestricted, visible_account_ids
 from app.models.account import Account
+from app.models.receipt import Receipt
 from app.services.categorization.transfer_matcher import link_offsetting_transfers
 from app.services.snapshots.balance_history import backfill_all
 
@@ -54,7 +55,8 @@ def _refuse_hidden_accounts(db: Session) -> None:
 @router.get("/backup")
 def download_backup(actor: Actor = Depends(require_owner), db: Session = Depends(get_db)):
     """The household's records as the command-line export writes them
-    (``.db.zst``), without receipt files and what is private to other people."""
+    (``.db.zst``), without what is private to other people. The receipt files
+    are listed by ``/backup/receipts``; the browser adds them."""
     # Loads the migration library, which would slow every cold start.
     from app.services.archive.export import ExportFor, export_database
 
@@ -84,6 +86,26 @@ def download_backup(actor: Actor = Depends(require_owner), db: Session = Depends
             "Cache-Control": "no-store",
         },
     )
+
+
+class BackupReceipt(BaseModel):
+    id: str
+    path: str
+    sha256: str
+    size_bytes: int
+
+
+@router.get("/backup/receipts", response_model=list[BackupReceipt], dependencies=[Depends(require_owner)])
+def list_backup_receipts(response: Response, db: Session = Depends(get_db)):
+    """The files that belong beside the database export, which holds every
+    receipt row once no account is hidden from the person asking."""
+    _refuse_hidden_accounts(db)
+    with unrestricted():
+        rows = db.execute(
+            select(Receipt.id, Receipt.storage_key, Receipt.sha256, Receipt.size_bytes).order_by(Receipt.id)
+        ).all()
+    response.headers["Cache-Control"] = "no-store"
+    return [BackupReceipt(id=i, path=key, sha256=digest, size_bytes=size) for i, key, digest, size in rows]
 
 
 def forbid_in_production() -> None:

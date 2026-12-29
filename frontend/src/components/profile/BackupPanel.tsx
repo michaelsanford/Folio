@@ -1,41 +1,65 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Download } from "lucide-react";
 import { api, ApiError, errorMessage } from "../../services/api";
+import { buildBackup } from "../../utils/backupArchive";
 import { saveBlob } from "../../utils/download";
 import { todayIsoDate } from "../../utils/format";
+import { ZipTooLargeError } from "../../utils/zip";
 import { primaryButton } from "../common/ui";
+
+/** As many missing receipts as are named here; missing.txt has them all. */
+const SHOWN = 10;
 
 /** An owner's copy of the whole household. */
 export const BackupPanel: React.FC = () => {
   const [busy, setBusy] = useState(false);
-  const [saved, setSaved] = useState<string | null>(null);
+  const [status, setStatus] = useState<string | null>(null);
+  const [missing, setMissing] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const running = useRef<AbortController | null>(null);
+
+  useEffect(() => () => running.current?.abort(), []);
 
   const download = async () => {
     if (busy) return;
+    const { signal } = (running.current = new AbortController());
     setBusy(true);
-    setSaved(null);
+    setStatus(null);
+    setMissing([]);
     setError(null);
     try {
-      const blob = await api.downloadBackup();
-      const name = `folio-backup-${todayIsoDate()}.db.zst`;
-      saveBlob(blob, name);
-      setSaved(`Saved ${name}`);
+      const backup = await buildBackup(
+        { database: api.downloadBackup, receipts: api.getBackupReceipts, file: api.getReceiptFile },
+        { signal, onProgress: (number, of) => setStatus(`Adding receipt ${number} of ${of}`) },
+      );
+      const name = `folio-backup-${todayIsoDate()}.zip`;
+      saveBlob(backup.blob, name);
+      setStatus(`Saved ${name}`);
+      setMissing(backup.missing.map((r) => r.id));
     } catch (err) {
+      if (signal.aborted) return;
+      setStatus(null);
+      if (err instanceof ZipTooLargeError) {
+        setError(
+          "This backup is too big for one file. Use the command-line export described in the README. Nothing was saved.",
+        );
+        return;
+      }
       // Not allowed, or too large: the server's sentence says it all.
       const explained = err instanceof ApiError && (err.status === 403 || err.status === 413);
-      setError(explained ? errorMessage(err) : `Couldn't download the backup. ${errorMessage(err)}`);
+      const reason = explained ? errorMessage(err) : `Couldn't download the backup. ${errorMessage(err)}`;
+      setError(`${reason} Nothing was saved.`);
     } finally {
-      setBusy(false);
+      if (!signal.aborted) setBusy(false);
     }
   };
 
   return (
     <div className="space-y-4">
       <p className="text-base text-main break-words">
-        Everything in this household in one file, for safekeeping or moving to another copy of Folio. Receipt files
-        aren't included, and neither is what others keep private, such as their contribution room. Anyone who has the
-        file can read it, so keep it somewhere safe.
+        Everything in this household in one .zip file, receipt files included, for safekeeping or moving to another copy
+        of Folio. What others keep private, such as their contribution room, is left out. Anyone who has the file can
+        read it, so keep it somewhere safe.
       </p>
       <button
         type="button"
@@ -47,8 +71,24 @@ export const BackupPanel: React.FC = () => {
         <span>{busy ? "Preparing…" : "Download backup"}</span>
       </button>
       <p role="status" className="text-sm text-sub break-words">
-        {saved}
+        {status}
       </p>
+      {missing.length > 0 && (
+        <div role="alert" className="p-3 rounded-lg bg-surface-subtle text-sm text-main break-words space-y-2">
+          <p>
+            {missing.length === 1 ? "1 receipt file couldn't" : `${missing.length} receipt files couldn't`} be included.
+            Everything else was saved, and missing.txt in the .zip lists what was left out.
+          </p>
+          <ul className="space-y-1">
+            {missing.slice(0, SHOWN).map((id) => (
+              <li key={id} className="break-all">
+                Receipt {id}
+              </li>
+            ))}
+          </ul>
+          {missing.length > SHOWN && <p>And {missing.length - SHOWN} more.</p>}
+        </div>
+      )}
       {error && (
         <p role="alert" className="p-3 rounded-lg bg-surface-subtle text-sm text-main break-words">
           {error}

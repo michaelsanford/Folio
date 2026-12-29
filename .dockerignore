@@ -10,6 +10,7 @@ backend/data/
 **/*.db-shm
 **/*.bak
 **/folio-*-backup-*
+**/folio-backup*.zip
 **/*-archives/
 
 # Virtualenvs: large, and built for the wrong platform.

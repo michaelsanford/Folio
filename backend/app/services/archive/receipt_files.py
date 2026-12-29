@@ -22,7 +22,9 @@ logger = logging.getLogger("folio.receipts")
 
 def _rows(db: Session):
     return db.execute(
-        select(Receipt.id, Receipt.storage_key, Receipt.sha256, Receipt.content_type).order_by(Receipt.id)
+        select(Receipt.id, Receipt.storage_key, Receipt.sha256, Receipt.content_type, Receipt.size_bytes).order_by(
+            Receipt.id
+        )
     ).all()
 
 
@@ -42,7 +44,7 @@ def copy_out(db: Session, folder: Path) -> dict[str, int]:
     """Write every receipt's file into ``folder``."""
     folder.mkdir(parents=True, exist_ok=True)
     done, problems = 0, []
-    for receipt_id, key, sha256, _ in _rows(db):
+    for receipt_id, key, sha256, _, _ in _rows(db):
         try:
             data = receipt_store.get(key)
             target = _inside(folder, key)
@@ -62,7 +64,7 @@ def copy_out(db: Session, folder: Path) -> dict[str, int]:
 def put_back(db: Session, folder: Path) -> dict[str, int]:
     """Store the files in ``folder`` under the keys the imported rows name."""
     done, problems = 0, []
-    for receipt_id, key, sha256, content_type in _rows(db):
+    for receipt_id, key, sha256, content_type, _ in _rows(db):
         try:
             source = _inside(folder, key)
             if not source.is_file():

@@ -1,8 +1,8 @@
 """Deploy-time database tasks.
 
     uv run python -m app.cli migrate [--app-role-arn ARN]
-    uv run python -m app.cli export <dir outside the repo>/folio-backup.db.zst [--receipts <folder>]
-    uv run python -m app.cli import <dir outside the repo>/folio-backup.db.zst [--receipts <folder>]
+    uv run python -m app.cli export <dir outside the repo>/folio-backup.zip [--no-receipts]
+    uv run python -m app.cli import <dir outside the repo>/folio-backup.zip
 
 Brings the schema to head, seeds the default categories and rules, and, on the
 serverless database, makes sure the app's own database role exists, may read
@@ -14,12 +14,15 @@ that stopped half way continues from where it stopped.
 
 Locally the same command migrates and seeds the DATABASE_URL database.
 
-``export`` writes every table to a portable, compressed SQLite file (the
-teardown backup); ``import`` loads one into an empty, migrated database
-(run ``migrate`` first, then import before anything else writes to it).
-``--receipts`` copies the receipt files too: out to ``<folder>/<household>/<year>/<id>``,
-and back under the same keys. Against the serverless database, set
-S3_BUCKET_NAME to the stack's bucket.
+``export`` writes a ``.zip`` holding every table, as a portable, compressed
+SQLite file, and the receipt files (services/archive/backup_zip.py);
+``--no-receipts`` leaves the files out. A path ending in ``.db.zst`` gets the
+database file alone (the teardown backup). ``import`` loads either into an
+empty, migrated database (run ``migrate`` first, then import before anything
+else writes to it). ``--receipts`` also copies the files out to
+``<folder>/<household>/<year>/<id>``, or back from there under the same keys.
+Against the serverless database, set S3_BUCKET_NAME to the stack's bucket when
+receipts are involved.
 """
 from __future__ import annotations
 
@@ -339,10 +342,12 @@ def main(argv: list[str] | None = None) -> int:
     uc.add_argument("--template", required=True)
     uc.add_argument("--stack-name", required=True)
     uc.add_argument("--region", required=True)
-    e = sub.add_parser("export", help="write every table to a .db.zst file")
-    e.add_argument("path")
-    e.add_argument("--receipts", metavar="FOLDER", help="also copy the receipt files into this folder")
-    i = sub.add_parser("import", help="load a .db.zst export into an empty database")
+    e = sub.add_parser("export", help="back up every table and receipt to a .zip file")
+    e.add_argument("path", help="a .zip, or a .db.zst for the database alone")
+    which = e.add_mutually_exclusive_group()
+    which.add_argument("--receipts", metavar="FOLDER", help="also copy the receipt files into this folder")
+    which.add_argument("--no-receipts", action="store_true", help="leave the receipt files out of the .zip")
+    i = sub.add_parser("import", help="load a .zip or .db.zst backup into an empty database")
     i.add_argument("path")
     i.add_argument("--receipts", metavar="FOLDER", help="also put back the receipt files from this folder")
     args = parser.parse_args(argv)
@@ -360,21 +365,44 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command in ("export", "import"):
         from pathlib import Path
 
+        from app.services.archive import backup_zip
         from app.services.archive.export import export_database, import_database
         from app.services.archive.receipt_files import copy_out, put_back
 
-        if args.receipts and settings.is_dsql and not settings.S3_BUCKET_NAME:
+        path = Path(args.path)
+        if args.command == "export":
+            bare = path.name.lower().endswith(".db.zst")
+            zipped_receipts = not bare and not args.no_receipts
+        else:
+            bare = not backup_zip.is_zip(path)
+            if bare and path.suffix.lower() == ".zip":
+                parser.error("this isn't a backup .zip")
+            zipped_receipts = not bare and backup_zip.has_receipts(path)
+        if (args.receipts or zipped_receipts) and settings.is_dsql and not settings.S3_BUCKET_NAME:
             parser.error("set S3_BUCKET_NAME to the stack's bucket to copy receipts")
         engine = _admin_engine()
         try:
             with Session(engine) as db:
                 if args.command == "export":
-                    counts = export_database(db, Path(args.path))
+                    if bare:
+                        with backup_zip.replacing(path) as part:
+                            counts = export_database(db, part)
+                        if not args.receipts:
+                            logger.info("Receipt files aren't included. Use a .zip path, or add --receipts FOLDER.")
+                    else:
+                        counts = backup_zip.write_backup(db, path, receipts=not args.no_receipts)
                     if args.receipts:
                         copy_out(db, Path(args.receipts))
                 else:
-                    _clear_seeded_defaults(db)
-                    counts = import_database(db, Path(args.path))
+                    if bare:
+                        _clear_seeded_defaults(db)
+                        counts = import_database(db, path)
+                    else:
+                        # Checks the database part before the seeded rows are cleared.
+                        with backup_zip.open_backup(path) as backup:
+                            _clear_seeded_defaults(db)
+                            counts = import_database(db, backup.database)
+                            backup.restore_receipts(db)
                     if args.receipts:
                         put_back(db, Path(args.receipts))
         finally:

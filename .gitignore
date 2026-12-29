@@ -70,6 +70,7 @@ samconfig.toml
 *.db-wal
 *.db-shm
 folio-*-backup-*
+folio-backup*.zip
 *-archives/
 *.pre-migrate-*.bak
 

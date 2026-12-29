@@ -1,4 +1,5 @@
 """An owner's backup download."""
+import hashlib
 import logging
 import sqlite3
 import tempfile
@@ -8,6 +9,7 @@ import pytest
 from sqlalchemy.orm import Session
 
 from app.core.archive_store import decompress_file
+from app.core import receipt_store
 from app.core.config import settings
 from app.core.database import Base
 from app.models.account import Account
@@ -118,8 +120,9 @@ def test_refused_while_any_account_is_not_theirs_to_see(as_person, records, db_s
     account.owners = [db_session.get(HouseholdMember, records["blair"])]
     account.visibility = visibility
     db_session.commit()
-    res = _alex(as_person).get("/api/maintenance/backup")
-    assert res.status_code == 403
+    for url in ("/api/maintenance/backup", "/api/maintenance/backup/receipts"):
+        res = _alex(as_person).get(url)
+        assert res.status_code == 403
     detail = res.json()["detail"]
     assert detail["code"] == "backup_has_hidden_accounts"
     assert "Blair" not in detail["message"] and not any(c.isdigit() for c in detail["message"])
@@ -128,9 +131,30 @@ def test_refused_while_any_account_is_not_theirs_to_see(as_person, records, db_s
 @pytest.mark.parametrize("sub", ["blair-sub", "casey-sub"])
 def test_only_owners_may_download(as_person, records, sub):  # noqa: F811
     # Blair can edit; Casey, new here, can only view.
-    res = as_person(sub, f"{sub}@example.com").get("/api/maintenance/backup")
-    assert res.status_code == 403
-    assert res.json()["detail"]["code"] == "owner_only"
+    person = as_person(sub, f"{sub}@example.com")
+    for url in ("/api/maintenance/backup", "/api/maintenance/backup/receipts"):
+        res = person.get(url)
+        assert res.status_code == 403
+        assert res.json()["detail"]["code"] == "owner_only"
+
+
+def test_the_receipt_list_names_each_file_with_its_checksum(as_person, records, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(settings, "DATA_DIR", tmp_path / "data")
+    alex, data = _alex(as_person), b"%PDF-1.7 bill"
+    added = alex.post(
+        f"/api/transactions/{records['txn']}/receipts", files={"file": ("bill.pdf", data, "application/pdf")}
+    ).json()
+    res = alex.get("/api/maintenance/backup/receipts")
+    assert res.status_code == 200, res.text
+    assert res.headers["cache-control"] == "no-store"
+    (row,) = res.json()
+    assert row == {
+        "id": added["id"],
+        "path": row["path"],
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "size_bytes": len(data),
+    }
+    assert receipt_store.get(row["path"]) == data
 
 
 def test_the_passphrase_owner_gets_everything_even_in_production(client, db_session, tmp_path, monkeypatch):
