@@ -381,8 +381,12 @@ Folio provides statutory tracking for Canadian tax-advantaged accounts:
 ### 10. Receipts
 
 - Attach photos or PDFs (JPEG, PNG, WebP or PDF) to a transaction, up to 10 per transaction. Each file is limited by `FOLIO_MAX_UPLOAD_MB` (25 MB by default, 4 MB on AWS; see [Limits](#limits)).
-- **Privacy**: a receipt is seen only by people who can see its transaction. Files are always served through the app, which checks that first; there are no public links.
-- **Closed years**: once a transaction's year is closed, receipts can't be added to it or deleted from it. You can still open them. The year's archive doesn't include them.
+- **Photos are made smaller first**: the browser turns each photo upright and saves it as a JPEG of at most 2,000 pixels on its longest side, still easy to read. The original isn't sent or kept, and its hidden details, such as where it was taken, are left behind. PDFs are kept as they are.
+- **Reading**: once a receipt is saved, Folio reads its text and shows the total, date and taxes (GST, HST, QST or PST) it finds. A figure it isn't sure of is left blank. Receipts added earlier have a **Make searchable** button. If reading fails the receipt is still saved, and **Try again** repeats it.
+- **What it's used for**: the ledger's search also looks in receipts. If the receipts don't match the transaction's amount, Folio says so and changes nothing. If the transaction has no category, Folio may suggest one from the receipt, using only the local tiers of the classification engine; nothing is set until you accept it and save.
+- **Where they are read**: a PDF that contains text is read inside Folio. Photos and scanned PDFs (first 3 pages) are sent to Amazon Textract in the stack's own region when `FOLIO_RECEIPT_READING` is on, the default on AWS. Docker and local installs leave it off unless you turn it on and supply AWS credentials allowed to call `textract:DetectDocumentText`.
+- **Privacy**: a receipt, and the text read from it, is seen only by people who can see its transaction. Files are always served through the app, which checks that first; there are no public links.
+- **Closed years**: once a transaction's year is closed, receipts can't be added to it, deleted from it or newly read. You can still open them, and search those already read. The year's archive doesn't include them.
 - Deleting a transaction or an account deletes its receipts.
 - **Where they are kept**: under `receipts/` in the private S3 bucket on AWS (Standard storage), and in `FOLIO_DATA_DIR/receipts` (by default `backend/data/receipts`) on Docker and local installs. Database exports and AWS Backup don't contain the files; see [Backups & Restore](#backups--restore).
 
@@ -438,6 +442,7 @@ flowchart LR
     BK[AWS Backup<br/>daily, 14 days] -.-> DB
     LWA -->|Session + origin secrets at startup| SM[(AWS Secrets Manager)]
     LWA -->|Sign-In / JWKS / TOTP MFA| COG[(AWS Cognito<br/>Invite-Only User Pool, Plus tier)]
+    LWA -.->|Receipt photos| TX[(Amazon Textract<br/>same region)]
     LWA -.->|Optional Recourse| BR[(AWS Bedrock<br/>Amazon Nova Micro)]
 ```
 
@@ -626,7 +631,7 @@ Folio implements a defense-in-depth security model for hosting financial data:
 - **Structured Logs**: Every request writes one JSON access line (`folio.access`: method, path without the query string, status, duration, request ID, client IP). Uvicorn's startup and error lines are JSON too, and `GET`/`HEAD` both work on `/` and `/api/health`.
 - **Database access**: The database has no password. The function connects to the Aurora DSQL endpoint over TLS with a short-lived IAM authentication token as the `folio_app` role, which may read and write rows but not change the schema; `deploy.ps1` maps that role to the function's IAM role. The cluster has deletion protection on and is retained when the stack is deleted.
 - **S3 Bucket Protection**: The bucket for archives and receipts blocks all public access, enforces bucket-owner object ownership (`BucketOwnerEnforced`, ACLs disabled), encrypts objects with SSE-S3 (`AES256`), keeps versions, and has a bucket policy that denies any request not made over TLS. Nothing in it is public: archives and receipts are read and served by the app after its own permission checks.
-- **Least-Privilege IAM**: The Lambda role may connect to the stack's own database as a non-admin role (`dsql:DbConnect` on that cluster only), read and write `archives/*` (closed-year archives) and read, write and delete `receipts/*` (receipt files) in the stack's bucket, without permission to list it, and read only the stack's two secrets. With Cognito on, it may create, look up, update (their name), disable, enable, sign out and delete users in the stack's own user pool only, for in-app people management. `bedrock:InvokeModel` is granted only when `EnableBedrock` is `true`, and only for the configured model or inference profile.
+- **Least-Privilege IAM**: The Lambda role may connect to the stack's own database as a non-admin role (`dsql:DbConnect` on that cluster only), read and write `archives/*` (closed-year archives) and read, write and delete `receipts/*` (receipt files) in the stack's bucket, without permission to list it, and read only the stack's two secrets. With Cognito on, it may create, look up, update (their name), disable, enable, sign out and delete users in the stack's own user pool only, for in-app people management. `textract:DetectDocumentText` is granted only while `EnableReceiptReading` is `true` (it has no resource to narrow it to). `bedrock:InvokeModel` is granted only when `EnableBedrock` is `true`, and only for the configured model or inference profile.
 - **Container Non-Root Isolation**: Multi-stage Docker execution runs as an unprivileged `appuser` (UID 1000) with no login shell, which can write only to `/app/data` (the application code is owned by root). Base images are pinned by digest, and the runtime image adds no OS packages (no `curl`, no `sqlite3`; health checks use Python), and the Docker build context excludes `backend/data/`, databases, `.env` files and `samconfig.toml` so no vault data or secrets are baked into the image.
 
 ---
@@ -636,6 +641,8 @@ Folio implements a defense-in-depth security model for hosting financial data:
 - The database holds financial personal information: payees, amounts, dates, balances, account names and masked account numbers (`*XXXX`). Treat the database, its exports, the archive bucket and any backup copies accordingly.
 - Appearance settings (theme, light or dark mode, type style, number format, the collapsed sidebar, your avatar, the accounts hidden from the dashboard, the ledger columns you show, and how the dashboard shows accounts) and what you enter under **About you** are stored per user in the vault, in the `user_preferences` table, so they follow you to any device or browser and are backed up with the vault. They arrive with the rest of the start-up data in one request. Each Cognito user has their own row, keyed by their Cognito user ID; the master passphrase owner has one. The browser also keeps a copy so the sign-in screen opens in your colours, and changes are saved about a second after you stop adjusting them.
 - Receipts often show more than the transaction does: card digits, addresses, what was bought. Only people who can see the transaction can see them. On AWS they are kept in the private bucket; a deleted one remains as an old version for 30 days, then is removed (see [Serverless Architecture Highlights](#serverless-architecture-highlights) for reused buckets).
+- The text read from receipts is stored in the database, so exports and AWS Backup contain it. Numbers that look like card numbers are removed first. The text is never written to logs or the ledger's CSV, and connected AI apps can find a transaction by it but aren't given it.
+- With receipt reading on (the default on AWS), receipt photos and scanned PDFs are sent to Amazon Textract in the stack's region. AWS may keep and use such content to improve its AI services unless your account or organization has an [AI services opt-out policy](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_ai-opt-out.html). To send nothing, deploy with `-EnableReceiptReading:$false`.
 - On AWS, uploaded statements are parsed in memory and are not archived: `/tmp` disappears with the instance. Only the parsed transactions are stored in the database. Docker and local installs keep a copy of each uploaded statement in the uploads directory.
 - With Bedrock enabled, transactions that the local tiers cannot classify are sent to the configured Bedrock model: raw payee text, amount, currency, account type and date, plus your category names. A cross-region inference profile (for example `us.amazon.nova-micro-v1:0`) may process that data outside `ca-central-1`. If that matters to you, leave Bedrock off (the default) or choose a model that runs in your region.
 
@@ -647,6 +654,7 @@ Folio implements a defense-in-depth security model for hosting financial data:
 - **Downloads**: a CSV export or a backup made in the browser can be up to 100 MB, or 4 MB on AWS, where a response is capped at 6 MB and files are base64-encoded in it. A CSV export also stops at 100,000 transactions. Over the limit, export a shorter date range, or make the backup on the command line.
 - **Receipts**: JPEG, PNG, WebP or PDF, up to 10 per transaction, each within the upload size above. On AWS a file also has to fit the 6 MB response limit to be downloaded, so a receipt over about 4 MB that was imported from a Docker or local install can't be opened there.
 - **PDF statements**: a PDF whose compressed contents expand past 32 MB is refused, so a small upload can't exhaust memory.
+- **Reading receipts**: the first 3 pages of a PDF, and up to 20,000 characters. Handwriting, faded print and blurred photos may be read wrongly or not at all.
 - **Bedrock classification time**: Bedrock gets at most 20 seconds per request (12-second read timeout, no retries), so a request stays inside the 30-second Lambda and CloudFront limit. Rows Bedrock hasn't answered by then stay uncategorised instead of failing the request.
 - **Cognito email**: The pool uses Cognito's default email sender, which is limited to 50 emails per day. That is plenty for household invitations; configure Amazon SES on the user pool if you need more.
 - **Statement rows**: Rows that cannot be read are reported in the preview and skipped rather than imported with a guessed date. Identical same-day rows within one statement are kept as separate transactions. Payees and notes longer than the database holds are shortened in the preview.
@@ -714,6 +722,7 @@ sam validate -t template.yaml --lint
 | `-MasterPassword` | | Hashed locally with bcrypt; only the hash is sent (`MasterPasswordHash`). |
 | `-EnableBedrock` | Off | Tier 4 Bedrock classification. `-EnableBedrock:$false` turns it off. |
 | `-BedrockModelId` | `amazon.nova-micro-v1:0` | Model ID or inference profile ID. IAM access is granted to this ID only. |
+| `-EnableReceiptReading` | On | Read receipt photos and scanned PDFs with Amazon Textract so they can be searched. `-EnableReceiptReading:$false` turns it off. |
 | `-AlarmEmail` | | Email for alarm (SNS) and budget notifications. Pass `''` to remove. |
 | `-MonthlyBudgetUsd` | `5` | Account-wide monthly cost budget in USD. Only created when an alarm email is set. |
 | `-ExistingVaultBucket` | | Reuse a retained archive bucket instead of creating one. |
@@ -818,7 +827,7 @@ For a single household the deployment typically costs a few dollars a month:
 - **AWS Backup**: daily backups kept 14 days, billed per GB-month of backup storage: cents for a household. Turn off with `-EnableBackups:$false`.
 - **Secrets Manager, about $0.80/month**: two secrets at about $0.40 each.
 - **Closed-year archives**: stored in S3 Glacier Instant Retrieval (about a sixth of the Standard storage price, with a 90-day minimum and 128 KB minimum billable size per object). A year of household transactions is typically well under 1 MB compressed, so archives cost cents per year.
-- **Receipts**: S3 Standard storage, a few cents per GB-month. A few hundred photos is well under 1 GB.
+- **Receipts**: S3 Standard storage, a few cents per GB-month. A few hundred photos is well under 1 GB. Reading photos costs a fraction of a cent per page (see [Textract pricing](https://aws.amazon.com/textract/pricing/), Detect Document Text).
 - **Cognito Plus**: billed per monthly active user, roughly $0.02 per MAU at the time of writing. Cognito's free tier applies to the Lite and Essentials tiers, not Plus, so check current Cognito pricing. A `-DisableCognito` deployment has no Cognito cost.
 - **Bounded storage**: The ECR lifecycle policy keeps at most 5 images, and logs are kept for 90 days.
 
@@ -1015,6 +1024,8 @@ Tools marked ✎ change data: they need the `mcp:write` scope and an owner or me
 | `FOLIO_ORIGIN_SECRET_ARN` | Set by the template (`FolioOriginSecret`) | `""` | Secrets Manager ARN of the origin-verify value that CloudFront sends |
 | `FOLIO_BEDROCK_ENABLED` | `EnableBedrock` (`-EnableBedrock`) | `false` | Enable Tier 4 AWS Bedrock AI auto-classification |
 | `FOLIO_BEDROCK_MODEL_ID` | `BedrockModelId` | `amazon.nova-micro-v1:0` | Bedrock model ID or inference profile ID (e.g. `us.amazon.nova-micro-v1:0`) |
+| `FOLIO_RECEIPT_READING` | `EnableReceiptReading` (`-EnableReceiptReading`) | `false` (template sets `true`) | Read receipt photos and scanned PDFs with Amazon Textract. PDFs that contain text are read either way |
+| `FOLIO_RECEIPT_READING_REGION` | — | `AWS_REGION`, else `AWS_DEFAULT_REGION`, else `ca-central-1` | AWS region receipts are sent to |
 | `FOLIO_MCP_ENABLED` | `EnableMcp` (`-EnableMcp:$false` to disable) | `true` | Enable the remote Streamable HTTP MCP server (`/mcp`) and built-in OAuth 2.1 authorization server |
 | `FOLIO_PUBLIC_URL` | `McpPublicUrl` (`-McpPublicUrl`) | `""` | Optional canonical `https://` origin (no trailing slash) for OAuth 2.1 discovery documents |
 | `FOLIO_BEDROCK_REGION` | — | `AWS_DEFAULT_REGION`, else `ca-central-1` | AWS region for Bedrock Converse API calls |

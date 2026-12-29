@@ -28,6 +28,7 @@ _QST = re.compile(r"\b(?:qst|tvq|tv0)\b")
 _PST = re.compile(r"\b(?:pst|rst|tvp)\b")
 _ANY_TAX = re.compile(r"\b(?:total )?tax(?:es)?\b")
 _WORD = re.compile(r"[a-z]{3}")
+_RATE_ONLY = re.compile(r"[0-9]{1,2}(?:[.,][0-9]{1,3})?\s*%")
 
 _NOT_THE_DATE = re.compile(r"naiss|birth|livraison|deliver|expir|\bexp\b|echeance|\bdue\b|return by|retour")
 _MONTHS = {
@@ -89,10 +90,20 @@ class _Lines:
             return _amounts(self.lines[index])
         return []
 
+    def beside(self, index: int) -> list[int]:
+        """The amounts on a label's line, or below it when printed in columns,
+        where the tax rate may come between."""
+        if values := _amounts(self.lines[index]):
+            return values
+        below = index + 1
+        if below < len(self.lines) and _RATE_ONLY.fullmatch(self.lines[below]):
+            below += 1
+        return self.alone(below)
+
     def first(self, wanted: re.Pattern, unless: re.Pattern | None = None) -> int | None:
         for i, line in enumerate(self.lines):
             if wanted.search(line) and not (unless and unless.search(line)):
-                values = _amounts(line) or self.alone(i + 1)
+                values = self.beside(i)
                 if values:
                     return values[-1]
         return None
@@ -105,7 +116,7 @@ def _taxes(lines: _Lines) -> dict:
         qst, pst = _QST.search(line), _PST.search(line)
         if not (has_federal or has_harmonized or qst or pst):
             continue
-        values = _amounts(line) or lines.alone(i + 1)
+        values = lines.beside(i)
         if not values:
             continue
         value = values[-1]
@@ -118,7 +129,7 @@ def _taxes(lines: _Lines) -> dict:
         elif provincial is None:
             provincial = value
             # Québec shops also print "TVP"; the rate tells them apart.
-            kind = "QST" if qst or re.search(r"9[.,]97", line) else "PST"
+            kind = "QST" if qst or re.search(r"9[.,]97", " ".join(lines.lines[i : i + 2])) else "PST"
     if federal is None and harmonized is None and provincial is None and combined is None:
         combined = lines.first(_ANY_TAX, re.compile(r"total before|avant|hors"))
     return {

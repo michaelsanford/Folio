@@ -50,6 +50,17 @@ def test_labels_and_figures_in_separate_columns():
     assert (got.total_cents, got.gst_cents, got.provincial_cents) == (5749, 250, 499)
 
 
+@pytest.mark.parametrize(("label", "rate", "kind"), [("TVQ", "9,975 %", "QST"), ("TVP", "9,975 %", "QST"), ("PST", "7 %", "PST")])
+def test_rate_in_a_column_of_its_own(label, rate, kind):
+    got = _find(f"Sous-Total\n50,00\nTPS\n5,00 %\n2,50\n{label}\n{rate}\n4,99\nTOTAL\n57,49")
+    assert (got.total_cents, got.gst_cents, got.provincial_cents, got.provincial_kind) == (5749, 250, 499, kind)
+
+
+def test_a_rate_without_an_amount_is_blank():
+    got = _find("TPS\n5,00 %\nTVQ\n9,975 %\nTotal 57,49")
+    assert (got.gst_cents, got.provincial_cents) == (None, None)
+
+
 def test_figure_printed_above_its_label():
     assert _find("154,37$\nTotal\nVisa\n154,37$").total_cents == 15437
 
