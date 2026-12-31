@@ -62,11 +62,11 @@ def test_seed_canadian_demo_dataset_creates_complete_household(db_session):
         assert counterpart.transfer_transaction_id == t.id
         assert t.amount_cents == -counterpart.amount_cents
 
-    # Check mortgage splits
+    # Check mortgage splits (payment + property tax escrow)
     mortgage_pmts = [t for t in txns if "DESJARDINS" in t.raw_payee]
     assert len(mortgage_pmts) == 3
     for m in mortgage_pmts:
-        assert len(m.splits) == 3
+        assert len(m.splits) == 2
 
     # Check uncategorized transactions to showcase auto-categorizer
     uncategorized = [t for t in txns if not t.splits or t.splits[0].category_id is None]

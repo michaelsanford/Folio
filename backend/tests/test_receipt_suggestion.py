@@ -118,11 +118,11 @@ def test_receipts_that_disagree_give_nothing(client, db_session, sample_checking
 
 
 def test_the_households_own_rule_wins(client, db_session, sample_checking_account):
-    pets = _category(db_session, "pets")
-    db_session.add(CategorizationRule(pattern="TROUVAILLES", category_id=pets.id, created_by="someone"))
+    gaming = _category(db_session, "gaming")
+    db_session.add(CategorizationRule(pattern="TROUVAILLES", category_id=gaming.id, created_by="someone"))
     db_session.commit()
     text = _lines("Les Trouvailles", "Boulangerie", "Total 4,00")
-    assert _slug_for(client, db_session, sample_checking_account, text) == "pets"
+    assert _slug_for(client, db_session, sample_checking_account, text) == "gaming"
 
 
 def test_past_choices_count_for_the_merchant(client, db_session, sample_checking_account):
@@ -155,7 +155,7 @@ def test_no_suggestion_where_one_does_not_apply(client, db_session, sample_check
     assert _suggest(client, txn_id) is not None
     txn = db_session.get(Transaction, txn_id)
     if case == "categorized":
-        txn.splits[0].category_id = _category(db_session, "pets").id
+        txn.splits[0].category_id = _category(db_session, "gaming").id
     elif case == "split":
         txn.splits.append(TransactionSplit(amount=-1.0))
     elif case == "transfer":

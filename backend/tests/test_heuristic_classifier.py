@@ -36,12 +36,12 @@ def test_bilingual_keywords():
         ("AUTOROUTE PÉAGE EXPRESSWAY TOLL", "transportation"),
         ("STATIONNEMENT AUTOPARC AEROPORT", "transportation"),
         ("STM CARTE OPUS TRANSIT", "transportation"),
-        # Utilities
+        # Utilities & Telecom
         ("HYDRO QUEBEC DISTRIBUTION", "utilities"),
         ("PROVINCIAL ELECTRIC POWER PYMT", "utilities"),
-        ("VIDEOTRON INTERNET ET FIBRE", "utilities"),
-        # Subscriptions
-        ("SAAS CLOUD HOSTING ABONNEMENT", "subscriptions"),
+        ("VIDEOTRON INTERNET ET FIBRE", "telecom"),
+        # Subscriptions & Software
+        ("SAAS CLOUD HOSTING ABONNEMENT", "software"),
         ("VPN STREAMING SUBSCRIPTION RECURRING", "subscriptions"),
         # Travel
         ("AIR CANADA VOL AERIEN BILLET", "travel"),
@@ -59,6 +59,14 @@ def test_bilingual_keywords():
         # Electronics
         ("MAGASIN ORDINATEURS ET INFORMATIQUE", "electronics"),
         ("BEST BUY ELECTRONICS AND GADGETS", "electronics"),
+        # Furniture & Pool
+        ("IKEA FURNITURE MONTREAL", "furniture"),
+        ("TREVI PISCINE BROSSARD", "pool"),
+        # Gaming
+        ("STEAM VIDEO GAMES PURCHASE", "gaming"),
+        # Donation & Office supplies
+        ("MOISSON LAURENTIDES DONATION", "donation"),
+        ("STAPLES OFFICE SUPPLIES", "office-supplies"),
         # Home Improvement
         ("QUINCAILLERIE RONA HOME IMPROVEMENT", "home-improvement"),
         ("HOME DEPOT RENOVATION LUMBER", "home-improvement"),

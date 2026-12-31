@@ -60,7 +60,7 @@ def test_income_and_sales_inside_the_account_are_not_contributions(client, db_se
     tfsa = _account(db_session, AccountType.TFSA, robin)
     _add(db_session, tfsa, 1000)
     _add(db_session, tfsa, 500, slug="internal-transfer")
-    _add(db_session, tfsa, 40, slug="investments")
+    _add(db_session, tfsa, 40, slug="other-income")
     _add(db_session, tfsa, 25, payee="DIVIDEND XYZ")
     _add(db_session, tfsa, 700, payee="SOLD 10 XYZ")
     _add(db_session, tfsa, 60, payee="XYZ 10 UNITS")

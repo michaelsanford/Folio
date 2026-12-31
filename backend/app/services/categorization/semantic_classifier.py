@@ -131,21 +131,53 @@ TAXONOMY_PRIORITY: list[tuple[str, list[str]]] = [
         ],
     ),
     (
+        "donation",
+        [
+            "CHARITY", "CHARITABLE", "FONDATION", "FOUNDATION", "DONATION",
+            "UNITED WAY", "CENTRAIDE", "RED CROSS", "CROIX-ROUGE", "MOISSON",
+            "HEART AND STROKE", "CANADIAN CANCER",
+        ],
+    ),
+    (
+        "office-supplies",
+        [
+            "STAPLES", "BUREAU EN GROS", "OFFICE DEPOT", "OFFICEMAX",
+            "VISTAPRINT", "OFFICE SUPPLIES", "FOURNITURES DE BUREAU", "PAPETERIE",
+        ],
+    ),
+    (
+        "pool",
+        [
+            "TREVI", "TRÉVI", "PISCINE", "PISCINES", "CLUB PISCINE", "POOL SUPPLIES",
+        ],
+    ),
+    (
+        "telecom",
+        [
+            "TELECOM", "WIRELESS", "INTERNET", "FIBRE", "CABLE", "MOBILE",
+        ],
+    ),
+    (
         "utilities",
         [
             "HYDRO", "ELECTRIC", "ELECTRICITE", "ÉLECTRICITÉ", "ELECTRICITY", "POWER",
-            "GAZ", "GAS", "NATURAL GAS", "TELECOM", "WIRELESS", "INTERNET", "FIBRE",
-            "SEWAGE", "ENERGY", "ÉNERGIE", "ENERGIE", "WATER", "EAU", "WASTE",
-            "DECHETS", "DÉCHETS", "SERVICES PUBLICS", "CABLE", "EAUX USEES", "EAUX USÉES",
+            "GAZ", "NATURAL GAS", "SEWAGE", "ENERGY", "ÉNERGIE", "ENERGIE", "WATER",
+            "EAU", "WASTE", "DECHETS", "DÉCHETS", "SERVICES PUBLICS", "EAUX USEES",
+            "EAUX USÉES",
+        ],
+    ),
+    (
+        "software",
+        [
+            "SOFTWARE", "HOSTING", "HEBERGEMENT", "HÉBERGEMENT",
+            "CLOUD HOSTING", "CLOUD STORAGE", "CLOUD BACKUP",
         ],
     ),
     (
         "subscriptions",
         [
             "SUBSCRIPTION", "ABONNEMENT", "ABONNEMENTS", "MEMBERSHIP", "RECURRING",
-            "STREAMING", "HOSTING", "HEBERGEMENT", "HÉBERGEMENT", "VPN",
-            "CLOUD HOSTING", "CLOUD STORAGE", "CLOUD BACKUP", "SOFTWARE", "PATREON",
-            "SUBSTACK", "MONTHLY SUB", "MENSUALITE", "MENSUALITÉ",
+            "STREAMING", "PATREON", "SUBSTACK", "MONTHLY SUB", "MENSUALITE", "MENSUALITÉ",
         ],
     ),
     (
@@ -190,13 +222,26 @@ TAXONOMY_PRIORITY: list[tuple[str, list[str]]] = [
         ],
     ),
     (
+        "gaming",
+        [
+            "VIDEO GAMES", "JEUX VIDEO", "JEUX VIDÉO", "STEAM", "PLAYSTATION",
+            "XBOX", "NINTENDO", "EPIC GAMES", "RIOT GAMES",
+        ],
+    ),
+    (
         "electronics",
         [
             "ELECTRONICS", "ELECTRONIQUE", "ÉLECTRONIQUE", "COMPUTER", "COMPUTERS",
             "INFORMATIQUE", "ORDINATEUR", "ORDINATEURS", "TECH STORE", "CELL PHONE",
-            "SMARTPHONE", "TÉLÉPHONIE", "TELEPHONIE", "AUDIO", "VIDEO GAMES",
-            "JEUX VIDEO", "JEUX VIDÉO", "GADGET", "BEST BUY", "MICRO CENTER",
-            "APPLE STORE",
+            "SMARTPHONE", "TÉLÉPHONIE", "TELEPHONIE", "AUDIO", "GADGET", "BEST BUY",
+            "MICRO CENTER", "APPLE STORE",
+        ],
+    ),
+    (
+        "furniture",
+        [
+            "FURNITURE", "AMEUBLEMENT", "MEUBLES", "IKEA", "JYSK", "WAYFAIR",
+            "MATTRESS", "MATELAS",
         ],
     ),
     (
@@ -204,9 +249,9 @@ TAXONOMY_PRIORITY: list[tuple[str, list[str]]] = [
         [
             "HARDWARE", "QUINCALLERIE", "QUINCAILLERIE", "HOME IMPROVEMENT",
             "RENOVATION", "RÉNOVATION", "LUMBER", "BOIS", "PLUMBING", "PLOMBERIE",
-            "PAINT", "PEINTURE", "GARDENING", "JARDINERIE", "NURSERY", "FURNITURE",
-            "AMEUBLEMENT", "MEUBLES", "HOME DEPOT", "LOWE", "RONA", "RENO-DEPOT",
-            "RÉNO-DÉPÔT", "IKEA", "BRICOLAGE", "MATERIAUX", "MATÉRIAUX",
+            "PAINT", "PEINTURE", "GARDENING", "JARDINERIE", "NURSERY",
+            "HOME DEPOT", "LOWE", "RONA", "RENO-DEPOT", "RÉNO-DÉPÔT", "BRICOLAGE",
+            "MATERIAUX", "MATÉRIAUX",
         ],
     ),
     (

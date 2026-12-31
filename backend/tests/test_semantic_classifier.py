@@ -49,7 +49,7 @@ def test_multi_tier_evaluation_with_seeds_and_semantic(client, db_session):
 
     # 1. Explicit Seed Merchants (Tier 1 - 100% confidence)
     test_tier1 = [
-        ("SUNO.AI SUBSCRIPTION RECURRING", cat_map["subscriptions"], "Suno AI"),
+        ("SUNO.AI SUBSCRIPTION RECURRING", cat_map["software"], "Suno AI"),
         ("TIDAL HIFI MUSIC MONTHLY", cat_map["subscriptions"], "Tidal"),
         ("A30 EXPRESS PEAGE CHATEAUGUAY", cat_map["transportation"], "A30 Express Tolls"),
     ]

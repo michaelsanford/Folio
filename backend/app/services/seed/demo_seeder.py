@@ -348,9 +348,8 @@ def _seed_canadian_demo_dataset(db: Session, force: bool) -> dict:
 
         budget_envelope_defs = [
             ("groceries", 950.0, 0.0),
-            ("restaurants", 350.0, 45.0),
+            ("restaurants", 430.0, 45.0),
             ("coffee-shops", 75.0, 0.0),
-            ("fast-food", 80.0, 0.0),
             ("utilities", 240.0, 0.0),
             ("telecom", 135.0, 0.0),
             ("fuel", 260.0, 0.0),
@@ -359,8 +358,9 @@ def _seed_canadian_demo_dataset(db: Session, force: bool) -> dict:
             ("home-maintenance", 150.0, 100.0),
             ("shopping", 200.0, -35.0),
             ("subscriptions", 50.0, 0.0),
+            ("software", 75.0, 0.0),
+            ("clothing", 100.0, 20.0),
             ("childcare", 420.0, 0.0),
-            ("pets", 75.0, 20.0),
             ("health-medical", 80.0, 0.0),
         ]
         for slug, planned, rollover in budget_envelope_defs:
@@ -480,7 +480,7 @@ def _seed_canadian_demo_dataset(db: Session, force: bool) -> dict:
         add_txn(chequing, days_ago, "CANADA RYC / CHILD BENEFIT CCB", "Canada Child Benefit (CCB)", 480.0, "government-benefits")
     add_txn(chequing, 25, "CANADA PRO / GST HST CREDIT", "CRA GST/HST Credit", 260.0, "government-benefits")
 
-    # D. Monthly Mortgage Payments with Principal/Interest/Escrow Splits
+    # D. Monthly Mortgage Payments (payment + property tax escrow)
     for days_ago in [65, 35, 5]:
         add_txn(
             chequing,
@@ -489,8 +489,7 @@ def _seed_canadian_demo_dataset(db: Session, force: bool) -> dict:
             "Desjardins Mortgage",
             -2278.0,
             splits=[
-                ("mortgage-principal", -1150.0),
-                ("mortgage-interest", -753.0),
+                ("mortgage-principal", -1903.0),
                 ("escrow", -375.0),
             ],
             notes="Monthly fixed mortgage payment",
@@ -498,7 +497,7 @@ def _seed_canadian_demo_dataset(db: Session, force: bool) -> dict:
         # Principal paydown in mortgage account
         add_txn(mortgage, days_ago, "PRÊT HYPOTHÉCAIRE PAIEMENT CAPITAL", "Mortgage Principal Payment", 1150.0, "mortgage-principal")
 
-    # E. Monthly Vehicle Loan Payments with Principal/Interest Splits
+    # E. Monthly Vehicle Loan Payments (unsplit)
     for days_ago in [68, 38, 8]:
         add_txn(
             chequing,
@@ -506,10 +505,7 @@ def _seed_canadian_demo_dataset(db: Session, force: bool) -> dict:
             "TOYOTA FINANCIAL AUTO PAYMENT",
             "Toyota Financial",
             -603.82,
-            splits=[
-                ("vehicle-loan-principal", -503.82),
-                ("vehicle-loan-interest", -100.0),
-            ],
+            "vehicle-loan-principal",
             notes="Monthly auto financing payment",
         )
         # Principal paydown in vehicle loan account
@@ -575,12 +571,12 @@ def _seed_canadian_demo_dataset(db: Session, force: bool) -> dict:
         # Coffee & Fast Food
         (82, "TIM HORTONS #4122", "Tim Hortons", -5.45, "coffee-shops", m_michael),
         (71, "STARBUCKS #18241", "Starbucks", -7.85, "coffee-shops", m_sarah),
-        (64, "MCDONALD'S RESTAURANT", "McDonald's", -19.40, "fast-food", None),
+        (64, "MCDONALD'S RESTAURANT", "McDonald's", -19.40, "restaurants", None),
         (53, "TIM HORTONS #4122", "Tim Hortons", -6.20, "coffee-shops", m_michael),
-        (46, "A&W CANADA #204", "A&W", -22.50, "fast-food", None),
+        (46, "A&W CANADA #204", "A&W", -22.50, "restaurants", None),
         (32, "STARBUCKS #18241", "Starbucks", -8.20, "coffee-shops", m_sarah),
         (25, "TIM HORTONS #4122", "Tim Hortons", -5.75, "coffee-shops", m_michael),
-        (18, "SUBWAY SANDWICH", "Subway", -16.80, "fast-food", m_michael),
+        (18, "SUBWAY SANDWICH", "Subway", -16.80, "restaurants", m_michael),
         (9, "STARBUCKS #18241", "Starbucks", -7.65, "coffee-shops", m_sarah),
         (4, "TIM HORTONS #4122", "Tim Hortons", -5.50, "coffee-shops", m_michael),
 
@@ -597,10 +593,10 @@ def _seed_canadian_demo_dataset(db: Session, force: bool) -> dict:
         (49, "LCBO #0412", "LCBO", -46.50, "alcohol-bars", None),
         (21, "SAQ SELECTION #312", "SAQ", -64.00, "alcohol-bars", None),
 
-        # Family, Pets & Pharmacy
-        (65, "PET VALU #610", "Pet Valu", -54.20, "pets", None),
-        (35, "PET VALU #610", "Pet Valu", -58.90, "pets", None),
-        (7, "PET VALU #610", "Pet Valu", -52.40, "pets", None),
+        # Software, Clothing & Pharmacy
+        (65, "JETBRAINS PRAGUE", "JetBrains", -54.20, "software", m_michael),
+        (35, "UNIQLO CANADA", "Uniqlo", -58.90, "clothing", m_sarah),
+        (7, "STAPLES #610", "Staples", -52.40, "office-supplies", None),
         (50, "JEAN COUTU PHARMACIE", "Jean Coutu", -32.80, "health-medical", m_sarah),
         (19, "PHARMAPRIX / SHOPPERS", "Pharmaprix", -26.40, "health-medical", m_michael),
 
@@ -639,10 +635,10 @@ def _seed_canadian_demo_dataset(db: Session, force: bool) -> dict:
         (3, visa, "FARM BOY RETAIL STORE", "Farm Boy", -48.30, m_sarah, "Produce market (matches Tier 2 user history)"),
         (4, visa, "PIZZERIA NO. 900 MILE END", "Pizzeria No. 900", -38.50, m_sarah, "Takeout dinner (matches Tier 2 user history)"),
         (5, chequing, "CPE LES PETITS AMIS FRAIS", "CPE Daycare", -420.00, None, "Monthly daycare (matches Tier 2 user history)"),
-        (5, visa, "PET VALU #610 ANIMAL SUPPLIES", "Pet Valu", -34.50, None, "Pet food (matches Tier 2 user history)"),
+        (5, visa, "STAPLES #610 OFFICE SUPPLIES", "Staples", -34.50, None, "Office supplies (matches Tier 2 user history)"),
 
         # Tier 3 Candidates: Canadian multi-signal heuristics & typo fuzzy matching (75%-80% confidence)
-        (2, visa, "HOPITAL VETERINAIRE RIVE-NORD", "Hôpital Vétérinaire", -145.00, None, "Vet clinic visit (matches Tier 3 pets heuristic)"),
+        (2, visa, "TREVI PISCINES BROSSARD", "Trévi", -145.00, None, "Pool supplies (matches Tier 3 pool heuristic)"),
         (3, chequing, "GARDERIE LES POUPONS MONTREAL", "Garderie Les Poupons", -380.00, None, "Childcare facility (matches Tier 3 childcare heuristic)"),
         (4, chequing, "UNIVERSITE DE MONTREAL TUITION", "Université de Montréal", -250.00, m_michael, "Continuing ed course (matches Tier 3 education heuristic)"),
         (5, visa, "CLINIQUE DENTAIRE DR LEBLANC", "Clinique Dentaire", -210.00, m_sarah, "Dental cleaning (matches Tier 3 healthcare heuristic)"),

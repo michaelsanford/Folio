@@ -7,7 +7,22 @@ def test_seeded_categories_are_flat_with_a_known_style(client):
     assert resp.status_code == 200
     categories = resp.json()
     slugs = {c["slug"] for c in categories}
-    assert {"groceries", "mortgage-principal", "salary", "transportation"} <= slugs
+    assert {
+        "groceries",
+        "mortgage-principal",
+        "salary",
+        "transportation",
+        "donation",
+        "office-supplies",
+        "software",
+        "electronics",
+        "furniture",
+        "pool",
+        "clothing",
+        "gaming",
+        "home-improvements",
+    } <= slugs
+    assert slugs.isdisjoint({"mortgage-interest", "vehicle-loan-interest", "fast-food", "pets", "investments"})
     for cat in categories:
         assert "parent_id" not in cat
         assert cat["color"] in CATEGORY_COLORS

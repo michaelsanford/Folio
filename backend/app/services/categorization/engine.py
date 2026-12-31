@@ -62,7 +62,7 @@ SLUG_SYNONYMS: dict[str, str] = {
     "electronics": "shopping",
     "home-improvement": "home-maintenance",
     "entertainment": "personal",
-    "pets": "personal",
+    "pets": "shopping",
     "childcare": "personal",
     "education": "personal",
     "insurance": "personal",

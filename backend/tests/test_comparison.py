@@ -167,6 +167,12 @@ def test_saving_rate_and_cash_over_the_complete_months(client, db_session, chequ
 
 
 def test_principal_filed_apart_from_interest_is_saving(client, db_session, chequing):
+    from app.models.category import Category, CategoryType
+
+    db_session.add(
+        Category(name="Mortgage interest", slug="mortgage-interest", color="indigo", icon="percent", type=CategoryType.EXPENSE)
+    )
+    db_session.commit()
     for month in (4, 5):
         _add(db_session, chequing, month, ("mortgage-principal", -500), ("mortgage-interest", -1_000))
     # 5,000 - 4,500 + 500: with or without the loan's account.

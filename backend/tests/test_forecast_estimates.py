@@ -86,6 +86,12 @@ def test_with_no_complete_month_nothing_is_estimated(client, db_session, chequin
 
 
 def test_scheduled_loan_payments_are_not_also_everyday_spending(client, db_session, chequing, mid_june):
+    from app.models.category import Category, CategoryType
+
+    db_session.add(
+        Category(name="Mortgage interest", slug="mortgage-interest", color="indigo", icon="percent", type=CategoryType.EXPENSE)
+    )
+    db_session.commit()
     for month in (3, 4, 5):
         _add(db_session, chequing, datetime(2026, month, 1), -900, "mortgage-principal")
         _add(db_session, chequing, datetime(2026, month, 1), -600, "mortgage-interest")

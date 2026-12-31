@@ -122,8 +122,12 @@ def test_seed_merchant_rules_matches(client, db_session):
         ("REST BOUSTAN DOWNTOWN", cat_map["restaurants"], "Boustan"),
         ("A&W RESTAURANT #4122", cat_map["restaurants"], "A&W"),
         ("KINTON RAMEN MONT-ROYAL", cat_map["restaurants"], "Kinton Ramen"),
-        ("TRADINGVIEW.COM SUBSCRIPTION", cat_map["subscriptions"], "TradingView"),
+        ("TRADINGVIEW.COM SUBSCRIPTION", cat_map["software"], "TradingView"),
         ("HYDRO-QUEBEC PRELEVEMENT", cat_map["utilities"], "Hydro-Québec"),
+        ("CITY OF OTTAWA PARKING", cat_map["transportation"], "City Of Ottawa Parking"),
+        ("GOOGLE*YOUTUBE INTERNET NS", cat_map["subscriptions"], "Youtube Internet Ns"),
+        ("PC EXPRESS 8464 MONTREAL QC", cat_map["groceries"], "PC Express"),
+        ("PARKLAND CORPORATION CALGARY AB", cat_map["fuel"], "Parkland / Ultramar"),
     ]
 
     for raw_payee, expected_cat_id, expected_norm in test_merchants:
