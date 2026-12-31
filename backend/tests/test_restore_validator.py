@@ -111,7 +111,13 @@ def test_start_selects_newest_completed_dsql_recovery_point() -> None:
             ],
         },
     ]
-    backup.get_recovery_point_restore_metadata.return_value = {"RestoreMetadata": {"cluster_id": "livecluster123"}}
+    backup.get_recovery_point_restore_metadata.return_value = {
+        "RestoreMetadata": {
+            "aws:backup:request-id": "req-1",
+            "backup_size_bytes": "12345",
+            "cluster_id": "livecluster123",
+        }
+    }
     backup.start_restore_job.return_value = {"RestoreJobId": "job-1"}
 
     res = rv.handle_event({"action": "start"}, backup_client=backup, now_fn=lambda: now)
@@ -120,6 +126,9 @@ def test_start_selects_newest_completed_dsql_recovery_point() -> None:
     assert res["restore_job_id"] == "job-1"
     assert res["recovery_point_arn"] == "arn:rp:newest"
     assert res["backup_size_bytes"] == 12345
+    assert backup.start_restore_job.call_args.kwargs["Metadata"] == {
+        "aws:backup:request-id": "req-1"
+    }
 
 
 def test_start_rejects_stale_or_missing_recovery_points() -> None:
@@ -161,6 +170,7 @@ def test_status_tags_temp_cluster_and_waits_until_active() -> None:
     assert res["state"] == "PENDING"
     assert res["tagged"] is True
     dsql.tag_resource.assert_called_once()
+    assert dsql.tag_resource.call_args.kwargs["resourceArn"] == temp_arn
     assert dsql.tag_resource.call_args.kwargs["tags"]["purpose"] == "restore-test"
 
     backup.describe_restore_job.return_value = {
@@ -292,6 +302,9 @@ def test_cleanup_disables_protection_and_deletes_tagged_temp_cluster() -> None:
         dsql_client=dsql,
     )
     assert res == {"ok": True, "deleted": True, "cluster_id": "temp999"}
+    dsql.list_tags_for_resource.assert_called_once_with(
+        resourceArn="arn:aws:dsql:ca-central-1:123456789012:cluster/temp999"
+    )
     dsql.update_cluster.assert_called_once_with(identifier="temp999", deletionProtectionEnabled=False)
     dsql.delete_cluster.assert_called_once_with(identifier="temp999")
 

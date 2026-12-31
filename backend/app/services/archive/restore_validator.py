@@ -45,6 +45,15 @@ CORE_TABLES = (
 
 LIVE_COMPARE_TABLES = ("accounts", "categories", "transactions")
 
+ALLOWED_DSQL_RESTORE_METADATA_KEYS = frozenset(
+    {
+        "aws:backup:request-id",
+        "witnessregion",
+        "usemultiregionorchestration",
+        "regionalconfig",
+    }
+)
+
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
@@ -149,7 +158,10 @@ def _handle_start(
         BackupVaultName=vault_name,
         RecoveryPointArn=rp_arn,
     )
-    metadata = dict(meta_resp.get("RestoreMetadata") or {})
+    raw_metadata = dict(meta_resp.get("RestoreMetadata") or {})
+    metadata = {
+        k: v for k, v in raw_metadata.items() if k.lower() in ALLOWED_DSQL_RESTORE_METADATA_KEYS
+    }
     job = backup_client.start_restore_job(
         RecoveryPointArn=rp_arn,
         IamRoleArn=backup_role_arn,
@@ -188,7 +200,7 @@ def _handle_status(
 
     if created_arn and cluster_id and not tagged:
         dsql_client.tag_resource(
-            arn=created_arn,
+            resourceArn=created_arn,
             tags={
                 "app": "folio",
                 "env": env_name,
@@ -395,7 +407,7 @@ def _handle_cleanup(
                 return {"ok": True, "deleted": False, "reason": "not_found", "cluster_id": cluster_id}
             raise
 
-    tags = (dsql_client.list_tags_for_resource(arn=cluster_arn) or {}).get("tags") or {}
+    tags = (dsql_client.list_tags_for_resource(resourceArn=cluster_arn) or {}).get("tags") or {}
     if tags.get("purpose") != "restore-test":
         raise RuntimeError(
             f"Refusing to delete cluster {cluster_id}: missing tag purpose=restore-test"

@@ -933,6 +933,8 @@ Resources:
             - Sid: BackupRestoreControl
               Effect: Allow
               Action:
+                - 'backup:DescribeBackupVault'
+                - 'backup:DescribeRecoveryPoint'
                 - 'backup:ListRecoveryPointsByBackupVault'
                 - 'backup:GetRecoveryPointRestoreMetadata'
               Resource:
@@ -1135,7 +1137,18 @@ Resources:
                   "Next": "CleanupOnFailure"
                 }
               ],
-              "Next": "SavePollState"
+              "Next": "CheckStatusOk"
+            },
+            "CheckStatusOk": {
+              "Type": "Choice",
+              "Choices": [
+                {
+                  "Variable": "$.status.tagged",
+                  "IsPresent": true,
+                  "Next": "SavePollState"
+                }
+              ],
+              "Default": "CleanupOnFailure"
             },
             "SavePollState": {
               "Type": "Pass",
