@@ -758,6 +758,10 @@ if ($effectiveEnv) {
             $tags = Invoke-Aws -Arguments @("dsql", "list-tags-for-resource", "--resource-arn", $c.arn, "--output", "json") -AllowFailure
             if ($tags.ExitCode -eq 0 -and $tags.Output.Trim()) {
                 $tagMap = ($tags.Output | ConvertFrom-Json).tags
+                if ($tagMap -and $tagMap.purpose -eq "restore-test") {
+                    # Temporary weekly restore-validation cluster; never treat as the primary database.
+                    continue
+                }
                 if ($tagMap -and $tagMap.Name -eq "folio-$effectiveEnv") {
                     # Not provably this stack's database: interactive deletion only.
                     $clusterCandidates[$c.identifier] = @{ Source = "Name tag (folio-$effectiveEnv)"; IncludeInDeleteAll = $false }

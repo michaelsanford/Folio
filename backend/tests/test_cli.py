@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from app.cli import ensure_app_role
+from app.cli import ensure_app_role, ensure_reader_role
 
 
 def _mock_engine(
@@ -120,5 +120,28 @@ def test_ensure_app_role_rejects_invalid_iam_arns(bad_arn: str) -> None:
 
     with pytest.raises(ValueError, match="Invalid IAM role ARN"):
         ensure_app_role(engine, "folio_app", bad_arn)
+
+    engine.connect.assert_not_called()
+
+
+def test_ensure_reader_role_grants_select_only_and_maps_iam() -> None:
+    engine, executed = _mock_engine(role_exists=False, tables=["accounts", "transactions"], iam_mapped=False)
+    arn = "arn:aws:iam::123456789012:role/folio-restore-validator-role"
+
+    ensure_reader_role(engine, "folio_reader", arn)
+
+    sqls = [sql for sql, _ in executed]
+    assert "CREATE ROLE folio_reader WITH LOGIN" in sqls
+    assert 'GRANT SELECT ON public."accounts" TO folio_reader' in sqls
+    assert 'GRANT SELECT ON public."transactions" TO folio_reader' in sqls
+    assert not any("INSERT" in sql or "UPDATE" in sql or "DELETE" in sql for sql in sqls)
+    assert f"AWS IAM GRANT folio_reader TO '{arn}'" in sqls
+
+
+def test_ensure_app_role_rejects_invalid_privileges() -> None:
+    engine, _ = _mock_engine()
+
+    with pytest.raises(ValueError, match="Invalid privileges"):
+        ensure_app_role(engine, "folio_reader", None, privileges="ALL PRIVILEGES")
 
     engine.connect.assert_not_called()

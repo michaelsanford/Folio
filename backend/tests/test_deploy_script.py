@@ -56,3 +56,16 @@ def test_a_failed_stack_lookup_is_not_taken_for_a_first_deploy():
     lookup = SOURCE[SOURCE.index("function Get-ExistingStackOutputMap"):SOURCE.index("function Get-EcrRepository")]
     assert re.search(r'-match "does not exist"\) \{ return \$null \}', lookup)
     assert "throw" in lookup.split("does not exist")[1]
+
+
+def test_template_includes_backup_audit_and_restore_validation() -> None:
+    template = (Path(__file__).resolve().parents[2] / "template.yaml").read_text(encoding="utf-8")
+    assert "FolioBackupAuditFramework:" in template
+    assert "FolioBackupReportPlan:" in template
+    assert "FolioRestoreTestStateMachine:" in template
+    assert "FolioRestoreValidatorFunction:" in template
+    assert "ExpireBackupAuditReports" in template
+    assert "ExpirationInDays: 30" in template
+    assert "BACKUP_RECOVERY_POINT_MANUAL_DELETION_DISABLED" not in template
+    assert "Sid: ProtectLiveDatabase" in template
+    assert "Sid: ReadOnlyLiveDatabase" in template

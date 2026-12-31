@@ -184,6 +184,9 @@ param (
     [switch]$EnableReceiptReading,
     [switch]$EnableMcp,
     [string]$McpPublicUrl = "",
+    [switch]$EnableBackups,
+    [switch]$EnableBackupAudit,
+    [switch]$EnableRestoreTesting,
     [string]$AlarmEmail = "",
     [ValidateRange(1, 100000)]
     [int]$MonthlyBudgetUsd = 5,
@@ -564,6 +567,9 @@ if ($PSBoundParameters.ContainsKey("EnableReceiptReading")) { $Overrides["Enable
 if ($PSBoundParameters.ContainsKey("BedrockModelId")) { $Overrides["BedrockModelId"] = $BedrockModelId.Trim() }
 if ($PSBoundParameters.ContainsKey("EnableMcp")) { $Overrides["EnableMcp"] = if ($EnableMcp) { "true" } else { "false" } }
 if ($PSBoundParameters.ContainsKey("McpPublicUrl")) { $Overrides["McpPublicUrl"] = $McpPublicUrl.Trim().TrimEnd('/') }
+if ($PSBoundParameters.ContainsKey("EnableBackups")) { $Overrides["EnableBackups"] = if ($EnableBackups) { "true" } else { "false" } }
+if ($PSBoundParameters.ContainsKey("EnableBackupAudit")) { $Overrides["EnableBackupAudit"] = if ($EnableBackupAudit) { "true" } else { "false" } }
+if ($PSBoundParameters.ContainsKey("EnableRestoreTesting")) { $Overrides["EnableRestoreTesting"] = if ($EnableRestoreTesting) { "true" } else { "false" } }
 if ($PSBoundParameters.ContainsKey("AlarmEmail")) { $Overrides["AlarmEmail"] = $AlarmEmail.Trim().ToLowerInvariant() }
 if ($PSBoundParameters.ContainsKey("MonthlyBudgetUsd")) { $Overrides["MonthlyBudgetUsd"] = "$MonthlyBudgetUsd" }
 # The first -OwnerEmail becomes the household owner and is remembered; later
@@ -677,7 +683,7 @@ function Invoke-DatabaseMigration {
         .SYNOPSIS
         Migrate and seed the stack's database, and map the app's database role to the function.
     #>
-    param([string]$Endpoint, [string]$AppRoleArn, [string]$AwsRegion)
+    param([string]$Endpoint, [string]$AppRoleArn, [string]$AwsRegion, [string]$ReaderRoleArn = "")
 
     if (-not $Endpoint) { throw "The stack has no DatabaseEndpoint output; cannot migrate the database." }
     if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
@@ -695,7 +701,11 @@ function Invoke-DatabaseMigration {
         [Environment]::SetEnvironmentVariable($name, $vars[$name])
     }
     try {
-        & uv run --directory (Join-Path $PSScriptRoot "backend") --quiet python -m app.cli migrate --app-role-arn "$AppRoleArn"
+        $migrateArgs = @("run", "--directory", (Join-Path $PSScriptRoot "backend"), "--quiet", "python", "-m", "app.cli", "migrate", "--app-role-arn", "$AppRoleArn")
+        if ($ReaderRoleArn -and $ReaderRoleArn -ne "None") {
+            $migrateArgs += @("--reader-role-arn", "$ReaderRoleArn")
+        }
+        & uv @migrateArgs
         if ($LASTEXITCODE -ne 0) { throw "Database migration failed with exit code $LASTEXITCODE." }
     } finally {
         foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
@@ -797,14 +807,16 @@ try {
     # on the newer schema (revisions only add; see README, Database Migrations).
     $MigratedEndpoint = $null
     $MigratedRoleArn = $null
+    $MigratedReaderRoleArn = $null
     if ($CurrentOutputs -and $CurrentOutputs["DatabaseEndpoint"]) {
         try {
-            Invoke-DatabaseMigration -Endpoint $CurrentOutputs["DatabaseEndpoint"] -AppRoleArn $CurrentOutputs["FunctionRoleArn"] -AwsRegion $Region
+            Invoke-DatabaseMigration -Endpoint $CurrentOutputs["DatabaseEndpoint"] -AppRoleArn $CurrentOutputs["FunctionRoleArn"] -AwsRegion $Region -ReaderRoleArn $CurrentOutputs["RestoreValidatorRoleArn"]
         } catch {
             throw "$($_.Exception.Message) Nothing was deployed: the current version is still live. Fix the cause shown above and run the same command again; the migration continues where it stopped."
         }
         $MigratedEndpoint = $CurrentOutputs["DatabaseEndpoint"]
         $MigratedRoleArn = $CurrentOutputs["FunctionRoleArn"]
+        $MigratedReaderRoleArn = $CurrentOutputs["RestoreValidatorRoleArn"]
     }
 
     # -PausePasskey pauses passkey sign-in for the update only, so after the migration;
@@ -832,8 +844,8 @@ try {
     $OutputsMap = Get-StackOutputMap -Name $StackName -AwsRegion $Region
     # First deploy, or the update replaced the database or the function's role: the new
     # version cannot use the database until it is migrated and its role is mapped.
-    if (-not $MigratedEndpoint -or $OutputsMap["DatabaseEndpoint"] -ne $MigratedEndpoint -or $OutputsMap["FunctionRoleArn"] -ne $MigratedRoleArn) {
-        Invoke-DatabaseMigration -Endpoint $OutputsMap["DatabaseEndpoint"] -AppRoleArn $OutputsMap["FunctionRoleArn"] -AwsRegion $Region
+    if (-not $MigratedEndpoint -or $OutputsMap["DatabaseEndpoint"] -ne $MigratedEndpoint -or $OutputsMap["FunctionRoleArn"] -ne $MigratedRoleArn -or ($OutputsMap["RestoreValidatorRoleArn"] -and $OutputsMap["RestoreValidatorRoleArn"] -ne $MigratedReaderRoleArn)) {
+        Invoke-DatabaseMigration -Endpoint $OutputsMap["DatabaseEndpoint"] -AppRoleArn $OutputsMap["FunctionRoleArn"] -AwsRegion $Region -ReaderRoleArn $OutputsMap["RestoreValidatorRoleArn"]
     }
     $AppUrl = $OutputsMap["AppUrl"]
     $FunctionName = $OutputsMap["FunctionName"]

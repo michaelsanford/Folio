@@ -143,6 +143,30 @@ Parameters:
       Daily backups of the database with AWS Backup, kept 14 days. Backup
       storage is billed per GB-month, a few cents for a household.
 
+  EnableBackupAudit:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+    Description: >-
+      Continuous AWS Backup Audit Manager framework and daily S3 compliance
+      reports (requires EnableBackups=true).
+
+  EnableRestoreTesting:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+    Description: >-
+      Once-weekly automated Aurora DSQL restore, SQL integrity validation,
+      live-count comparison, and S3 receipt spot-check (requires
+      EnableBackups=true).
+
+  RestoreTestSchedule:
+    Type: String
+    Default: 'cron(0 8 ? * SUN *)'
+    Description: >-
+      EventBridge Scheduler expression for weekly Aurora DSQL restore
+      validation (default: Sundays 08:00 UTC, 1 hour after the daily backup).
+
   DailyDpuAlarmThreshold:
     Type: Number
     Default: 3000
@@ -162,6 +186,9 @@ Conditions:
   UseMcp: !Equals [!Ref EnableMcp, 'true']
   HasAlarmEmail: !Not [!Equals [!Ref AlarmEmail, '']]
   UseBackups: !Equals [!Ref EnableBackups, 'true']
+  UseBackupAudit: !And [!Condition UseBackups, !Equals [!Ref EnableBackupAudit, 'true']]
+  UseRestoreTesting: !And [!Condition UseBackups, !Equals [!Ref EnableRestoreTesting, 'true']]
+  UseBackupAuditAlarms: !And [!Condition UseBackupAudit, !Condition HasAlarmEmail]
 
 Globals:
   Function:
@@ -243,6 +270,13 @@ Resources:
             Prefix: receipts/
             NoncurrentVersionExpiration:
               NoncurrentDays: 30
+          # Daily AWS Backup Audit Manager compliance reports expire after 30 days.
+          - Id: ExpireBackupAuditReports
+            Status: Enabled
+            Prefix: backup-audit-reports/
+            ExpirationInDays: 30
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 1
           - Id: CleanUpIncompleteUploadsAndDeleteMarkers
             Status: Enabled
             AbortIncompleteMultipartUpload:
@@ -272,6 +306,18 @@ Resources:
             Condition:
               Bool:
                 'aws:SecureTransport': 'false'
+          - !If
+            - UseBackupAudit
+            - Sid: AllowBackupAuditReports
+              Effect: Allow
+              Principal:
+                AWS: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/reports.backup.amazonaws.com/AWSServiceRoleForBackupReports'
+              Action: 's3:PutObject'
+              Resource: !Sub '${FolioStorageVault.Arn}/backup-audit-reports/*'
+              Condition:
+                StringEquals:
+                  's3:x-amz-acl': bucket-owner-full-control
+            - !Ref AWS::NoValue
 
   # 2. Generated secrets. Values are created once and stay stable across
   #    deploys; Lambda receives only the ARNs and reads them at startup.
@@ -703,6 +749,630 @@ Resources:
         IamRoleArn: !GetAtt FolioBackupRole.Arn
         Resources:
           - !Sub 'arn:${AWS::Partition}:dsql:${AWS::Region}:${AWS::AccountId}:cluster/${FolioDatabase}'
+
+  # Continuous compliance auditing for Aurora DSQL backups (AWS Backup Audit Manager).
+  # Omitting FrameworkName/ReportPlanName allows CloudFormation to generate valid
+  # underscore-safe names even when EnvironmentName contains hyphens.
+  FolioBackupAuditFramework:
+    Type: AWS::Backup::Framework
+    Condition: UseBackupAudit
+    Properties:
+      FrameworkDescription: !Sub 'Folio ${EnvironmentName} backup compliance controls (Aurora DSQL)'
+      FrameworkControls:
+        - ControlName: BACKUP_RESOURCES_PROTECTED_BY_BACKUP_PLAN
+          ControlScope:
+            Tags:
+              - Key: Name
+                Value: !Sub 'folio-${EnvironmentName}'
+        - ControlName: BACKUP_PLAN_MIN_FREQUENCY_AND_MIN_RETENTION_CHECK
+          ControlInputParameters:
+            - ParameterName: requiredFrequencyUnit
+              ParameterValue: hours
+            - ParameterName: requiredFrequencyValue
+              ParameterValue: '24'
+            - ParameterName: requiredRetentionDays
+              ParameterValue: '14'
+          ControlScope:
+            Tags:
+              - Key: env
+                Value: !Ref EnvironmentName
+        - ControlName: BACKUP_RECOVERY_POINT_MINIMUM_RETENTION_CHECK
+          ControlInputParameters:
+            - ParameterName: requiredRetentionDays
+              ParameterValue: '14'
+        - ControlName: BACKUP_RECOVERY_POINT_ENCRYPTED
+        - ControlName: BACKUP_LAST_RECOVERY_POINT_CREATED
+          ControlInputParameters:
+            - ParameterName: recoveryPointAgeUnit
+              ParameterValue: hours
+            - ParameterName: recoveryPointAgeValue
+              ParameterValue: '24'
+          ControlScope:
+            Tags:
+              - Key: Name
+                Value: !Sub 'folio-${EnvironmentName}'
+      FrameworkTags:
+        - Key: app
+          Value: folio
+        - Key: env
+          Value: !Ref EnvironmentName
+
+  FolioBackupReportPlan:
+    Type: AWS::Backup::ReportPlan
+    Condition: UseBackupAudit
+    Properties:
+      ReportPlanDescription: !Sub 'Folio ${EnvironmentName} daily backup compliance report'
+      ReportDeliveryChannel:
+        S3BucketName: !If [CreateVaultBucket, !Ref FolioStorageVault, !Ref ExistingVaultBucketName]
+        S3KeyPrefix: backup-audit-reports
+        Formats:
+          - CSV
+          - JSON
+      ReportSetting:
+        ReportTemplate: CONTROL_COMPLIANCE_REPORT
+        FrameworkArns:
+          - !GetAtt FolioBackupAuditFramework.FrameworkArn
+      ReportPlanTags:
+        - Key: app
+          Value: folio
+        - Key: env
+          Value: !Ref EnvironmentName
+
+  BackupComplianceEventRule:
+    Type: AWS::Events::Rule
+    Condition: UseBackupAuditAlarms
+    Properties:
+      Description: !Sub 'Folio ${EnvironmentName}: alert on non-compliant AWS Backup Config evaluations.'
+      EventPattern:
+        source:
+          - aws.config
+        detail-type:
+          - Config Rules Compliance Change
+        detail:
+          messageType:
+            - ComplianceChangeNotification
+          resourceType:
+            - 'AWS::DSQL::Cluster'
+            - 'AWS::Backup::BackupPlan'
+            - 'AWS::Backup::RecoveryPoint'
+            - 'AWS::Backup::BackupVault'
+          newEvaluationResult:
+            complianceType:
+              - NON_COMPLIANT
+      Targets:
+        - Id: FolioAlarmTopicTarget
+          Arn: !Ref FolioAlarmTopic
+
+  FolioAlarmTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Condition: UseBackupAuditAlarms
+    Properties:
+      Topics:
+        - !Ref FolioAlarmTopic
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowEventBridgeComplianceAlerts
+            Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: 'sns:Publish'
+            Resource: !Ref FolioAlarmTopic
+            Condition:
+              ArnEquals:
+                'aws:SourceArn': !GetAtt BackupComplianceEventRule.Arn
+
+  # Weekly Aurora DSQL restore validation (native Restore Testing does not yet
+  # support DSQL). Reuses the Folio container image via LWA pass-through.
+  FolioRestoreValidatorLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: UseRestoreTesting
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_158
+            comment: CloudWatch Logs default encryption is sufficient; logs hold only counts, schema version, and timing.
+          - id: CKV_AWS_66
+            comment: Retention is set to 90 days by design.
+    Properties:
+      LogGroupName: !Sub '/folio/${EnvironmentName}/restore-validator'
+      RetentionInDays: 90
+      Tags:
+        - Key: app
+          Value: folio
+        - Key: env
+          Value: !Ref EnvironmentName
+
+  FolioRestoreValidatorFunction:
+    Type: AWS::Serverless::Function
+    Condition: UseRestoreTesting
+    Metadata:
+      DockerTag: validator
+      DockerContext: .
+      Dockerfile: Dockerfile
+      checkov:
+        skip:
+          - id: CKV_AWS_115
+            comment: Validator runs once weekly from EventBridge Scheduler; reserved concurrency is unnecessary.
+          - id: CKV_AWS_116
+            comment: Invoked synchronously by Step Functions with explicit Catch/cleanup handling.
+          - id: CKV_AWS_117
+            comment: Calls only public AWS endpoints (Backup, DSQL, S3, CloudWatch); no VPC needed.
+          - id: CKV_AWS_173
+            comment: Environment variables hold only non-secret identifiers and configuration.
+    Properties:
+      PackageType: Image
+      ImageConfig:
+        Command:
+          - python
+          - '-m'
+          - app.services.archive.restore_validator
+      Timeout: 120
+      MemorySize: 512
+      LoggingConfig:
+        LogFormat: JSON
+        ApplicationLogLevel: INFO
+        SystemLogLevel: WARN
+        LogGroup: !Ref FolioRestoreValidatorLogGroup
+      Environment:
+        Variables:
+          AWS_LWA_PORT: '8000'
+          AWS_LWA_READINESS_CHECK_PATH: '/health'
+          AWS_LWA_PASS_THROUGH_PATH: '/events'
+          FOLIO_ENV: !Ref EnvironmentName
+          FOLIO_BACKUP_VAULT: !Ref FolioBackupVault
+          FOLIO_BACKUP_ROLE_ARN: !GetAtt FolioBackupRole.Arn
+          LIVE_CLUSTER_ID: !Ref FolioDatabase
+          LIVE_DSQL_ENDPOINT: !GetAtt FolioDatabase.Endpoint
+          DSQL_READER_USER: folio_reader
+          S3_BUCKET_NAME: !If [CreateVaultBucket, !Ref FolioStorageVault, !Ref ExistingVaultBucketName]
+          MAX_BACKUP_AGE_HOURS: '36'
+          RECEIPT_SPOTCHECK_COUNT: '5'
+      Policies:
+        - Statement:
+            - Sid: BackupRestoreControl
+              Effect: Allow
+              Action:
+                - 'backup:ListRecoveryPointsByBackupVault'
+                - 'backup:GetRecoveryPointRestoreMetadata'
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:backup:${AWS::Region}:${AWS::AccountId}:backup-vault:${FolioBackupVault}'
+                - !Sub 'arn:${AWS::Partition}:backup:${AWS::Region}:${AWS::AccountId}:recovery-point:*'
+            - Sid: BackupStartAndDescribeRestore
+              Effect: Allow
+              Action:
+                - 'backup:StartRestoreJob'
+                - 'backup:DescribeRestoreJob'
+              Resource: '*'
+            - Sid: PassBackupRole
+              Effect: Allow
+              Action: 'iam:PassRole'
+              Resource: !GetAtt FolioBackupRole.Arn
+              Condition:
+                StringEquals:
+                  'iam:PassedToService': backup.amazonaws.com
+            - Sid: ManageRestoreTestClusters
+              Effect: Allow
+              Action:
+                - 'dsql:GetCluster'
+                - 'dsql:TagResource'
+                - 'dsql:ListTagsForResource'
+                - 'dsql:UpdateCluster'
+                - 'dsql:DeleteCluster'
+                - 'dsql:DbConnectAdmin'
+              Resource: !Sub 'arn:${AWS::Partition}:dsql:${AWS::Region}:${AWS::AccountId}:cluster/*'
+            - Sid: ProtectLiveDatabase
+              Effect: Deny
+              Action:
+                - 'dsql:UpdateCluster'
+                - 'dsql:DeleteCluster'
+                - 'dsql:DbConnectAdmin'
+                - 'dsql:TagResource'
+                - 'dsql:UntagResource'
+              Resource: !Sub 'arn:${AWS::Partition}:dsql:${AWS::Region}:${AWS::AccountId}:cluster/${FolioDatabase}'
+            - Sid: ReadOnlyLiveDatabase
+              Effect: Allow
+              Action: 'dsql:DbConnect'
+              Resource: !Sub 'arn:${AWS::Partition}:dsql:${AWS::Region}:${AWS::AccountId}:cluster/${FolioDatabase}'
+            - Sid: ReceiptSpotCheck
+              Effect: Allow
+              Action: 's3:GetObject'
+              Resource: !Sub
+                - 'arn:${AWS::Partition}:s3:::${Bucket}/receipts/*'
+                - Bucket: !If [CreateVaultBucket, !Ref FolioStorageVault, !Ref ExistingVaultBucketName]
+            - Sid: PublishValidationMetrics
+              Effect: Allow
+              Action: 'cloudwatch:PutMetricData'
+              Resource: '*'
+              Condition:
+                StringEquals:
+                  'cloudwatch:namespace': !Sub 'Folio/${EnvironmentName}'
+
+  FolioRestoreTestStateMachineLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: UseRestoreTesting
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_158
+            comment: CloudWatch Logs default encryption is sufficient; execution data logging is disabled.
+          - id: CKV_AWS_66
+            comment: Retention is set to 90 days by design.
+    Properties:
+      LogGroupName: !Sub '/folio/${EnvironmentName}/restore-test-sfn'
+      RetentionInDays: 90
+      Tags:
+        - Key: app
+          Value: folio
+        - Key: env
+          Value: !Ref EnvironmentName
+
+  FolioRestoreTestStateMachineRole:
+    Type: AWS::IAM::Role
+    Condition: UseRestoreTesting
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: states.amazonaws.com
+            Action: 'sts:AssumeRole'
+      Policies:
+        - PolicyName: RestoreTestOrchestration
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: 'lambda:InvokeFunction'
+                Resource: !GetAtt FolioRestoreValidatorFunction.Arn
+              - Effect: Allow
+                Action:
+                  - 'logs:CreateLogDelivery'
+                  - 'logs:GetLogDelivery'
+                  - 'logs:UpdateLogDelivery'
+                  - 'logs:DeleteLogDelivery'
+                  - 'logs:ListLogDeliveries'
+                  - 'logs:PutResourcePolicy'
+                  - 'logs:DescribeResourcePolicies'
+                  - 'logs:DescribeLogGroups'
+                Resource: '*'
+              - Effect: Allow
+                Action:
+                  - 'xray:PutTraceSegments'
+                  - 'xray:PutTelemetryRecords'
+                Resource: '*'
+      Tags:
+        - Key: app
+          Value: folio
+        - Key: env
+          Value: !Ref EnvironmentName
+
+  FolioRestoreTestStateMachine:
+    Type: AWS::StepFunctions::StateMachine
+    Condition: UseRestoreTesting
+    Properties:
+      StateMachineName: !Sub 'folio-${EnvironmentName}-restore-test'
+      RoleArn: !GetAtt FolioRestoreTestStateMachineRole.Arn
+      TracingConfiguration:
+        Enabled: true
+      LoggingConfiguration:
+        Level: ERROR
+        IncludeExecutionData: false
+        Destinations:
+          - CloudWatchLogsLogGroup:
+              LogGroupArn: !GetAtt FolioRestoreTestStateMachineLogGroup.Arn
+      DefinitionString: !Sub |
+        {
+          "Comment": "Weekly Aurora DSQL backup restore validation with guaranteed cluster cleanup",
+          "StartAt": "StartRestore",
+          "States": {
+            "StartRestore": {
+              "Type": "Task",
+              "Resource": "${FolioRestoreValidatorFunction.Arn}",
+              "Parameters": {
+                "action": "start"
+              },
+              "ResultPath": "$.start",
+              "Retry": [
+                {
+                  "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException", "Lambda.TooManyRequestsException"],
+                  "IntervalSeconds": 5,
+                  "MaxAttempts": 2,
+                  "BackoffRate": 2.0
+                }
+              ],
+              "Catch": [
+                {
+                  "ErrorEquals": ["States.ALL"],
+                  "ResultPath": "$.errorInfo",
+                  "Next": "RecordFailure"
+                }
+              ],
+              "Next": "CheckStartOk"
+            },
+            "CheckStartOk": {
+              "Type": "Choice",
+              "Choices": [
+                {
+                  "Variable": "$.start.ok",
+                  "BooleanEquals": true,
+                  "Next": "InitPoll"
+                }
+              ],
+              "Default": "RecordFailure"
+            },
+            "InitPoll": {
+              "Type": "Pass",
+              "Result": {
+                "count": 0,
+                "tagged": false,
+                "cluster_id": null,
+                "cluster_arn": null
+              },
+              "ResultPath": "$.poll",
+              "Next": "WaitForRestore"
+            },
+            "WaitForRestore": {
+              "Type": "Wait",
+              "Seconds": 60,
+              "Next": "CheckRestoreStatus"
+            },
+            "CheckRestoreStatus": {
+              "Type": "Task",
+              "Resource": "${FolioRestoreValidatorFunction.Arn}",
+              "Parameters": {
+                "action": "status",
+                "restore_job_id.$": "$.start.restore_job_id",
+                "cluster_id.$": "$.poll.cluster_id",
+                "tagged.$": "$.poll.tagged"
+              },
+              "ResultPath": "$.status",
+              "Catch": [
+                {
+                  "ErrorEquals": ["States.ALL"],
+                  "ResultPath": "$.errorInfo",
+                  "Next": "CleanupOnFailure"
+                }
+              ],
+              "Next": "SavePollState"
+            },
+            "SavePollState": {
+              "Type": "Pass",
+              "Parameters": {
+                "count.$": "$.poll.count",
+                "tagged.$": "$.status.tagged",
+                "cluster_id.$": "$.status.cluster_id",
+                "cluster_arn.$": "$.status.cluster_arn"
+              },
+              "ResultPath": "$.poll",
+              "Next": "RouteRestoreStatus"
+            },
+            "RouteRestoreStatus": {
+              "Type": "Choice",
+              "Choices": [
+                {
+                  "Variable": "$.status.state",
+                  "StringEquals": "READY",
+                  "Next": "ValidateCluster"
+                },
+                {
+                  "Variable": "$.status.state",
+                  "StringEquals": "FAILED",
+                  "Next": "CleanupOnFailure"
+                }
+              ],
+              "Default": "IncrementPoll"
+            },
+            "IncrementPoll": {
+              "Type": "Pass",
+              "Parameters": {
+                "count.$": "States.MathAdd($.poll.count, 1)",
+                "tagged.$": "$.status.tagged",
+                "cluster_id.$": "$.status.cluster_id",
+                "cluster_arn.$": "$.status.cluster_arn"
+              },
+              "ResultPath": "$.poll",
+              "Next": "CheckPollLimit"
+            },
+            "CheckPollLimit": {
+              "Type": "Choice",
+              "Choices": [
+                {
+                  "Variable": "$.poll.count",
+                  "NumericLessThan": 30,
+                  "Next": "WaitForRestore"
+                }
+              ],
+              "Default": "CleanupOnFailure"
+            },
+            "ValidateCluster": {
+              "Type": "Task",
+              "Resource": "${FolioRestoreValidatorFunction.Arn}",
+              "Parameters": {
+                "action": "validate",
+                "cluster_id.$": "$.status.cluster_id",
+                "restored_endpoint.$": "$.status.restored_endpoint",
+                "started_at.$": "$.start.started_at"
+              },
+              "ResultPath": "$.validate",
+              "Catch": [
+                {
+                  "ErrorEquals": ["States.ALL"],
+                  "ResultPath": "$.errorInfo",
+                  "Next": "CleanupOnFailure"
+                }
+              ],
+              "Next": "CheckValidateOk"
+            },
+            "CheckValidateOk": {
+              "Type": "Choice",
+              "Choices": [
+                {
+                  "Variable": "$.validate.ok",
+                  "BooleanEquals": true,
+                  "Next": "CleanupOnSuccess"
+                }
+              ],
+              "Default": "CleanupOnFailure"
+            },
+            "CleanupOnSuccess": {
+              "Type": "Task",
+              "Resource": "${FolioRestoreValidatorFunction.Arn}",
+              "Parameters": {
+                "action": "cleanup",
+                "cluster_id.$": "$.status.cluster_id",
+                "cluster_arn.$": "$.status.cluster_arn"
+              },
+              "ResultPath": "$.cleanup",
+              "Retry": [
+                {
+                  "ErrorEquals": ["States.ALL"],
+                  "IntervalSeconds": 10,
+                  "MaxAttempts": 3,
+                  "BackoffRate": 2.0
+                }
+              ],
+              "End": true
+            },
+            "CleanupOnFailure": {
+              "Type": "Task",
+              "Resource": "${FolioRestoreValidatorFunction.Arn}",
+              "Parameters": {
+                "action": "cleanup",
+                "cluster_id.$": "$.poll.cluster_id",
+                "cluster_arn.$": "$.poll.cluster_arn"
+              },
+              "ResultPath": "$.cleanup",
+              "Retry": [
+                {
+                  "ErrorEquals": ["States.ALL"],
+                  "IntervalSeconds": 10,
+                  "MaxAttempts": 3,
+                  "BackoffRate": 2.0
+                }
+              ],
+              "Catch": [
+                {
+                  "ErrorEquals": ["States.ALL"],
+                  "ResultPath": "$.cleanupError",
+                  "Next": "RecordFailure"
+                }
+              ],
+              "Next": "RecordFailure"
+            },
+            "RecordFailure": {
+              "Type": "Task",
+              "Resource": "${FolioRestoreValidatorFunction.Arn}",
+              "Parameters": {
+                "action": "fail",
+                "error": "Weekly restore validation failed; inspect Step Functions execution and validator logs."
+              },
+              "ResultPath": "$.failure",
+              "Next": "FailExecution"
+            },
+            "FailExecution": {
+              "Type": "Fail",
+              "Error": "RestoreValidationFailed",
+              "Cause": "Weekly Aurora DSQL restore validation failed."
+            }
+          }
+        }
+      Tags:
+        - Key: app
+          Value: folio
+        - Key: env
+          Value: !Ref EnvironmentName
+
+  FolioRestoreTestScheduleRole:
+    Type: AWS::IAM::Role
+    Condition: UseRestoreTesting
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: 'sts:AssumeRole'
+      Policies:
+        - PolicyName: StartRestoreTestStateMachine
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: 'states:StartExecution'
+                Resource: !Ref FolioRestoreTestStateMachine
+      Tags:
+        - Key: app
+          Value: folio
+        - Key: env
+          Value: !Ref EnvironmentName
+
+  FolioRestoreTestSchedule:
+    Type: AWS::Scheduler::Schedule
+    Condition: UseRestoreTesting
+    Properties:
+      Name: !Sub 'folio-${EnvironmentName}-restore-test'
+      Description: !Sub 'Weekly Aurora DSQL restore validation for Folio ${EnvironmentName}'
+      ScheduleExpression: !Ref RestoreTestSchedule
+      ScheduleExpressionTimezone: UTC
+      FlexibleTimeWindow:
+        Mode: FLEXIBLE
+        MaximumWindowInMinutes: 15
+      State: ENABLED
+      Target:
+        Arn: !Ref FolioRestoreTestStateMachine
+        RoleArn: !GetAtt FolioRestoreTestScheduleRole.Arn
+
+  RestoreTestFailureAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: UseRestoreTesting
+    Properties:
+      AlarmDescription: !Sub 'Folio ${EnvironmentName}: weekly Aurora DSQL restore validation failed.'
+      Metrics:
+        - Id: problems
+          Label: Restore validation failures
+          Expression: 'FILL(failed, 0) + FILL(sfn_failed, 0)'
+        - Id: failed
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: !Sub 'Folio/${EnvironmentName}'
+              MetricName: RestoreTestFailed
+            Period: 86400
+            Stat: Sum
+        - Id: sfn_failed
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/States
+              MetricName: ExecutionsFailed
+              Dimensions:
+                - Name: StateMachineArn
+                  Value: !Ref FolioRestoreTestStateMachine
+            Period: 86400
+            Stat: Sum
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlarmEmail, [!Ref FolioAlarmTopic], !Ref AWS::NoValue]
+
+  RestoreTestStaleAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: UseRestoreTesting
+    Properties:
+      AlarmDescription: !Sub 'Folio ${EnvironmentName}: no successful weekly Aurora DSQL restore validation in 7 days.'
+      Namespace: !Sub 'Folio/${EnvironmentName}'
+      MetricName: RestoreTestSuccess
+      Statistic: Sum
+      Period: 86400
+      EvaluationPeriods: 7
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: !If [HasAlarmEmail, [!Ref FolioAlarmTopic], !Ref AWS::NoValue]
 
   # 6. Serverless Function (FastAPI + Embedded PWA via AWS Lambda Web Adapter)
   FolioServerlessFunction:
@@ -1250,3 +1920,18 @@ Outputs:
   VaultBucketReused:
     Description: '"true" when the stack reuses an existing bucket (ExistingVaultBucketName); teardown.ps1 never bulk-deletes it'
     Value: !If [CreateVaultBucket, 'false', 'true']
+
+  BackupAuditFrameworkArn:
+    Condition: UseBackupAudit
+    Description: AWS Backup Audit Manager framework ARN
+    Value: !GetAtt FolioBackupAuditFramework.FrameworkArn
+
+  RestoreValidatorRoleArn:
+    Condition: UseRestoreTesting
+    Description: IAM role the weekly restore validator runs as (mapped to read-only database role folio_reader)
+    Value: !GetAtt FolioRestoreValidatorFunctionRole.Arn
+
+  RestoreTestStateMachineArn:
+    Condition: UseRestoreTesting
+    Description: Step Functions state machine ARN for weekly Aurora DSQL restore validation
+    Value: !Ref FolioRestoreTestStateMachine

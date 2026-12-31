@@ -56,12 +56,23 @@ def _admin_engine():
     return dsql_engine(os.getenv("DSQL_MIGRATION_USER", "admin"), "folio-migrate", pool_size=1, max_overflow=0)
 
 
-def ensure_app_role(engine, role: str, iam_role_arn: str | None) -> None:
-    """Create the app's login role, grant it row access, and map it to IAM."""
+_ALLOWED_PRIVILEGES = frozenset({"SELECT", "SELECT, INSERT, UPDATE, DELETE"})
+
+
+def ensure_app_role(
+    engine,
+    role: str,
+    iam_role_arn: str | None,
+    *,
+    privileges: str = "SELECT, INSERT, UPDATE, DELETE",
+) -> None:
+    """Create the database login role, grant it row access, and map it to IAM."""
     if not _ROLE_RE.fullmatch(role):
         raise ValueError(f"Invalid database role name: {role!r}")
     if iam_role_arn and not _ARN_RE.fullmatch(iam_role_arn):
         raise ValueError(f"Invalid IAM role ARN: {iam_role_arn!r}")
+    if privileges not in _ALLOWED_PRIVILEGES:
+        raise ValueError(f"Invalid privileges: {privileges!r}")
 
     # Each statement in its own transaction: the serverless database allows one
     # DDL statement per transaction.
@@ -85,7 +96,7 @@ def ensure_app_role(engine, role: str, iam_role_arn: str | None) -> None:
         for table in tables:
             if not _ROLE_RE.fullmatch(table):
                 continue
-            run(f'GRANT SELECT, INSERT, UPDATE, DELETE ON public."{table}" TO {role}')
+            run(f'GRANT {privileges} ON public."{table}" TO {role}')
         if iam_role_arn:
             mapped = conn.execute(
                 text("SELECT 1 FROM sys.iam_pg_role_mappings WHERE pg_role_name = :r AND arn = :a"),
@@ -94,6 +105,11 @@ def ensure_app_role(engine, role: str, iam_role_arn: str | None) -> None:
             if not mapped:
                 run(f"AWS IAM GRANT {role} TO '{iam_role_arn}'")
                 logger.info("Mapped database role %s to %s", role, iam_role_arn)
+
+
+def ensure_reader_role(engine, role: str, iam_role_arn: str | None) -> None:
+    """Create a read-only database login role, grant SELECT, and map it to IAM."""
+    ensure_app_role(engine, role, iam_role_arn, privileges="SELECT")
 
 
 def seed(engine, attempts: int = 5) -> None:
@@ -118,7 +134,7 @@ def seed(engine, attempts: int = 5) -> None:
             logger.info("Seeding conflicted (%s); retrying", exc.orig.__class__.__name__)
 
 
-def migrate(app_role_arn: str | None = None) -> None:
+def migrate(app_role_arn: str | None = None, reader_role_arn: str | None = None) -> None:
     from app.core.migrations import alembic_config
 
     command.upgrade(alembic_config(), "head")
@@ -131,6 +147,8 @@ def migrate(app_role_arn: str | None = None) -> None:
             with engine.connect() as conn:
                 wait_for_indexes(conn)
             ensure_app_role(engine, settings.DSQL_USER, app_role_arn)
+            if reader_role_arn:
+                ensure_reader_role(engine, os.getenv("DSQL_READER_USER", "folio_reader"), reader_role_arn)
         seed(engine)
     finally:
         engine.dispose()
@@ -325,6 +343,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     m = sub.add_parser("migrate", help="migrate, grant the app role and seed defaults")
     m.add_argument("--app-role-arn", help="IAM role the app runs as (serverless database only)")
+    m.add_argument("--reader-role-arn", help="IAM role for read-only live database validation (serverless database only)")
     p = sub.add_parser("configure-passkeys", help="enable WebAuthn passkeys on a Cognito User Pool")
     p.add_argument("--user-pool-id", required=True)
     p.add_argument("--relying-party-id", required=True)
@@ -352,7 +371,7 @@ def main(argv: list[str] | None = None) -> int:
     i.add_argument("--receipts", metavar="FOLDER", help="also put back the receipt files from this folder")
     args = parser.parse_args(argv)
     if args.command == "migrate":
-        migrate(args.app_role_arn)
+        migrate(args.app_role_arn, args.reader_role_arn)
     elif args.command == "configure-passkeys":
         configure_passkeys(args.user_pool_id, args.relying_party_id, args.region)
     elif args.command == "user-pool-changed":
