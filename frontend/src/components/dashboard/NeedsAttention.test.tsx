@@ -30,7 +30,7 @@ const overBudget: AttentionItem = {
   available: 300,
   over: 84,
 };
-const term = (days: number): AttentionItem => ({
+const term = (days: number): Extract<AttentionItem, { kind: "term_ending" }> => ({
   kind: "term_ending",
   account_id: "m",
   account_name: "Mortgage",
