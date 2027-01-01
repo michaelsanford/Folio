@@ -61,7 +61,12 @@ def test_emergency_fund_calculator_with_exclusions(client: TestClient, db_sessio
     # Dining: $500/mo * 6 = $3,000
     now = household_now()
     for month_offset in range(1, 4):
-        txn_date = datetime(now.year, max(1, now.month - month_offset), 5)
+        year = now.year
+        month = now.month - month_offset
+        while month <= 0:
+            month += 12
+            year -= 1
+        txn_date = datetime(year, month, 5)
         t1 = Transaction(account_id=acc.id, transaction_date=txn_date, raw_payee="Landlord", amount_cents=-200000)
         t1.splits.append(TransactionSplit(category_id=rent.id, amount_cents=-200000))
 
