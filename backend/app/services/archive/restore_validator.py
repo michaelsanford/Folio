@@ -31,6 +31,8 @@ from typing import Any
 
 from sqlalchemy import text
 
+from app.core.log_safety import safe
+
 logger = logging.getLogger("folio.restore_validator")
 
 CORE_TABLES = (
@@ -373,14 +375,14 @@ def _handle_validate(
 
     summary = {
         "event": "restore_test_passed",
-        "cluster_id": cluster_id,
-        "alembic_version": str(alembic_version),
+        "cluster_id": safe(cluster_id, limit=64),
+        "alembic_version": safe(alembic_version, limit=64),
         "restored_counts": restored_counts,
         "live_counts": live_counts,
         "receipts_checked": receipts_checked,
         "duration_seconds": round(duration_seconds, 1),
     }
-    logger.info(json.dumps(summary))
+    logger.info("%s", safe(json.dumps(summary), limit=2000))
     return {"ok": True, **summary}
 
 
@@ -424,7 +426,19 @@ def _handle_cleanup(
         if not _is_not_found(exc):
             raise
 
-    logger.info(json.dumps({"event": "restore_test_cleanup", "cluster_id": cluster_id, "deleted": True}))
+    logger.info(
+        "%s",
+        safe(
+            json.dumps(
+                {
+                    "event": "restore_test_cleanup",
+                    "cluster_id": safe(cluster_id, limit=64),
+                    "deleted": True,
+                }
+            ),
+            limit=500,
+        ),
+    )
     return {"ok": True, "deleted": True, "cluster_id": cluster_id}
 
 
@@ -432,7 +446,13 @@ def _handle_fail(event: dict[str, Any], *, cw_client: Any, env_name: str) -> dic
     error = str(event.get("error") or "unknown")
     namespace = f"Folio/{env_name}" if env_name else ""
     _put_metrics(cw_client, namespace, [("RestoreTestFailed", 1.0, "Count")])
-    logger.error(json.dumps({"event": "restore_test_failed", "error": error}))
+    logger.error(
+        "%s",
+        safe(
+            json.dumps({"event": "restore_test_failed", "error": safe(error, limit=500)}),
+            limit=1000,
+        ),
+    )
     return {"ok": False, "recorded_failure": True, "error": error}
 
 

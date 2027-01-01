@@ -317,6 +317,29 @@ def test_fail_emits_failure_metric() -> None:
     assert cw.put_metric_data.call_args.kwargs["MetricData"][0]["MetricName"] == "RestoreTestFailed"
 
 
+def test_log_entries_neutralize_newlines(caplog: pytest.LogCaptureFixture) -> None:
+    dsql = MagicMock()
+    dsql.list_tags_for_resource.return_value = {"tags": {"purpose": "restore-test"}}
+    cw = MagicMock()
+
+    with caplog.at_level("INFO", logger="folio.restore_validator"):
+        rv.handle_event(
+            {
+                "action": "cleanup",
+                "cluster_id": "temp999\r\nFAKE",
+                "cluster_arn": "arn:aws:dsql:ca-central-1:123456789012:cluster/temp999",
+            },
+            dsql_client=dsql,
+        )
+        rv.handle_event({"action": "fail", "error": "boom\r\nforged=true"}, cw_client=cw)
+
+    messages = [record.getMessage() for record in caplog.records if record.name == "folio.restore_validator"]
+    assert len(messages) == 2
+    for message in messages:
+        assert "\r" not in message
+        assert "\n" not in message
+
+
 def test_http_server_health_and_events_dispatch() -> None:
     server = ThreadingHTTPServer(("127.0.0.1", 0), rv._Handler)
     port = server.server_address[1]
