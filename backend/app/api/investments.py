@@ -9,6 +9,7 @@ from app.core import clock
 from app.core.database import get_db
 from app.core.money import from_cents, to_cents
 from app.models.account import INVESTMENT_ACCOUNT_TYPES, Account
+from app.models.fx_rate import FxRate
 from app.models.investment import (
     Holding,
     InvestmentActivity,
@@ -33,7 +34,6 @@ from app.schemas.investment import (
     SymbolLookupResponse,
     SecurityResponse,
 )
-from app.services.fx import record_rate
 from app.services.investments import activities as activity_service
 from app.services.investments.performance import (
     account_performance,
@@ -567,9 +567,30 @@ def symbol_lookup(
 
 @router.get("/fx-rate", response_model=FxRateResponse)
 def get_boc_fx_rate(pair: str = "USDCAD", db: Session = Depends(get_db)):
-    """Returns official Bank of Canada USD/CAD daily exchange rate (and keeps it for household totals)."""
+    """Returns official Bank of Canada USD/CAD daily exchange rate (read-only).
+
+    Falls back to the latest stored rate if Bank of Canada cannot be reached.
+    Stored rates are updated by quote refreshes, never on GET.
+    """
     rate = fetch_boc_usdcad_rate()
-    if rate:
-        record_rate(db, "USD", rate)
-        db.commit()
-    return FxRateResponse(pair=pair, rate=rate, source="Bank of Canada", as_of_date=clock.today().isoformat())
+    if rate is not None:
+        return FxRateResponse(
+            pair=pair,
+            rate=rate,
+            source="Bank of Canada",
+            as_of_date=clock.today().isoformat(),
+        )
+    stored = db.get(FxRate, "USD")
+    if stored is not None:
+        return FxRateResponse(
+            pair=pair,
+            rate=float(stored.rate),
+            source=stored.source or "Bank of Canada",
+            as_of_date=stored.as_of_date.isoformat() if stored.as_of_date else None,
+        )
+    return FxRateResponse(
+        pair=pair,
+        rate=None,
+        source="Bank of Canada",
+        as_of_date=clock.today().isoformat(),
+    )

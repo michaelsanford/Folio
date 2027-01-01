@@ -8,8 +8,8 @@ from app.core.database import Base
 
 class FxRate(Base):
     """One row per foreign currency: how many units of ``settings.DEFAULT_CURRENCY``
-    one unit of ``currency`` buys. Written when a quote refresh (or the rate
-    lookup) fetches it; household totals read it and never call the network."""
+    one unit of ``currency`` buys. Written when a quote refresh fetches it;
+    household totals read it and never call the network."""
 
     __tablename__ = "fx_rates"
 

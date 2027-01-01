@@ -29,6 +29,7 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
 from app.core import clock
+from app.core.db_retry import retry_on_conflict
 from app.core.log_safety import safe
 from app.core.period_lock import PeriodClosedError, closed_through_year
 from app.core.visibility import unrestricted
@@ -627,15 +628,21 @@ def update_quotes_for_securities(
 
     rates = load_rates(db)
     checks = imported_price_checks(db, [s for s in securities if s.id in to_fetch], now.date(), rates)
+    for sec in securities:
+        if sec.id in checks:
+            others = quote_candidates(sec.symbol, sec.currency)
+            to_fetch[sec.id] = list(dict.fromkeys([*to_fetch[sec.id], *others]))
+
+    symbol_by_id = {s.id: s.symbol for s in securities}
+    # Release the read snapshot before external HTTP calls so we never hold a
+    # REPEATABLE READ transaction open across Yahoo/TMX/BoC network latency.
+    db.rollback()
+
     fx_rate = None
     started = time.monotonic()
     if checks and "USD" not in rates and (fx_rate := fetch_boc_usdcad_rate()):
         # Needed up front, to compare a US listing with an imported CAD price.
         rates["USD"] = Decimal(str(fx_rate))
-    for sec in securities:
-        if sec.id in checks:
-            others = quote_candidates(sec.symbol, sec.currency)
-            to_fetch[sec.id] = list(dict.fromkeys([*to_fetch[sec.id], *others]))
 
     results, fetched_rate, timed_out = fetch_quotes_concurrently(
         to_fetch,
@@ -645,80 +652,103 @@ def update_quotes_for_securities(
     )
     fx_rate = fx_rate or fetched_rate
 
-    if fx_rate:
-        # Household totals convert USD accounts with the latest stored rate.
-        record_rate(db, "USD", fx_rate)
-
-    by_id = {s.id: s for s in securities}
-    updated: list[dict] = []
     failures: list[dict] = []
-    answered: list[tuple[Security, object, object, date]] = []
+    fetched_quotes: list[tuple[str, QuoteResult, Quote]] = []
     for sec_id in to_fetch:
-        sec = by_id[sec_id]
+        symbol = symbol_by_id[sec_id]
         result = results.get(sec_id)
         if result is None:
-            failures.append({"symbol": sec.symbol, "reason": "timed out"})
+            failures.append({"symbol": symbol, "reason": "timed out"})
             continue
         quote = result.quote
         if quote is None:
-            failures.append({"symbol": sec.symbol, "reason": result.reason})
+            failures.append({"symbol": symbol, "reason": result.reason})
             continue
+        fetched_quotes.append((sec_id, result, quote))
 
-        # Remember the listing that answered, and its exchange.
-        sec.quote_symbol = result.resolved_symbol
-        sec.exchange_timezone = quote.timezone or sec.exchange_timezone or default_timezone(result.resolved_symbol)
-        sec.exchange = quote.exchange or sec.exchange
-        if not sec.name and quote.name:
-            sec.name = quote.name
+    def _persist_quotes() -> tuple[list[dict], list[str]]:
+        if not fetched_quotes and not fx_rate:
+            return [], []
 
-        quote_date = trading_date(quote.quoted_at, sec.exchange_timezone, now.date())
-        answered.append((sec, result, quote, quote_date))
+        if fx_rate:
+            # Household totals convert USD accounts with the latest stored rate.
+            record_rate(db, "USD", fx_rate)
 
-    # The rows already stored for those (security, date) pairs, in one query.
-    stored: dict[tuple[str, date], PriceQuote] = {}
-    if answered:
-        for q in (
-            db.query(PriceQuote)
-            .filter(
-                PriceQuote.security_id.in_({a[0].id for a in answered}),
-                PriceQuote.as_of_date.in_({a[3] for a in answered}),
-            )
-            .all()
-        ):
-            stored[(q.security_id, q.as_of_date)] = q
+        answered: list[tuple[Security, QuoteResult, Quote, date]] = []
+        if fetched_quotes:
+            by_id = {
+                s.id: s
+                for s in db.query(Security)
+                .filter(Security.id.in_({sec_id for sec_id, _, _ in fetched_quotes}))
+                .all()
+            }
+            for sec_id, result, quote in fetched_quotes:
+                sec = by_id.get(sec_id)
+                if sec is None:
+                    continue
+                # Remember the listing that answered, and its exchange.
+                sec.quote_symbol = result.resolved_symbol
+                sec.exchange_timezone = (
+                    quote.timezone or sec.exchange_timezone or default_timezone(result.resolved_symbol)
+                )
+                sec.exchange = quote.exchange or sec.exchange
+                if not sec.name and quote.name:
+                    sec.name = quote.name
+                quote_date = trading_date(quote.quoted_at, sec.exchange_timezone, now.date())
+                answered.append((sec, result, quote, quote_date))
 
-    for sec, result, quote, quote_date in answered:
-        row = stored.get((sec.id, quote_date))
-        if row is not None and row.source == QuoteSource.MANUAL.value:
-            skipped_manual.append(sec.symbol)
-            continue
-        if row is None:
-            row = PriceQuote(security_id=sec.id, as_of_date=quote_date)
-            db.add(row)
-        row.price = quote.price
-        row.currency = quote.currency.upper() if quote.currency else None
-        row.source = quote.source
-        row.session = quote.session
-        row.quoted_at = quote.quoted_at
-        row.fetched_at = now
-        row.previous_close = quote.previous_close or None
+        # The rows already stored for those (security, date) pairs, in one query.
+        stored: dict[tuple[str, date], PriceQuote] = {}
+        if answered:
+            for q in (
+                db.query(PriceQuote)
+                .filter(
+                    PriceQuote.security_id.in_({a[0].id for a in answered}),
+                    PriceQuote.as_of_date.in_({a[3] for a in answered}),
+                )
+                .all()
+            ):
+                stored[(q.security_id, q.as_of_date)] = q
 
-        updated.append({
-            "symbol": sec.symbol,
-            "listing": result.resolved_symbol,
-            "price": float(row.price),
-            "currency": quote_currency(row, sec) or sec.currency or "CAD",
-            "as_of_date": quote_date.isoformat(),
-            "source": quote.source,
-            "session": quote.session,
-            "quoted_at": quote.quoted_at.isoformat() if quote.quoted_at else None,
-            "previous_close": quote.previous_close,
-        })
+        persisted: list[dict] = []
+        manual_skips: list[str] = []
+        for sec, result, quote, quote_date in answered:
+            row = stored.get((sec.id, quote_date))
+            if row is not None and row.source == QuoteSource.MANUAL.value:
+                manual_skips.append(sec.symbol)
+                continue
+            if row is None:
+                row = PriceQuote(security_id=sec.id, as_of_date=quote_date)
+                db.add(row)
+            row.price = quote.price
+            row.currency = quote.currency.upper() if quote.currency else None
+            row.source = quote.source
+            row.session = quote.session
+            row.quoted_at = quote.quoted_at
+            row.fetched_at = now
+            row.previous_close = quote.previous_close or None
 
-    db.commit()
+            persisted.append({
+                "symbol": sec.symbol,
+                "listing": result.resolved_symbol,
+                "price": float(row.price),
+                "currency": quote_currency(row, sec) or sec.currency or "CAD",
+                "as_of_date": quote_date.isoformat(),
+                "source": quote.source,
+                "session": quote.session,
+                "quoted_at": quote.quoted_at.isoformat() if quote.quoted_at else None,
+                "previous_close": quote.previous_close,
+            })
+
+        db.commit()
+        return persisted, manual_skips
+
+    # Retry only the short DB write phase on OCC conflicts, never the HTTP fetches.
+    updated, manual_skips = retry_on_conflict(db, _persist_quotes)
+    skipped_manual.extend(manual_skips)
 
     # Revalue all investment accounts to update balances and balance snapshots
-    accounts_revalued, _ = revalue_accounts(db=db, as_of=as_of)
+    accounts_revalued, _ = retry_on_conflict(db, lambda: revalue_accounts(db=db, as_of=as_of))
 
     updated = [q for q in updated if q["symbol"] not in hidden]
     failures = [f for f in failures if f["symbol"] not in hidden]

@@ -305,10 +305,6 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
   };
 
   useEffect(() => {
-    loadFxRate();
-  }, []);
-
-  useEffect(() => {
     latestRequest.current++; // a reply still on its way is for another account
     setPerformance(null);
     setLoadError(null);
@@ -353,6 +349,8 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
           source: "Bank of Canada",
           as_of_date: todayIso(),
         });
+      } else if (automatic) {
+        void loadFxRate();
       }
       const at = res.refreshed_at || new Date().toISOString();
       setQuotesRefreshedAt(at);
@@ -366,8 +364,9 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
       if (!automatic) {
         setError(`Couldn't refresh the prices. ${errorMessage(err)}`);
       } else {
-        // The page skipped its first load for this refresh, so load it now.
+        // The page skipped its first load (and FX lookup) for this refresh, so load them now.
         autoRefreshPendingRef.current = false;
+        void loadFxRate();
         await load();
       }
     } finally {
@@ -376,13 +375,20 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
   };
 
   // Once per browser session, refresh quotes when the page first opens.
+  // The refresh already fetches the BoC FX rate; otherwise fetch it directly
+  // so we never issue both requests concurrently on mount.
   useEffect(() => {
-    if (!autoRefreshDue()) return;
-    autoRefreshStartedRef.current = true;
-    autoRefreshPendingRef.current = true;
-    setIsLoading(true); // the refresh's reload ends it
-    sessionSet(AUTO_REFRESH_KEY, "1");
-    void refreshQuotes({ automatic: true });
+    if (autoRefreshDue()) {
+      autoRefreshStartedRef.current = true;
+      autoRefreshPendingRef.current = true;
+      setIsLoading(true); // the refresh's reload ends it
+      sessionSet(AUTO_REFRESH_KEY, "1");
+      void refreshQuotes({ automatic: true });
+      return;
+    }
+    if (!autoRefreshStartedRef.current && !fxRate) {
+      void loadFxRate();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [investmentAccounts.length]);
 

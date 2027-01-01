@@ -107,8 +107,39 @@ describe("InvestmentsView quotes", () => {
     expect(screen.getByText(/Bank of Canada FX daily/i)).toBeDefined();
     await waitFor(() => {
       expect(screen.getAllByText("1.3850").length).toBeGreaterThan(0);
-      expect(api.getFxRate).toHaveBeenCalledWith("USDCAD");
     });
+    expect(api.fetchAutomatedQuotes).toHaveBeenCalledTimes(1);
+    expect(api.getFxRate).not.toHaveBeenCalled();
+  });
+
+  it("falls back to getFxRate when automatic refresh omits the rate", async () => {
+    vi.mocked(api.fetchAutomatedQuotes).mockResolvedValueOnce(
+      refreshResult({ usdcad_fx_rate: null })
+    );
+    renderWithTheme(<InvestmentsView accounts={[mockAccount]} onDataModified={vi.fn()} />);
+    await waitFor(() => {
+      expect(api.getFxRate).toHaveBeenCalledWith("USDCAD");
+      expect(screen.getAllByText("1.3850").length).toBeGreaterThan(0);
+    });
+  });
+
+  it("falls back to getFxRate when automatic refresh fails", async () => {
+    vi.mocked(api.fetchAutomatedQuotes).mockRejectedValueOnce(new Error("offline"));
+    renderWithTheme(<InvestmentsView accounts={[mockAccount]} onDataModified={vi.fn()} />);
+    await waitFor(() => {
+      expect(api.getFxRate).toHaveBeenCalledWith("USDCAD");
+      expect(screen.getAllByText("1.3850").length).toBeGreaterThan(0);
+    });
+  });
+
+  it("fetches the FX rate directly when quotes were already refreshed this session", async () => {
+    sessionStorage.setItem("folio.quotes.autoRefreshed", "1");
+    renderWithTheme(<InvestmentsView accounts={[mockAccount]} onDataModified={vi.fn()} />);
+    await waitFor(() => {
+      expect(api.getFxRate).toHaveBeenCalledWith("USDCAD");
+      expect(screen.getAllByText("1.3850").length).toBeGreaterThan(0);
+    });
+    expect(api.fetchAutomatedQuotes).not.toHaveBeenCalled();
   });
 
   it("refreshes quotes by itself once per session, quietly", async () => {

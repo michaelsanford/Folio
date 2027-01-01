@@ -1,8 +1,8 @@
 """Exchange rates for household totals.
 
 Rates are stored, never fetched here: the totals (net worth, cash flow, the
-forecast) must not depend on the network. ``record_rate`` is called where a
-rate is fetched anyway (the quote refresh, the rate lookup).
+forecast) must not depend on the network. ``record_rate`` is called when a
+quote refresh fetches a rate.
 """
 from __future__ import annotations
 
