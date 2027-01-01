@@ -2,6 +2,7 @@ import { setAvatarPref } from "./avatarPref";
 import { setAboutMe } from "./aboutMe";
 import { setHiddenAccounts } from "./dashboardFilter";
 import { setForecastPrefs } from "./forecastPrefs";
+import { setNavOrder } from "./navPrefs";
 import { setTableColumns } from "./tableColumnsPref";
 
 /**
@@ -15,4 +16,5 @@ export function clearPersonalPrefs(): void {
   setTableColumns({});
   setAboutMe({});
   setForecastPrefs({});
+  setNavOrder(null);
 }

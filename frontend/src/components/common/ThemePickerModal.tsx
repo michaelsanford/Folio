@@ -1,6 +1,7 @@
-import React from "react";
+import React, { useEffect, useRef } from "react";
 import { Sun, Moon, Monitor, Check } from "lucide-react";
 import { NumberFormatSettings } from "./NumberFormatSettings";
+import { NavOrderSettings } from "./NavOrderSettings";
 import { useTheme, THEMES, TYPE_STYLES, type ThemeId, type ColorMode, type ThemeDefinition } from "../../context/ThemeContext";
 import { formatMoney } from "../../utils/format";
 import { useFormatPrefs } from "../../hooks/useFormatPrefs";
@@ -10,11 +11,20 @@ import { Dialog } from "./Dialog";
 interface ThemePickerModalProps {
   isOpen: boolean;
   onClose: () => void;
+  /** Scroll to this section when opened. */
+  initialSection?: "navigation";
 }
 
-export const ThemePickerModal: React.FC<ThemePickerModalProps> = ({ isOpen, onClose }) => {
+export const ThemePickerModal: React.FC<ThemePickerModalProps> = ({ isOpen, onClose, initialSection }) => {
   const { theme, mode, resolvedMode, setTheme, setMode, typeStyle, setTypeStyle } = useTheme();
   const formatPrefs = useFormatPrefs();
+  const navSectionRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (isOpen && initialSection === "navigation") {
+      navSectionRef.current?.scrollIntoView?.({ block: "start" });
+    }
+  }, [isOpen, initialSection]);
 
   if (!isOpen) return null;
 
@@ -64,7 +74,7 @@ export const ThemePickerModal: React.FC<ThemePickerModalProps> = ({ isOpen, onCl
   return (
     <Dialog
       title="Appearance"
-      description="Colour mode, type, palette and number formats"
+      description="Colour mode, type, palette, navigation and number formats"
       onClose={onClose}
       size="lg"
       footer={
@@ -194,6 +204,15 @@ export const ThemePickerModal: React.FC<ThemePickerModalProps> = ({ isOpen, onCl
             <div role="group" aria-labelledby="theme-a11y" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
               {accessibilityThemes.map(renderThemeCard)}
             </div>
+          </div>
+
+          {/* Navigation order */}
+          <div ref={navSectionRef}>
+            <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 mb-4">
+              <h3 className="text-base font-semibold text-main">Navigation</h3>
+              <span className="text-sm text-sub">Top five appear in the mobile bottom bar</span>
+            </div>
+            <NavOrderSettings />
           </div>
 
           {/* Number formats */}

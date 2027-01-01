@@ -265,3 +265,39 @@ def test_an_invalid_stored_birth_year_is_dropped_without_logging_it(client, db_s
     with caplog.at_level("DEBUG"):
         assert client.get(URL).json()["preferences"] == {"family_type": "person"}
     assert "18311" not in " ".join(r.getMessage() for r in caplog.records)
+
+
+def test_nav_order_round_trip(client):
+    order = [
+        "dashboard", "ledger", "reports", "budgeting", "investments",
+        "accounts", "goals", "loans", "ingestion", "rules",
+    ]
+    assert client.put(URL, json={"nav_order": order}).status_code == 200
+    assert client.get(URL).json()["preferences"] == {"nav_order": order}
+
+
+@pytest.mark.parametrize(
+    "order",
+    [
+        ["dashboard", "unknown"],
+        ["dashboard", "dashboard"],
+        ["dashboard"] * 17,
+    ],
+)
+def test_invalid_nav_order_is_422(client, order):
+    assert client.put(URL, json={"nav_order": order}).status_code == 422
+    assert client.get(URL).json()["preferences"] == {}
+
+
+def test_obsolete_stored_nav_order_is_dropped(client, db_session, caplog):
+    db_session.add(UserPreference(
+        user_key="test-owner",
+        data=json.dumps({"theme": "nord", "nav_order": ["dashboard", "retired_tab"]}),
+        updated_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    ))
+    db_session.commit()
+    with caplog.at_level("WARNING", logger="folio.preferences"):
+        resp = client.get(URL)
+    assert resp.status_code == 200
+    assert resp.json()["preferences"] == {"theme": "nord"}
+    assert any("nav_order" in r.getMessage() for r in caplog.records)

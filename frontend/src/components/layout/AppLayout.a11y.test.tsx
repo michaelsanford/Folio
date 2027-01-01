@@ -4,6 +4,7 @@ import React from "react";
 import type { NavTab } from "../../utils/route";
 import { AppLayout } from "./AppLayout";
 import { ThemeProvider } from "../../context/ThemeContext";
+import { setNavOrder } from "../../utils/navPrefs";
 
 const Layout: React.FC<{ tab: NavTab; children: React.ReactNode }> = ({ tab, children }) => (
   <ThemeProvider>
@@ -14,7 +15,10 @@ const Layout: React.FC<{ tab: NavTab; children: React.ReactNode }> = ({ tab, chi
 );
 
 describe("AppLayout accessibility", () => {
-  beforeEach(() => localStorage.clear());
+  beforeEach(() => {
+    localStorage.clear();
+    setNavOrder(null);
+  });
   afterEach(() => vi.unstubAllGlobals());
 
   it("starts with a Skip to content link that focuses the main region", () => {
@@ -88,5 +92,34 @@ describe("AppLayout accessibility", () => {
     document.title = "Rules · Folio";
     render(<Layout tab="rules"><h1>Rules</h1></Layout>);
     expect(document.title).toBe("Rules · Folio");
+  });
+
+  it("reorders sidebar, mobile menu, and bottom bar when nav_order is customized", () => {
+    setNavOrder(["reports", "ledger", "investments", "budgeting", "dashboard"]);
+    render(<Layout tab="dashboard"><h1>Dashboard</h1></Layout>);
+    const bottom = within(screen.getByRole("navigation", { name: "Primary" }));
+    expect(bottom.getAllByRole("button").map((b) => b.textContent)).toEqual([
+      "Reports",
+      "Ledger",
+      "Investments",
+      "Budget",
+      "Dashboard",
+    ]);
+
+    const side = within(screen.getByTestId("desktop-sidebar").querySelector("nav")!);
+    expect(side.getAllByRole("button").slice(0, 5).map((b) => b.textContent)).toEqual([
+      "Reports",
+      "Ledger",
+      "Investments",
+      "Budget",
+      "Dashboard",
+    ]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Toggle navigation menu" }));
+    const menu = document.getElementById("mobile-menu")!;
+    fireEvent.click(within(menu).getByRole("button", { name: "Reorder menu" }));
+    expect(document.getElementById("mobile-menu")).toBeNull();
+    const dialog = screen.getByRole("dialog", { name: "Appearance" });
+    expect(within(dialog).getByRole("list", { name: "Navigation order" })).toBeTruthy();
   });
 });

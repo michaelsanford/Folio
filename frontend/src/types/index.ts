@@ -1,6 +1,7 @@
 import type { CategoryColor, CategoryIcon } from "../constants/categoryStyle";
 
 import type { AvatarChoice } from "../utils/avatarPref";
+import type { NavTab } from "../utils/route";
 
 export type AccountType =
   // Banking / Cash
@@ -1549,6 +1550,8 @@ export interface UiPreferences {
   family_type?: FamilyType;
   /** They have a workplace pension whose value isn't in Folio. */
   pension_not_counted?: boolean;
+  /** Custom ordering of navigation tabs; top 5 appear in the mobile bottom bar. */
+  nav_order?: NavTab[];
 }
 
 export interface PreferencesResponse {

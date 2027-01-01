@@ -7,6 +7,7 @@ import { getHiddenAccounts, setHiddenAccounts } from "../utils/dashboardFilter";
 import { getAvatarPref, setAvatarPref } from "../utils/avatarPref";
 import { getAboutMe, setAboutMe, updateAboutMe } from "../utils/aboutMe";
 import { getForecastPrefs, setForecastPrefs, updateForecastPrefs } from "../utils/forecastPrefs";
+import { getNavOrder, setNavOrder } from "../utils/navPrefs";
 import { clearPersonalPrefs } from "../utils/personalPrefs";
 import { PREFERENCES_SAVE_DELAY_MS, usePreferencesSync } from "./usePreferencesSync";
 
@@ -35,6 +36,7 @@ describe("usePreferencesSync", () => {
     setAvatarPref(null);
     setAboutMe({});
     setForecastPrefs({});
+    setNavOrder(null);
     get.mockReset();
     put.mockReset();
     put.mockResolvedValue({ preferences: {}, updated_at: "2026-11-24T00:00:00Z" });
@@ -288,6 +290,55 @@ describe("usePreferencesSync", () => {
     renderSync();
     await flush();
     expect(getForecastPrefs()).toEqual({ pay_cycle: "NONE" });
+  });
+
+  it("applies, saves, clears, and resets nav_order with the profile", async () => {
+    const customOrder = [
+      "ledger",
+      "dashboard",
+      "reports",
+      "budgeting",
+      "investments",
+      "accounts",
+      "goals",
+      "loans",
+      "ingestion",
+      "rules",
+    ];
+    get.mockResolvedValue({ preferences: {}, updated_at: null });
+    const first = renderSync();
+    await flush();
+    const complete = put.mock.calls.at(-1)![0];
+    first.unmount();
+    put.mockClear();
+
+    get.mockResolvedValue({
+      preferences: { ...complete, nav_order: customOrder },
+      updated_at: "2026-11-24T00:00:00Z",
+    });
+    const second = renderSync();
+    await flush();
+    expect(getNavOrder()).toEqual(customOrder);
+    await act(async () => vi.advanceTimersByTime(PREFERENCES_SAVE_DELAY_MS * 2));
+    expect(put).not.toHaveBeenCalled();
+
+    act(() => setNavOrder(["reports", "ledger"]));
+    await act(async () => vi.advanceTimersByTime(PREFERENCES_SAVE_DELAY_MS + 10));
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(put.mock.calls[0][0].nav_order.slice(0, 2)).toEqual(["reports", "ledger"]);
+    second.unmount();
+    put.mockClear();
+
+    // Omitted in profile means reset to default on another device.
+    get.mockResolvedValue({ preferences: { theme: "nord" }, updated_at: "2026-11-24T00:00:00Z" });
+    renderSync();
+    await flush();
+    expect(getNavOrder()).toBeNull();
+
+    // Sign-out clears nav order from this browser.
+    setNavOrder(["reports", "ledger"]);
+    clearPersonalPrefs();
+    expect(getNavOrder()).toBeNull();
   });
 
   it("does nothing while signed out", async () => {

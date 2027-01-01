@@ -6,6 +6,11 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_seri
 
 from app.schemas.comparison import FamilyType, Region
 
+NavTab = Literal[
+    "dashboard", "accounts", "ledger", "budgeting", "goals",
+    "reports", "loans", "investments", "ingestion", "rules",
+]
+
 
 class NumberFormatPreferences(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -86,6 +91,15 @@ class UiPreferences(BaseModel):
     family_type: FamilyType | None = None
     # They have a workplace pension whose value isn't in Folio.
     pension_not_counted: bool | None = None
+    # Custom ordering of navigation tabs; top 5 appear in the mobile bottom bar.
+    nav_order: list[NavTab] | None = Field(None, max_length=16)
+
+    @field_validator("nav_order")
+    @classmethod
+    def _unique_nav_order(cls, value: list[NavTab] | None) -> list[NavTab] | None:
+        if value is not None and len(value) != len(set(value)):
+            raise ValueError("nav_order must not contain duplicates")
+        return value
 
 
 class PreferencesResponse(BaseModel):

@@ -11,6 +11,7 @@ import { setAvatarPref } from "../utils/avatarPref";
 import { setTableColumns, useTableColumns } from "../utils/tableColumnsPref";
 import { useAvatarPref } from "./useAvatar";
 import { sanitizeForecastPrefs, setForecastPrefs, useForecastPrefs } from "../utils/forecastPrefs";
+import { sanitizeNavOrder, setNavOrder, useNavOrder } from "../utils/navPrefs";
 import type { NumberFormatPreferences, PreferencesResponse, UiPreferences } from "../types";
 
 /** Quiet time after the last change before it is saved (one save per burst). */
@@ -36,7 +37,7 @@ const fromServerFormat = (p: NumberFormatPreferences): NumberFormatPrefs =>
   });
 
 /** The fields the profile decides outright: absent there means cleared. */
-const PROFILE_DECIDES = [...ABOUT_ME_FIELDS, "forecast"] as const;
+const PROFILE_DECIDES = [...ABOUT_ME_FIELDS, "forecast", "nav_order"] as const;
 
 const withoutProfileDecided = (prefs: UiPreferences): UiPreferences => {
   const rest = { ...prefs };
@@ -47,6 +48,10 @@ const withoutProfileDecided = (prefs: UiPreferences): UiPreferences => {
 /** As it goes into a save: left out when nothing has been chosen. */
 const forecastField = (forecast: ReturnType<typeof sanitizeForecastPrefs>): UiPreferences =>
   Object.keys(forecast).length ? { forecast } : {};
+
+/** As it goes into a save: left out when using the default order. */
+const navOrderField = (order: ReturnType<typeof sanitizeNavOrder>): UiPreferences =>
+  order ? { nav_order: order } : {};
 
 /**
  * Keeps appearance settings (theme, colour mode, type style, number format,
@@ -83,6 +88,7 @@ export function usePreferencesSync(enabled: boolean, initial?: PreferencesRespon
   const tableColumns = useTableColumns();
   const aboutMe = useAboutMe();
   const forecast = useForecastPrefs();
+  const navOrder = useNavOrder();
 
   const current = useMemo<UiPreferences>(
     () => ({
@@ -96,8 +102,9 @@ export function usePreferencesSync(enabled: boolean, initial?: PreferencesRespon
       ...(Object.keys(tableColumns).length ? { table_columns: tableColumns } : {}),
       ...aboutMe,
       ...forecastField(forecast),
+      ...navOrderField(navOrder),
     }),
-    [theme, mode, typeStyle, format, sidebarCollapsed, hiddenAccounts, avatar, tableColumns, aboutMe, forecast]
+    [theme, mode, typeStyle, format, sidebarCollapsed, hiddenAccounts, avatar, tableColumns, aboutMe, forecast, navOrder]
   );
   const serialized = JSON.stringify(current);
 
@@ -145,6 +152,7 @@ export function usePreferencesSync(enabled: boolean, initial?: PreferencesRespon
         // device must not come back from this browser's copy.
         setAboutMe(saved);
         setForecastPrefs(saved.forecast);
+        setNavOrder(saved.nav_order);
         // What the profile now holds, merged over this device's values: the
         // re-render that applies it is then not mistaken for a new change. Any
         // field the profile lacked differs, and is saved to fill it in.
@@ -152,6 +160,7 @@ export function usePreferencesSync(enabled: boolean, initial?: PreferencesRespon
           ...withoutProfileDecided({ ...latest.current.current, ...saved }),
           ...pickAboutMe(saved),
           ...forecastField(sanitizeForecastPrefs(saved.forecast)),
+          ...navOrderField(sanitizeNavOrder(saved.nav_order)),
         });
         loaded.current = true;
       })

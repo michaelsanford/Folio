@@ -1,15 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
-  LayoutDashboard,
-  ReceiptText,
-  UploadCloud,
-  PiggyBank,
-  ChartColumn,
-  Sliders,
-  Wallet,
-  TrendingUp,
-  Landmark,
-  Target,
+  ArrowUpDown,
   Menu,
   X,
   Palette,
@@ -29,6 +20,8 @@ import { useMyAvatar } from "../../hooks/useAvatar";
 import { Avatar } from "../common/avatar/Avatar";
 import { ProfileModal } from "../profile/ProfileModal";
 import { onOpenProfile, type ProfileTab } from "../../utils/profileDialog";
+import { MOBILE_BOTTOM_NAV_COUNT, NAV_ITEM_BY_ID } from "../../constants/navItems";
+import { resolveNavOrder, useNavOrder } from "../../utils/navPrefs";
 import type { NavTab } from "../../utils/route";
 import { Sidebar } from "./Sidebar";
 
@@ -138,6 +131,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
     return () => document.removeEventListener("keydown", onKey);
   }, [mobileMenuOpen]);
   const [isThemeModalOpen, setIsThemeModalOpen] = useState(false);
+  const [themeModalSection, setThemeModalSection] = useState<"navigation" | undefined>(undefined);
   /** The section "Your profile" is open on; null while it is closed. */
   const [profileTab, setProfileTab] = useState<ProfileTab | null>(null);
   useEffect(() => onOpenProfile(setProfileTab), []);
@@ -157,19 +151,8 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
 
   const totals = householdTotals(accounts, fxRates);
 
-  const navItems = [
-    { id: "dashboard" as NavTab, label: "Dashboard", icon: LayoutDashboard },
-    { id: "accounts" as NavTab, label: "Accounts", icon: Wallet },
-    { id: "ledger" as NavTab, label: "Ledger", icon: ReceiptText },
-    { id: "budgeting" as NavTab, label: "Budget", icon: PiggyBank },
-    { id: "goals" as NavTab, label: "Goals", icon: Target },
-    { id: "reports" as NavTab, label: "Reports", icon: ChartColumn },
-    { id: "loans" as NavTab, label: "Loans", icon: Landmark },
-    { id: "investments" as NavTab, label: "Investments", icon: TrendingUp },
-    { id: "ingestion" as NavTab, label: "Import", icon: UploadCloud },
-    { id: "rules" as NavTab, label: "Rules", icon: Sliders },
-    // View-only people cannot import or change rules.
-  ].filter((item) => canEdit || (item.id !== "ingestion" && item.id !== "rules"));
+  const navOrder = useNavOrder();
+  const navItems = resolveNavOrder(navOrder, canEdit).map((id) => NAV_ITEM_BY_ID[id]);
 
   const ModeIcon = resolvedMode === "dark" ? Sun : Moon;
 
@@ -295,9 +278,21 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
               type="button"
               onClick={() => {
                 setMobileMenuOpen(false);
-                setProfileTab("avatar");
+                setThemeModalSection("navigation");
+                setIsThemeModalOpen(true);
               }}
               className="w-full min-h-12 py-2 mt-2 flex items-center gap-3 px-3 rounded-lg text-base text-sub bg-surface-hover transition-colors"
+            >
+              <ArrowUpDown className="w-[22px] h-[22px] text-sub" strokeWidth={1.75} aria-hidden="true" />
+              Reorder menu
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                setProfileTab("avatar");
+              }}
+              className="w-full min-h-12 py-2 mt-1 flex items-center gap-3 px-3 rounded-lg text-base text-sub bg-surface-hover transition-colors"
             >
               <Avatar choice={avatar} size={24} />
               Your profile
@@ -330,7 +325,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
 
         {/* Mobile Bottom Navigation */}
         <nav aria-label="Primary" className="md:hidden fixed bottom-0 left-0 right-0 z-40 flex items-stretch justify-around min-h-[calc(4.5rem+env(safe-area-inset-bottom))] pb-[env(safe-area-inset-bottom)] px-1 bg-sidebar elevation-2">
-          {navItems.slice(0, 5).map((item) => {
+          {navItems.slice(0, MOBILE_BOTTOM_NAV_COUNT).map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
             return (
@@ -358,7 +353,11 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
       {/* Theme Picker Modal */}
       <ThemePickerModal
         isOpen={isThemeModalOpen}
-        onClose={() => setIsThemeModalOpen(false)}
+        initialSection={themeModalSection}
+        onClose={() => {
+          setIsThemeModalOpen(false);
+          setThemeModalSection(undefined);
+        }}
       />
       {profileTab && (
         <ProfileModal isOpen initialTab={profileTab} onClose={() => setProfileTab(null)} />
