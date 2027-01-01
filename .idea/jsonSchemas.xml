@@ -14,6 +14,9 @@
                   <Item>
                     <option name="path" value="template.yaml" />
                   </Item>
+                  <Item>
+                    <option name="path" value=".aws-sam/build/template.yaml" />
+                  </Item>
                 </list>
               </option>
             </SchemaInfo>
