@@ -1411,6 +1411,11 @@ main[tabindex="-1"]:focus-visible {
   box-shadow: inset 0 0 0 1px var(--border-default);
 }
 
+[data-theme="high-contrast"] .attention-glyph:not([data-uncategorized]),
+[data-theme="high-contrast"] .attention-pill:not([data-uncategorized]) {
+  box-shadow: inset 0 0 0 1px var(--border-default);
+}
+
 /* =========================================================
    Startup market trendline splash
    ========================================================= */

@@ -2,8 +2,8 @@ import React, { useState } from "react";
 import { useFormatPrefs } from "../../hooks/useFormatPrefs";
 import { useCanEdit } from "../../hooks/useSession";
 import type { AttentionResponse } from "../../types";
-import { RouteLink } from "../common/RouteLink";
 import { secondaryButton, section, sectionTitle } from "../common/ui";
+import { AttentionRow } from "./AttentionRow";
 import { attentionLine } from "./attentionText";
 
 export const FIRST_SHOWN = 5;
@@ -31,16 +31,13 @@ export const NeedsAttention: React.FC<NeedsAttentionProps> = ({ attention, budge
       <h2 id="needs-attention" className={`${sectionTitle} mb-2`}>
         Needs attention
       </h2>
-      <ul id="needs-attention-list">
+      <ul
+        id="needs-attention-list"
+        className="border-y border-subtle divide-y divide-[var(--border-subtle)]"
+      >
         {(all ? lines : lines.slice(0, FIRST_SHOWN)).map((line) => (
           <li key={line.key}>
-            <RouteLink
-              view={line.view}
-              params={line.params}
-              className="flex w-fit max-w-full items-center min-h-11 md:min-h-9 py-1 text-base text-main underline underline-offset-4 decoration-[var(--text-secondary)] break-words"
-            >
-              <span className="min-w-0 break-words">{line.text}</span>
-            </RouteLink>
+            <AttentionRow line={line} />
           </li>
         ))}
       </ul>
@@ -50,7 +47,7 @@ export const NeedsAttention: React.FC<NeedsAttentionProps> = ({ attention, budge
           aria-expanded={all}
           aria-controls="needs-attention-list"
           onClick={() => setAll((open) => !open)}
-          className={`${secondaryButton} -ml-4`}
+          className={`${secondaryButton} mt-1 -ml-4`}
         >
           {all ? "Show fewer" : `Show all (${lines.length})`}
         </button>

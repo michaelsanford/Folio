@@ -41,13 +41,13 @@ const shortfall: AttentionItem = { kind: "shortfall", date: "2027-01-14", first_
 const price: AttentionItem = {
   kind: "price_increase",
   account_id: "v",
-  item_key: "netflix",
-  name: "Netflix",
-  previous_amount: 16.99,
-  amount: 20.99,
+  item_key: "wsj",
+  name: "D J Wsj Nj",
+  previous_amount: 4.6,
+  amount: 18.38,
   currency: "CAD",
   increased_on: "2026-12-01",
-  yearly_increase: 48,
+  yearly_increase: 165.36,
 };
 
 const answer = (...items: AttentionItem[]): AttentionResponse => ({ items, currency: "CAD" });
@@ -69,6 +69,7 @@ const view = (props: Partial<React.ComponentProps<typeof DashboardView>> = {}) =
 );
 const section = () => screen.queryByRole("region", { name: "Needs attention" });
 const links = () => within(section()!).getAllByRole("link");
+const linkLabel = (a: HTMLElement) => a.getAttribute("aria-label");
 const settle = () => act(async () => {});
 const viewer = () =>
   setSession(
@@ -102,12 +103,83 @@ describe("Needs attention", () => {
     [term(-1), "Mortgage term ended February 1, 2027, 1 day ago", "/?view=loans&account=m"],
     [term(-12), "Mortgage term ended February 1, 2027, 12 days ago", "/?view=loans&account=m"],
     [shortfall, "Cash could run short: about −$420 on January 14, 2027", "/?view=budgeting&section=forecast"],
-    [price, "Netflix went up from $16.99 to $20.99, about $48 more a year", "/?view=budgeting&section=bills"],
-  ])("words and links %j", async (item, text, to) => {
+    [price, "D J Wsj Nj went up from $4.60 to $18.38, about $165 more a year", "/?view=budgeting&section=bills"],
+  ])("words and links %j", async (item, label, to) => {
     get.mockResolvedValue(answer(item));
     render(view());
     await settle();
-    expect(links().map((a) => [a.textContent, a.getAttribute("href")])).toEqual([[text, to]]);
+    expect(links().map((a) => [linkLabel(a), a.getAttribute("href")])).toEqual([[label, to]]);
+  });
+
+  it("renders feature glyphs and visual indicators for every detector", async () => {
+    get.mockResolvedValue(
+      answer(shortfall, term(-12), overBudget, { ...term(35), account_id: "m2" }, price, stale, uncategorized(12)),
+    );
+    render(view());
+    await settle();
+
+    // Show all 7 rows.
+    fireEvent.click(screen.getByRole("button", { name: "Show all (7)" }));
+    const rows = links();
+    expect(rows).toHaveLength(7);
+
+    const glyphOf = (row: HTMLElement) => row.querySelector("[data-glyph]")?.getAttribute("data-glyph");
+    expect(rows.map(glyphOf)).toEqual([
+      "shortfall",
+      "loan",
+      "budget",
+      "loan",
+      "ticker_up",
+      "import",
+      "uncategorized",
+    ]);
+
+    // Overdue loan uses negative tone; upcoming loan uses warning tone.
+    expect(rows[1].querySelector("[data-glyph]")?.className).toContain("text-negative");
+    expect(rows[1].textContent).toContain("Ended 12d ago");
+    expect(rows[3].querySelector("[data-glyph]")?.className).toContain("text-warning");
+    expect(rows[3].textContent).toContain("35d left");
+
+    // Price increase displays stock-ticker triangle, price arrow transition, and yearly impact.
+    expect(rows[4].textContent).toContain("D J Wsj Nj");
+    expect(rows[4].textContent).toContain("$4.60");
+    expect(rows[4].textContent).toContain("$18.38");
+    expect(rows[4].textContent).toContain("▲ $13.78 (299.6%)");
+    expect(rows[4].textContent).toContain("+$165/yr");
+
+    // Over budget shows spent / available and percentage.
+    expect(rows[2].textContent).toContain("$384 / $300");
+    expect(rows[2].textContent).toContain("$84 over");
+    expect(rows[2].textContent).toContain("128%");
+
+    // Uncategorized reuses dashed warning styling for both glyph and count pill.
+    const uncatMarks = rows[6].querySelectorAll("[data-uncategorized]");
+    expect(uncatMarks).toHaveLength(2);
+    expect(rows[6].textContent).toContain("12");
+  });
+
+  it("handles edge cases for shortfall, over_budget, and price_increase", () => {
+    const sameDayShortfall = attentionLine({ ...shortfall, first_date: shortfall.date }, "CAD");
+    expect(sameDayShortfall?.subtitle).toBe("Lowest on Jan 14, 2027");
+
+    const noBudgetLeft = attentionLine({ ...overBudget, available: 0, over: 384 }, "CAD", "December 2026");
+    expect(noBudgetLeft?.budgetBar?.summary).toBe("$384 spent · no budget left · December 2026");
+    expect(noBudgetLeft?.budgetBar?.limitShare).toBe(0);
+    expect(noBudgetLeft?.trailing).toEqual({
+      kind: "figure",
+      primary: "$384 over",
+      secondary: undefined,
+      tone: "negative",
+    });
+
+    const fromZero = attentionLine({ ...price, previous_amount: 0, amount: 10, yearly_increase: 120 }, "CAD");
+    expect(fromZero?.trailing).toEqual({
+      kind: "figure",
+      direction: "up",
+      primary: "$10.00",
+      secondary: "+$120/yr",
+      tone: "negative",
+    });
   });
 
   it("leaves out a kind it doesn't know", () => {
@@ -169,7 +241,7 @@ describe("Needs attention", () => {
     rerender(view({ analytics: figures(), hiddenAccountIds: ["x"] }));
     await settle();
     expect(get).toHaveBeenCalledTimes(2);
-    expect(links()[0].textContent).toBe("1 transaction needs a category");
+    expect(linkLabel(links()[0])).toBe("1 transaction needs a category");
 
     await act(async () => setForecastPrefs({ days: 30 }));
     expect(get).toHaveBeenCalledTimes(3);
@@ -183,11 +255,11 @@ describe("Needs attention", () => {
     shown.rerender(view({ analytics: figures() }));
     await settle();
     await act(async () => reply(answer(uncategorized(9))));
-    expect(links()[0].textContent).toBe("1 transaction needs a category");
+    expect(linkLabel(links()[0])).toBe("1 transaction needs a category");
     shown.unmount();
     get.mockReturnValue(new Promise(() => {}));
     render(view());
-    expect(links()[0].textContent).toBe("1 transaction needs a category");
+    expect(linkLabel(links()[0])).toBe("1 transaction needs a category");
   });
 
   it("shows nothing of the person who signed out, even if their reply arrives afterwards", async () => {
@@ -212,7 +284,7 @@ describe("Needs attention", () => {
     get.mockResolvedValue(answer(uncategorized(3), stale, overBudget));
     render(view());
     await settle();
-    expect(links().map((a) => a.textContent)).toEqual(["Restaurants is $84 over budget this month"]);
+    expect(links().map(linkLabel)).toEqual(["Restaurants is $84 over budget this month"]);
   });
 
   it("is not drawn for a viewer with only things they can't fix", async () => {
@@ -240,6 +312,6 @@ describe("Needs attention", () => {
     get.mockResolvedValue(answer(overBudget));
     render(view({ month: "2026-10", figuresMonth: "2026-10" }));
     await settle();
-    expect(links()[0].textContent).toBe("Restaurants is $84 over budget in December 2026");
+    expect(linkLabel(links()[0])).toBe("Restaurants is $84 over budget in December 2026");
   });
 });
