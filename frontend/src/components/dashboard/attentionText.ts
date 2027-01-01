@@ -27,7 +27,7 @@ export interface AttentionLine {
   title: string;
   ariaLabel: string;
   subtitle?: string;
-  priceTransition?: { from: string; to: string };
+  priceTransition?: { direction: "up" | "down"; from: string; to: string; since: string };
   budgetBar?: { summary: string; limitShare: number };
   trailing: AttentionTrailing;
 }
@@ -184,7 +184,12 @@ export function attentionLine(item: AttentionItem, currency: string, budgetMonth
         glyph: isUp ? "ticker_up" : "ticker_down",
         tone: isUp ? "negative" : "positive",
         title: item.name,
-        priceTransition: { from: money(item.previous_amount), to: money(item.amount) },
+        priceTransition: {
+          direction: isUp ? "up" : "down",
+          from: money(item.previous_amount),
+          to: money(item.amount),
+          since: formatDate(item.increased_on, "long"),
+        },
         ariaLabel: `${item.name} went up from ${money(item.previous_amount)} to ${money(item.amount)}, about ${yearlyText} more a year`,
         trailing: {
           kind: "figure",

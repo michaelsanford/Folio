@@ -140,10 +140,9 @@ describe("Needs attention", () => {
     expect(rows[3].querySelector("[data-glyph]")?.className).toContain("text-warning");
     expect(rows[3].textContent).toContain("35d left");
 
-    // Price increase displays stock-ticker triangle, price arrow transition, and yearly impact.
+    // Price increase displays stock-ticker triangle, full phrasing with date, and yearly impact.
     expect(rows[4].textContent).toContain("D J Wsj Nj");
-    expect(rows[4].textContent).toContain("$4.60");
-    expect(rows[4].textContent).toContain("$18.38");
+    expect(rows[4].textContent).toContain("Up from $4.60 to $18.38 since December 1, 2026");
     expect(rows[4].textContent).toContain("▲ $13.78 (299.6%)");
     expect(rows[4].textContent).toContain("+$165/yr");
 

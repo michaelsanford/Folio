@@ -1,13 +1,13 @@
 import React from "react";
 import {
   AlertTriangle,
-  ArrowRight,
   ChevronRight,
   CircleHelp,
   Landmark,
   PiggyBank,
   UploadCloud,
 } from "lucide-react";
+import { PriceChangeGlyph } from "../common/PriceChangeGlyph";
 import { RouteLink } from "../common/RouteLink";
 import { rowLink } from "./links";
 import type { AttentionGlyph, AttentionLine, AttentionTone } from "./attentionText";
@@ -30,7 +30,7 @@ const BADGE_TONE_CLASS: Record<AttentionTone, string> = {
   positive: "bg-positive-subtle text-positive",
 };
 
-const glyphIcon = (glyph: AttentionGlyph) => {
+const glyphIcon = (glyph: Exclude<AttentionGlyph, "ticker_up" | "ticker_down">) => {
   switch (glyph) {
     case "shortfall":
       return <AlertTriangle size={16} strokeWidth={1.75} />;
@@ -38,18 +38,6 @@ const glyphIcon = (glyph: AttentionGlyph) => {
       return <Landmark size={16} strokeWidth={1.75} />;
     case "budget":
       return <PiggyBank size={16} strokeWidth={1.75} />;
-    case "ticker_up":
-      return (
-        <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
-          <polygon points="6,2 11,10 1,10" />
-        </svg>
-      );
-    case "ticker_down":
-      return (
-        <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
-          <polygon points="6,10 11,2 1,2" />
-        </svg>
-      );
     case "import":
       return <UploadCloud size={16} strokeWidth={1.75} />;
     case "uncategorized":
@@ -58,6 +46,9 @@ const glyphIcon = (glyph: AttentionGlyph) => {
 };
 
 const AttentionGlyphMark: React.FC<{ glyph: AttentionGlyph; tone: AttentionTone }> = ({ glyph, tone }) => {
+  if (glyph === "ticker_up" || glyph === "ticker_down") {
+    return <PriceChangeGlyph direction={glyph === "ticker_up" ? "up" : "down"} size="md" />;
+  }
   const isUncategorized = glyph === "uncategorized";
   const toneClass = isUncategorized
     ? "border border-dashed border-warning text-warning"
@@ -91,10 +82,11 @@ export const AttentionRow: React.FC<AttentionRowProps> = ({ line }) => (
       <div className="min-w-0 flex-1 basis-44">
         <div className="text-base font-medium text-main break-words">{line.title}</div>
         {line.priceTransition ? (
-          <div className="flex flex-wrap items-center gap-1.5 text-sm tabular-nums text-sub">
-            <span>{line.priceTransition.from}</span>
-            <ArrowRight size={13} strokeWidth={1.75} aria-hidden="true" className="shrink-0" />
-            <span className="font-medium text-main">{line.priceTransition.to}</span>
+          <div className="text-sm text-sub break-words">
+            {line.priceTransition.direction === "up" ? "Up" : "Down"} from{" "}
+            <span className="tabular-nums">{line.priceTransition.from}</span> to{" "}
+            <span className="tabular-nums font-medium text-main">{line.priceTransition.to}</span>{" "}
+            since {line.priceTransition.since}
           </div>
         ) : line.budgetBar ? (
           <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm text-sub">

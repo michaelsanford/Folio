@@ -6,6 +6,7 @@ import { useCanEdit } from "../../hooks/useSession";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { formatDate, joinNaturally } from "../../utils/format";
 import { Money } from "../common/Money";
+import { PriceChangeGlyph } from "../common/PriceChangeGlyph";
 import { Stat, Stats } from "../common/Stat";
 import { infoChip, loneText, pageStack, primaryButton, secondaryButton, sectionSub, sectionTitle } from "../common/ui";
 import { BillDialog, DeleteBillDialog } from "./BillDialogs";
@@ -70,12 +71,20 @@ const BillName: React.FC<{ bill: Bill }> = ({ bill }) => (
         Found in your history
       </span>
     )}
-    {bill.previous_amount !== null && bill.increased_on && (
-      <p className="text-sm text-warning">
-        Up from <Money value={bill.previous_amount} currency={bill.currency} /> to{" "}
-        <Money value={bill.amount} currency={bill.currency} /> since {formatDate(bill.increased_on, "long")}
-      </p>
-    )}
+    {bill.previous_amount !== null && bill.increased_on && (() => {
+      const isUp = bill.amount >= bill.previous_amount;
+      const moneyTone = isUp ? "neg" : "pos";
+      return (
+        <p className={`inline-flex items-start gap-1.5 text-sm ${isUp ? "text-negative" : "text-positive"}`}>
+          <PriceChangeGlyph direction={isUp ? "up" : "down"} size="sm" className="mt-0.5" />
+          <span className="min-w-0">
+            {isUp ? "Up" : "Down"} from <Money value={bill.previous_amount} currency={bill.currency} tone={moneyTone} />{" "}
+            to <Money value={bill.amount} currency={bill.currency} tone={moneyTone} /> since{" "}
+            {formatDate(bill.increased_on, "long")}
+          </span>
+        </p>
+      );
+    })()}
   </div>
 );
 

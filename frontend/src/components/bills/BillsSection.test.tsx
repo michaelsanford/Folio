@@ -113,6 +113,7 @@ describe("the bills list", () => {
     expect(table.textContent).toContain("about $1,008");
     expect(table.textContent).not.toContain("$84.00");
     expect(table.textContent).toContain("Up from $15.99 to $17.99 since November 3, 2026");
+    expect(table.querySelector('[data-glyph="ticker_up"]')).not.toBeNull();
     expect(within(table).getAllByText("Found in your history")).toHaveLength(1);
     expect(screen.getByText(/already count in the totals and the forecast until/)).toBeDefined();
     expect(button("Confirm: Netflix")).toBeDefined();
