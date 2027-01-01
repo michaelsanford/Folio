@@ -1,32 +1,46 @@
 import hashlib
 
 from datetime import datetime, timedelta, timezone
+from dateutil.relativedelta import relativedelta
 from sqlalchemy.orm import Session
 
 from app.core import clock, receipt_store
+from app.core.household import current_household_id
 from app.services import receipts
 from app.core.batching import delete_in_batches, update_in_batches
 from app.core.closed_accounts import closed_writes_allowed
 
 from app.core.config import settings
 from app.core.money import to_cents
-from app.models.account import Account, AccountType, LoanCompounding, account_owners
+from app.models.account import Account, AccountType, LoanCompounding, PaymentFrequency, account_owners
 from app.models.budget import Budget, BudgetItem
 from app.models.category import Category
 from app.models.goal import Goal, GoalType
 from app.models.household import HouseholdMember
 from app.models.app_user import AppUser
-from app.models.investment import AssetClass, Holding, InvestmentActivity, Lot, PriceQuote, Security
+from app.models.investment import (
+    AssetClass,
+    Holding,
+    InvestmentActivity,
+    InvestmentActivityType,
+    Lot,
+    PriceQuote,
+    QuoteSession,
+    QuoteSource,
+    Security,
+)
 from app.models.contribution_room import ContributionRoom
+from app.models.loan_term import LoanPrepayment, LoanTerm, PrepaymentType
 from app.models.receipt import Receipt
 from app.models.reconciliation import Reconciliation
-from app.models.recurring_item import RecurringItem
+from app.models.recurring_item import Cadence, RecurringItem, RecurringStatus
 from app.models.rule import CategorizationRule
 from app.models.tag import Tag, TransactionTag
 from app.models.snapshot import AccountBalanceSnapshot
 from app.models.transaction import Transaction, TransactionSplit, TransactionStatus
 from app.api.categories import seed_default_categories
 from app.api.rules import seed_default_rules
+from app.services.fx import record_rate
 from app.services.ledger.transactions import recalculate_account_balance
 from app.services.ledger.transactions import anchor_account_balance
 from app.services.investments.quote_fetcher import revalue_accounts
@@ -106,6 +120,8 @@ def _seed_canadian_demo_dataset(db: Session, force: bool) -> dict:
             PriceQuote,
             Security,
             Goal,
+            LoanPrepayment,
+            LoanTerm,
             Account,
             HouseholdMember,
         ):
@@ -245,6 +261,58 @@ def _seed_canadian_demo_dataset(db: Session, force: bool) -> dict:
         db.add(acc)
         accs["Vehicle Loan"] = acc
 
+    # Personal Loan (TD) — upcoming term ending in 31 days
+    if "Personal Loan" not in accs:
+        acc = Account(
+            name="Personal Loan",
+            type=AccountType.PERSONAL_LOAN,
+            institution="TD",
+            account_number_mask="*6120",
+            currency="CAD",
+            owners=[m_michael, m_sarah],
+            loan_original_principal_cents=to_cents(15000.0),
+            interest_rate=6.49,
+            loan_term_months=36,
+            monthly_payment_cents=to_cents(368.0),
+            escrow_payment_cents=0,
+            compounding=LoanCompounding.MONTHLY,
+            current_balance_cents=0,
+        )
+        db.add(acc)
+        accs["Personal Loan"] = acc
+
+    # Tangerine Mastercard — active with no activity in 57 days (stale_account)
+    if "Tangerine Mastercard" not in accs:
+        acc = Account(
+            name="Tangerine Mastercard",
+            type=AccountType.CREDIT_CARD,
+            institution="Tangerine",
+            account_number_mask="*4410",
+            currency="CAD",
+            owners=[m_michael, m_sarah],
+            credit_limit_cents=to_cents(5000.0),
+            interest_rate=19.95,
+            current_balance_cents=0,
+        )
+        db.add(acc)
+        accs["Tangerine Mastercard"] = acc
+
+    # Old Scotia Chequing — closed account preserving past history
+    if "Old Scotia Chequing" not in accs:
+        acc = Account(
+            name="Old Scotia Chequing",
+            type=AccountType.CHECKING,
+            institution="Scotiabank",
+            account_number_mask="*0098",
+            currency="CAD",
+            owners=[m_michael],
+            is_active=False,
+            closed_on=today - timedelta(days=45),
+            current_balance_cents=0,
+        )
+        db.add(acc)
+        accs["Old Scotia Chequing"] = acc
+
     db.flush()
 
     chequing = accs["Joint Chequing"]
@@ -254,6 +322,67 @@ def _seed_canadian_demo_dataset(db: Session, force: bool) -> dict:
     visa = accs["Visa Infinite"]
     mortgage = accs["Home Mortgage"]
     car_loan = accs["Vehicle Loan"]
+    personal_loan = accs["Personal Loan"]
+    tangerine = accs["Tangerine Mastercard"]
+    old_chequing = accs["Old Scotia Chequing"]
+
+    # 3b. Loan Terms & Prepayments (overdue, ends today, upcoming + extra principal rule)
+    if db.query(LoanTerm).filter(LoanTerm.account_id == mortgage.id).count() == 0:
+        db.add(
+            LoanTerm(
+                account_id=mortgage.id,
+                start_date=(today - timedelta(days=12)) - relativedelta(months=60),
+                term_months=60,
+                balance_as_of_date=today - timedelta(days=12),
+                balance_as_of_cents=to_cents(380000.0),
+                interest_rate=4.79,
+                payment_cents=to_cents(2278.0),
+                escrow_cents=to_cents(375.0),
+                amortization_months=240,
+                payment_frequency=PaymentFrequency.MONTHLY,
+                compounding=LoanCompounding.SEMI_ANNUAL,
+            )
+        )
+    if db.query(LoanPrepayment).filter(LoanPrepayment.account_id == mortgage.id).count() == 0:
+        db.add(
+            LoanPrepayment(
+                account_id=mortgage.id,
+                type=PrepaymentType.RECURRING_EXTRA,
+                amount_cents=to_cents(200.0),
+                effective_date=today - timedelta(days=60),
+                note="Extra $200/mo toward principal",
+            )
+        )
+    if db.query(LoanTerm).filter(LoanTerm.account_id == car_loan.id).count() == 0:
+        db.add(
+            LoanTerm(
+                account_id=car_loan.id,
+                start_date=today - relativedelta(months=60),
+                term_months=60,
+                balance_as_of_date=today - timedelta(days=8),
+                balance_as_of_cents=to_cents(24500.0),
+                interest_rate=4.99,
+                payment_cents=to_cents(603.82),
+                amortization_months=48,
+                payment_frequency=PaymentFrequency.MONTHLY,
+                compounding=LoanCompounding.MONTHLY,
+            )
+        )
+    if db.query(LoanTerm).filter(LoanTerm.account_id == personal_loan.id).count() == 0:
+        db.add(
+            LoanTerm(
+                account_id=personal_loan.id,
+                start_date=(today + timedelta(days=31)) - relativedelta(months=36),
+                term_months=36,
+                balance_as_of_date=today - timedelta(days=15),
+                balance_as_of_cents=to_cents(12000.0),
+                interest_rate=6.49,
+                payment_cents=to_cents(368.0),
+                amortization_months=48,
+                payment_frequency=PaymentFrequency.MONTHLY,
+                compounding=LoanCompounding.MONTHLY,
+            )
+        )
 
     # 4. Canadian Goals
     existing_goals = {g.name: g for g in db.query(Goal).all()}
@@ -263,16 +392,17 @@ def _seed_canadian_demo_dataset(db: Session, force: bool) -> dict:
                 name="6-Month Emergency Cushion",
                 type=GoalType.EMERGENCY_FUND,
                 target_amount_cents=to_cents(25000.0),
-                current_amount_cents=to_cents(15000.0),
+                current_amount_cents=to_cents(1500.0),
                 emergency_fund_months=6,
                 linked_account_id=hisa.id,
                 notes="Liquid cash cushion in EQ Bank HISA",
             )
         )
-    if "Michael 2026 TFSA Max" not in existing_goals:
+    tfsa_goal_name = f"Michael {today.year} TFSA Max"
+    if tfsa_goal_name not in existing_goals:
         db.add(
             Goal(
-                name="Michael 2026 TFSA Max",
+                name=tfsa_goal_name,
                 type=GoalType.TFSA_ANNUAL,
                 target_amount_cents=to_cents(7000.0),
                 current_amount_cents=to_cents(3500.0),
@@ -286,11 +416,11 @@ def _seed_canadian_demo_dataset(db: Session, force: bool) -> dict:
     # 5. Canadian Investments & Securities (TSX)
     sec_map = {s.symbol: s for s in db.query(Security).all()}
     sec_defs = [
-        ("VFV.TO", "Vanguard S&P 500 Index ETF", "TSX", "CAD", AssetClass.ETF, 142.50),
-        ("XEQT.TO", "iShares Core Equity ETF Portfolio", "TSX", "CAD", AssetClass.ETF, 34.20),
-        ("CASH.TO", "Global X High Interest Savings ETF", "TSX", "CAD", AssetClass.ETF, 50.05),
+        ("VFV.TO", "Vanguard S&P 500 Index ETF", "TSX", "CAD", AssetClass.ETF, 142.50, 141.10),
+        ("XEQT.TO", "iShares Core Equity ETF Portfolio", "TSX", "CAD", AssetClass.ETF, 34.20, 34.45),
+        ("CASH.TO", "Global X High Interest Savings ETF", "TSX", "CAD", AssetClass.ETF, 50.05, 50.03),
     ]
-    for sym, name, exch, curr, aclass, price in sec_defs:
+    for sym, name, exch, curr, aclass, price, prev_close in sec_defs:
         sec = sec_map.get(sym)
         if not sec:
             sec = Security(symbol=sym, name=name, exchange=exch, currency=curr, asset_class=aclass)
@@ -298,10 +428,24 @@ def _seed_canadian_demo_dataset(db: Session, force: bool) -> dict:
             db.flush()
             sec_map[sym] = sec
 
-        # Add price quote for today
+        # Add price quote for today with prior close for ticker arrows
         quote = db.query(PriceQuote).filter(PriceQuote.security_id == sec.id, PriceQuote.as_of_date == today).first()
         if not quote:
-            db.add(PriceQuote(security_id=sec.id, as_of_date=today, price=price, currency=curr))
+            q = PriceQuote(
+                security_id=sec.id,
+                as_of_date=today,
+                currency=curr,
+                source=QuoteSource.YAHOO.value,
+                session=QuoteSession.REGULAR.value,
+                quoted_at=now,
+                fetched_at=now,
+            )
+            q.price = price
+            q.previous_close = prev_close
+            db.add(q)
+
+    # Stored FX rate for USD conversion display
+    record_rate(db, "USD", 1.3850)
 
     # Holdings & Lots
     vfv = sec_map["VFV.TO"]
@@ -330,6 +474,62 @@ def _seed_canadian_demo_dataset(db: Session, force: bool) -> dict:
         db.add(h_xeqt)
         db.flush()
         db.add(Lot(holding_id=h_xeqt.id, trade_date=today - timedelta(days=75), quantity=1110, cost_basis_cents=to_cents(35500.0)))
+
+    # Investment activities (buys & dividends)
+    if db.query(InvestmentActivity).filter(InvestmentActivity.account_id == tfsa.id).count() == 0:
+        db.add_all([
+            InvestmentActivity(
+                account_id=tfsa.id,
+                security_id=vfv.id,
+                type=InvestmentActivityType.BUY,
+                trade_date=today - timedelta(days=60),
+                quantity=120,
+                amount_cents=-to_cents(15600.0),
+            ),
+            InvestmentActivity(
+                account_id=tfsa.id,
+                security_id=vfv.id,
+                type=InvestmentActivityType.DIVIDEND,
+                trade_date=today - timedelta(days=14),
+                amount_cents=to_cents(64.80),
+                notes="Quarterly ETF distribution",
+            ),
+            InvestmentActivity(
+                account_id=tfsa.id,
+                security_id=cash_etf.id,
+                type=InvestmentActivityType.BUY,
+                trade_date=today - timedelta(days=45),
+                quantity=140,
+                amount_cents=-to_cents(7007.0),
+            ),
+            InvestmentActivity(
+                account_id=tfsa.id,
+                security_id=cash_etf.id,
+                type=InvestmentActivityType.DIVIDEND,
+                trade_date=today - timedelta(days=10),
+                amount_cents=to_cents(28.50),
+                notes="Monthly interest distribution",
+            ),
+        ])
+    if db.query(InvestmentActivity).filter(InvestmentActivity.account_id == rrsp.id).count() == 0:
+        db.add_all([
+            InvestmentActivity(
+                account_id=rrsp.id,
+                security_id=xeqt.id,
+                type=InvestmentActivityType.BUY,
+                trade_date=today - timedelta(days=75),
+                quantity=1110,
+                amount_cents=-to_cents(35500.0),
+            ),
+            InvestmentActivity(
+                account_id=rrsp.id,
+                security_id=xeqt.id,
+                type=InvestmentActivityType.DIVIDEND,
+                trade_date=today - timedelta(days=12),
+                amount_cents=to_cents(186.40),
+                notes="Quarterly ETF distribution",
+            ),
+        ])
 
     # 6. Budgets (Current Month)
     cur_year = today.year
@@ -528,9 +728,10 @@ def _seed_canadian_demo_dataset(db: Session, force: bool) -> dict:
     for days_ago in [70, 42, 14]:
         add_transfer(chequing, tfsa, days_ago, 500.0, "TFSA Automated Contribution", "internal-transfer")
 
-    # Chequing -> Sarah's RRSP ($500/mo)
+    # Chequing -> Sarah's RRSP ($500/mo + annual catch-up contribution)
     for days_ago in [84, 56, 28]:
         add_transfer(chequing, rrsp, days_ago, 500.0, "RRSP Monthly Contribution", "internal-transfer")
+    add_transfer(chequing, rrsp, 10, 16500.0, "RRSP Catch-up Contribution", "internal-transfer")
 
     # Chequing -> Visa Infinite (Credit Card Payoff, $1450/mo)
     for days_ago in [70, 40, 10]:
@@ -614,10 +815,23 @@ def _seed_canadian_demo_dataset(db: Session, force: bool) -> dict:
         (70, "SPOTIFY CANADA", "Spotify", -16.99, "subscriptions", None),
         (40, "SPOTIFY CANADA", "Spotify", -16.99, "subscriptions", None),
         (10, "SPOTIFY CANADA", "Spotify", -16.99, "subscriptions", None),
+        # Bill price increase (triggers Needs Attention + Bills ticker glyph)
+        (75, "D J Wsj Nj", "D J Wsj Nj", -4.60, "subscriptions", m_michael),
+        (45, "D J Wsj Nj", "D J Wsj Nj", -4.60, "subscriptions", m_michael),
+        (15, "D J Wsj Nj", "D J Wsj Nj", -18.38, "subscriptions", m_michael),
+        # Over-budget coffee spend on day 0 (works on every day of the month)
+        (0, "BLUE BOTTLE COFFEE", "Blue Bottle Coffee", -112.00, "coffee-shops", m_michael),
     ]
 
     for days_ago, raw, norm, amt, slug, member in card_txns:
         add_txn(visa, days_ago, raw, norm, amt, slug, member)
+
+    # Stale account transaction (57 days ago -> triggers stale_account)
+    add_txn(tangerine, 57, "SHOPPERS DRUG MART #412", "Shoppers Drug Mart", -245.00, "health-medical", m_sarah)
+
+    # Closed account history (preserves historical net worth and report activity)
+    add_txn(old_chequing, 75, "DIRECT DEPOSIT BONUS", "Bonus Deposit", 850.00, "other-income", m_michael)
+    add_txn(old_chequing, 50, "ACCOUNT CLOSING TRANSFER", "Closing Withdrawal", -850.00, "internal-transfer", m_michael)
 
     # I. Recent Uncategorized Transactions (To showcase the 4-Tier Auto-Classification Engine!)
     # These transactions have NO assigned category (category_id = None), intentionally curated
@@ -657,26 +871,115 @@ def _seed_canadian_demo_dataset(db: Session, force: bool) -> dict:
 
     # Insert all transactions
     db.add_all(txns_to_add)
+    db.flush()
+
+    hh_id = current_household_id(db)
+
+    # Recurring items: one confirmed bill and two manual annual bills
+    # (Municipal Property Tax also ensures a realistic shortfall forecast on any day).
+    if db.query(RecurringItem).count() == 0:
+        db.add_all([
+            RecurringItem(
+                household_id=hh_id,
+                account_id=chequing.id,
+                item_key="hydro-québec",
+                name="Hydro-Québec",
+                category_id=cat_map["utilities"].id if "utilities" in cat_map else None,
+                amount_cents=-to_cents(142.80),
+                cadence=Cadence.MONTHLY.value,
+                anchor_date=today - timedelta(days=12),
+                status=RecurringStatus.CONFIRMED.value,
+            ),
+            RecurringItem(
+                household_id=hh_id,
+                account_id=visa.id,
+                item_key="manual:caa-membership",
+                name="CAA Membership",
+                category_id=cat_map["transportation"].id if "transportation" in cat_map else None,
+                amount_cents=-to_cents(139.00),
+                cadence=Cadence.ANNUAL.value,
+                anchor_date=today + timedelta(days=45),
+                status=RecurringStatus.MANUAL.value,
+            ),
+            RecurringItem(
+                household_id=hh_id,
+                account_id=chequing.id,
+                item_key="manual:municipal-property-tax",
+                name="Municipal Property Tax",
+                category_id=cat_map["home-maintenance"].id if "home-maintenance" in cat_map else None,
+                amount_cents=-to_cents(8500.00),
+                cadence=Cadence.ANNUAL.value,
+                anchor_date=today + timedelta(days=3),
+                status=RecurringStatus.MANUAL.value,
+            ),
+        ])
+
+    # Tags & transaction tag links
+    existing_tags = {t.name_key: t for t in db.query(Tag).filter(Tag.household_id == hh_id).all()}
+    for tag_name, tag_color in [
+        ("Tax Deductible", "teal"),
+        ("Work Expense", "blue"),
+        ("Family Trip", "violet"),
+    ]:
+        key = tag_name.casefold()
+        if key not in existing_tags:
+            tag = Tag(household_id=hh_id, name=tag_name, name_key=key, color=tag_color)
+            db.add(tag)
+            db.flush()
+            existing_tags[key] = tag
+
+    tag_rules = [
+        ("tax deductible", ("Jean Coutu", "Pharmaprix", "Staples")),
+        ("work expense", ("JetBrains", "Staples")),
+        ("family trip", ("Via Rail", "Le Bistro")),
+    ]
+    for tag_key, payees in tag_rules:
+        tag_id = existing_tags[tag_key].id
+        for t in txns_to_add:
+            if t.normalized_payee in payees:
+                db.add(TransactionTag(household_id=hh_id, transaction_id=t.id, tag_id=tag_id))
+
+    # Mark older Joint Chequing transactions reconciled with a matching statement record
+    reconcile_cutoff = today - timedelta(days=35)
+    reconciled_txns = [
+        t for t in txns_to_add if t.account_id == chequing.id and t.transaction_date.date() <= reconcile_cutoff
+    ]
+    for t in reconciled_txns:
+        t.status = TransactionStatus.RECONCILED
+    if db.query(Reconciliation).filter(Reconciliation.account_id == chequing.id).count() == 0:
+        reconciled_balance_cents = to_cents(1000.0) + sum(t.amount_cents for t in reconciled_txns)
+        db.add(
+            Reconciliation(
+                household_id=hh_id,
+                account_id=chequing.id,
+                statement_date=reconcile_cutoff,
+                statement_balance_cents=reconciled_balance_cents,
+                transaction_count=len(reconciled_txns),
+            )
+        )
 
     # Opening balances: each account's balance the day before its first demo
     # transaction (amount owed on liabilities). Anchors, not transactions, so
     # they don't count as income or spending.
     opening_day = min(t.transaction_date for t in txns_to_add).date() - timedelta(days=1)
     for acc, balance in [
-        (chequing, 4500.0),
-        (hisa, 13500.0),
+        (chequing, 1000.0),
+        (hisa, 0.0),
         (tfsa, 23000.0),
         (rrsp, 36700.0),
         (visa, 650.0),
         (mortgage, 383450.0),
         (car_loan, 26011.46),
+        (personal_loan, 12000.0),
+        (tangerine, 0.0),
+        (old_chequing, 0.0),
     ]:
         anchor_account_balance(acc, to_cents(balance), opening_day)
     db.commit()
 
     # Balances: the ledger (anchor plus later transactions) for cash and debt;
     # holdings at today's demo prices for the investment accounts that hold them.
-    for acc in [chequing, hisa, tfsa, rrsp, visa, mortgage, car_loan]:
+    for acc in [chequing, hisa, tfsa, rrsp, visa, mortgage, car_loan, personal_loan, tangerine, old_chequing]:
         recalculate_account_balance(db, acc.id)
     revalue_accounts(db, today)
     db.commit()
