@@ -45,6 +45,121 @@ export const useChartTheme = (): ChartThemeTokens => {
 
 const colorTokens = (theme: ThemeId, isDark: boolean): ColorTokens => {
   switch (theme) {
+    case "amoled":
+      return {
+        isDark,
+        textColor: isDark ? "#f5f7fa" : "#090b10",
+        subtleTextColor: isDark ? "#acb3c0" : "#464c59",
+        gridLineColor: isDark ? "rgba(245, 247, 250, 0.1)" : "rgba(9, 11, 16, 0.08)",
+        axisLineColor: isDark ? "rgba(245, 247, 250, 0.18)" : "rgba(9, 11, 16, 0.16)",
+        tooltipBg: isDark ? "#070709" : "#ffffff",
+        tooltipBorder: isDark ? "rgba(245, 247, 250, 0.22)" : "rgba(9, 11, 16, 0.16)",
+        tooltipText: isDark ? "#f5f7fa" : "#090b10",
+        accentColor: isDark ? "#38bdf8" : "#036496",
+        accentGradient: {
+          start: isDark ? "rgba(56, 189, 248, 0.35)" : "rgba(3, 100, 150, 0.2)",
+          end: isDark ? "rgba(56, 189, 248, 0.0)" : "rgba(3, 100, 150, 0.0)",
+        },
+        positiveColor: isDark ? "#34d399" : "#046e48",
+        negativeColor: isDark ? "#fb7185" : "#be123c",
+        neutralColor: isDark ? "#94a3b8" : "#556477",
+        palette: isDark
+          ? ["#38bdf8", "#34d399", "#a78bfa", "#fbbf24", "#fb7185", "#2dd4bf", "#60a5fa", "#94a3b8"]
+          : ["#036496", "#046e48", "#744cb2", "#8f5200", "#be123c", "#0c7269", "#2b5ec2", "#556477"],
+      };
+
+    case "rose-pine":
+      return {
+        isDark,
+        textColor: isDark ? "#e0def4" : "#2e2a45",
+        subtleTextColor: isDark ? "#bcb6d6" : "#4b4566",
+        gridLineColor: isDark ? "rgba(224, 222, 244, 0.08)" : "rgba(46, 42, 69, 0.09)",
+        axisLineColor: isDark ? "rgba(224, 222, 244, 0.18)" : "rgba(46, 42, 69, 0.16)",
+        tooltipBg: isDark ? "#1f1d2e" : "#fffaf3",
+        tooltipBorder: isDark ? "#403d52" : "#dfdad9",
+        tooltipText: isDark ? "#e0def4" : "#2e2a45",
+        accentColor: isDark ? "#ebbcba" : "#9c3b52",
+        accentGradient: {
+          start: isDark ? "rgba(235, 188, 186, 0.35)" : "rgba(156, 59, 82, 0.2)",
+          end: isDark ? "rgba(235, 188, 186, 0.0)" : "rgba(156, 59, 82, 0.0)",
+        },
+        positiveColor: isDark ? "#9ccfd8" : "#24667d",
+        negativeColor: isDark ? "#f28aa8" : "#a8244b",
+        neutralColor: isDark ? "#bcb6d6" : "#4b4566",
+        palette: isDark
+          ? ["#ebbcba", "#9ccfd8", "#c4a7e7", "#f6c177", "#f28aa8", "#45bdb0", "#84a9ff", "#9eaec4"]
+          : ["#9c3b52", "#24667d", "#744cad", "#8b5309", "#a8244b", "#006d64", "#2b5cbb", "#546275"],
+      };
+
+    case "everforest":
+      return {
+        isDark,
+        textColor: isDark ? "#e2d9c2" : "#262e33",
+        subtleTextColor: isDark ? "#cfc7b4" : "#424b50",
+        gridLineColor: isDark ? "rgba(226, 217, 194, 0.08)" : "rgba(38, 46, 51, 0.09)",
+        axisLineColor: isDark ? "rgba(226, 217, 194, 0.18)" : "rgba(38, 46, 51, 0.16)",
+        tooltipBg: isDark ? "#272e33" : "#fffdf2",
+        tooltipBorder: isDark ? "#495156" : "#d3c6aa",
+        tooltipText: isDark ? "#e2d9c2" : "#262e33",
+        accentColor: isDark ? "#aec888" : "#456520",
+        accentGradient: {
+          start: isDark ? "rgba(174, 200, 136, 0.32)" : "rgba(69, 101, 32, 0.2)",
+          end: isDark ? "rgba(174, 200, 136, 0.0)" : "rgba(69, 101, 32, 0.0)",
+        },
+        positiveColor: isDark ? "#87c997" : "#256b47",
+        negativeColor: isDark ? "#f79ea1" : "#a8292d",
+        neutralColor: isDark ? "#cfc7b4" : "#424b50",
+        palette: isDark
+          ? ["#aec888", "#87c997", "#66bbf5", "#e0c285", "#f79ea1", "#c4a3fc", "#4bc4b6", "#a5b5ca"]
+          : ["#456520", "#256b47", "#046292", "#855200", "#a8292d", "#6f47a8", "#006960", "#4f5d70"],
+      };
+
+    case "solarized":
+      return {
+        isDark,
+        textColor: isDark ? "#f5f0df" : "#073642",
+        subtleTextColor: isDark ? "#c6d2d0" : "#394d53",
+        gridLineColor: isDark ? "rgba(147, 161, 161, 0.16)" : "rgba(7, 54, 66, 0.1)",
+        axisLineColor: isDark ? "rgba(147, 161, 161, 0.3)" : "rgba(7, 54, 66, 0.2)",
+        tooltipBg: isDark ? "#073642" : "#fffdf7",
+        tooltipBorder: isDark ? "#2b5965" : "#cfc6ae",
+        tooltipText: isDark ? "#f5f0df" : "#073642",
+        accentColor: isDark ? "#4bd1c7" : "#0e6b65",
+        accentGradient: {
+          start: isDark ? "rgba(75, 209, 199, 0.34)" : "rgba(14, 107, 101, 0.22)",
+          end: isDark ? "rgba(75, 209, 199, 0.0)" : "rgba(14, 107, 101, 0.0)",
+        },
+        positiveColor: isDark ? "#a4c42b" : "#546300",
+        negativeColor: isDark ? "#ff9692" : "#b3201e",
+        neutralColor: isDark ? "#c6d2d0" : "#394d53",
+        palette: isDark
+          ? ["#4bd1c7", "#a4c42b", "#6bc3fc", "#ebba34", "#ff9692", "#caacfe", "#94bcff", "#acbcd2"]
+          : ["#0e6b65", "#546300", "#045f8e", "#7d5800", "#b3201e", "#6c44a3", "#2554b0", "#4c5a6d"],
+      };
+
+    case "kanagawa":
+      return {
+        isDark,
+        textColor: isDark ? "#e2ddc4" : "#2b2a38",
+        subtleTextColor: isDark ? "#c2bead" : "#464456",
+        gridLineColor: isDark ? "rgba(226, 221, 196, 0.08)" : "rgba(43, 42, 56, 0.09)",
+        axisLineColor: isDark ? "rgba(226, 221, 196, 0.18)" : "rgba(43, 42, 56, 0.16)",
+        tooltipBg: isDark ? "#1f1f28" : "#fffdf5",
+        tooltipBorder: isDark ? "#3c3c4f" : "#d2c9ae",
+        tooltipText: isDark ? "#e2ddc4" : "#2b2a38",
+        accentColor: isDark ? "#b49fe3" : "#5a4296",
+        accentGradient: {
+          start: isDark ? "rgba(180, 159, 227, 0.34)" : "rgba(90, 66, 150, 0.2)",
+          end: isDark ? "rgba(180, 159, 227, 0.0)" : "rgba(90, 66, 150, 0.0)",
+        },
+        positiveColor: isDark ? "#96c78c" : "#316333",
+        negativeColor: isDark ? "#f28e97" : "#a62435",
+        neutralColor: isDark ? "#c2bead" : "#464456",
+        palette: isDark
+          ? ["#b49fe3", "#96c78c", "#62b7f2", "#e6c384", "#f28e97", "#47c0b2", "#88afff", "#a1b1c7"]
+          : ["#5a4296", "#316333", "#045e8d", "#825100", "#a62435", "#00655c", "#2453af", "#4b596c"],
+      };
+
     case "bloomberg":
       return {
         isDark,

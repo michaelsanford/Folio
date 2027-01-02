@@ -1,8 +1,8 @@
 /**
  * Number and money formatting for the whole UI.
  *
- * Conventions (negative style, separators, symbol placement) are a per-device
- * preference held in a small module-level store, so plain functions like
+ * Conventions (negative style, separators, symbol placement) are saved to your
+ * profile and held in a small module-level store, so plain functions like
  * `formatMoney` work outside React. Components that must re-render on change
  * subscribe through `useFormatPrefs`.
  */

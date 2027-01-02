@@ -76,11 +76,16 @@ describe("ThemeContext & ThemeProvider", () => {
     expect(document.documentElement.classList.contains("dark")).toBe(true);
   });
 
-  it("contains all 10 curated theme configurations", () => {
+  it("contains all 15 curated theme configurations", () => {
     const themeIds = THEMES.map((t) => t.id);
     expect(themeIds).toContain("folio-emerald");
+    expect(themeIds).toContain("amoled");
     expect(themeIds).toContain("bloomberg");
     expect(themeIds).toContain("editorial");
+    expect(themeIds).toContain("rose-pine");
+    expect(themeIds).toContain("everforest");
+    expect(themeIds).toContain("solarized");
+    expect(themeIds).toContain("kanagawa");
     expect(themeIds).toContain("catppuccin");
     expect(themeIds).toContain("nord");
     expect(themeIds).toContain("gruvbox");
@@ -88,7 +93,9 @@ describe("ThemeContext & ThemeProvider", () => {
     expect(themeIds).toContain("dracula");
     expect(themeIds).toContain("campbell");
     expect(themeIds).toContain("high-contrast");
-    expect(themeIds.length).toBe(10);
+    expect(themeIds.length).toBe(15);
+    const names = THEMES.map((t) => t.name);
+    expect(names).toEqual([...names].sort((a, b) => a.localeCompare(b)));
   });
 
   it("starts a new device that asks for more contrast on High contrast", () => {
@@ -138,7 +145,18 @@ describe("ThemeContext & ThemeProvider", () => {
     expect(localStorage.getItem("folio-type-style")).toBe("terminal");
   });
 
-  it("offers at least three distinct type styles", () => {
-    expect(TYPE_STYLES.map((t) => t.id)).toEqual(["broadsheet", "modern", "friendly", "terminal"]);
+  it("offers three distinct type styles and falls back from retired modern", () => {
+    expect(TYPE_STYLES.map((t) => t.id)).toEqual(["friendly", "broadsheet", "terminal"]);
+    localStorage.setItem("folio-type-style", "modern");
+    const TypeProbe = () => {
+      const { typeStyle } = useTheme();
+      return <span data-testid="fallback-type">{typeStyle}</span>;
+    };
+    render(
+      <ThemeProvider>
+        <TypeProbe />
+      </ThemeProvider>
+    );
+    expect(screen.getByTestId("fallback-type").textContent).toBe("broadsheet");
   });
 });

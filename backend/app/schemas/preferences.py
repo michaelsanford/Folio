@@ -56,11 +56,12 @@ class UiPreferences(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     theme: Literal[
-        "folio-emerald", "bloomberg", "editorial", "catppuccin",
-        "nord", "gruvbox", "tokyo-night", "dracula", "campbell", "high-contrast",
+        "folio-emerald", "amoled", "bloomberg", "editorial", "rose-pine",
+        "everforest", "solarized", "kanagawa", "catppuccin", "nord",
+        "gruvbox", "tokyo-night", "dracula", "campbell", "high-contrast",
     ] | None = None
     color_mode: Literal["light", "dark", "system"] | None = None
-    type_style: Literal["broadsheet", "modern", "friendly", "terminal"] | None = None
+    type_style: Literal["broadsheet", "friendly", "terminal"] | None = None
     number_format: NumberFormatPreferences | None = None
     sidebar_collapsed: bool | None = None
     # Accounts left out of the dashboard. Stored as exclusions so a new account

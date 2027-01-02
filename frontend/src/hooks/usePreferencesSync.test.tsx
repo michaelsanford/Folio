@@ -133,12 +133,40 @@ describe("usePreferencesSync", () => {
 
     act(() => result.current.setTheme("dracula"));
     act(() => result.current.setTheme("nord"));
-    act(() => result.current.setTypeStyle("modern"));
+    act(() => result.current.setTypeStyle("friendly"));
     expect(put).not.toHaveBeenCalled();
 
     await act(async () => vi.advanceTimersByTime(PREFERENCES_SAVE_DELAY_MS));
     expect(put).toHaveBeenCalledTimes(1);
-    expect(put.mock.calls[0][0]).toMatchObject({ theme: "nord", type_style: "modern" });
+    expect(put.mock.calls[0][0]).toMatchObject({ theme: "nord", type_style: "friendly" });
+  });
+
+  it("saves a change to number format", async () => {
+    get.mockResolvedValue({ preferences: { theme: "folio-emerald" }, updated_at: "2026-11-24T00:00:00Z" });
+    renderSync();
+    await flush();
+    put.mockClear();
+
+    act(() =>
+      setFormatPrefs({
+        preset: "accounting",
+        negativeStyle: "parentheses",
+        groupSeparator: ",",
+        decimalSeparator: ".",
+        symbolPosition: "before",
+        symbolSpace: false,
+      })
+    );
+    await act(async () => vi.advanceTimersByTime(PREFERENCES_SAVE_DELAY_MS + 10));
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(put.mock.calls[0][0].number_format).toEqual({
+      preset: "accounting",
+      negative_style: "parentheses",
+      group_separator: ",",
+      decimal_separator: ".",
+      symbol_position: "before",
+      symbol_space: false,
+    });
   });
 
   it("keeps the local setting when a save fails, and retries on the next change", async () => {
@@ -178,7 +206,7 @@ describe("usePreferencesSync", () => {
       preferences: {
         theme: "nord",
         color_mode: "light",
-        type_style: "modern",
+        type_style: "friendly",
         number_format: {
           preset: "en-CA",
           negative_style: "minus",

@@ -125,7 +125,8 @@ def test_user_key_from_claims():
     "body",
     [
         {"unknown_key": 1},
-        {"theme": "solarized"},
+        {"theme": "unknown-theme"},
+        {"type_style": "modern"},
         {"color_mode": "sepia"},
         {"number_format": {**FR_CA, "extra": 1}},
         {"number_format": {"preset": "en-CA"}},
@@ -186,10 +187,27 @@ def test_requires_auth(unauthenticated_client):
     assert unauthenticated_client.put(URL, json={"theme": "nord"}).status_code == 401
 
 
-@pytest.mark.parametrize("theme", ["campbell", "high-contrast"])
+@pytest.mark.parametrize(
+    "theme",
+    ["amoled", "rose-pine", "everforest", "solarized", "kanagawa", "campbell", "high-contrast"],
+)
 def test_newer_themes_are_accepted(client, theme):
     assert client.put(URL, json={"theme": theme}).status_code == 200
     assert client.get(URL).json()["preferences"] == {"theme": theme}
+
+
+def test_retired_type_style_is_dropped_on_read(client, db_session, caplog):
+    db_session.add(UserPreference(
+        user_key="test-owner",
+        data=json.dumps({"theme": "amoled", "type_style": "modern"}),
+        updated_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    ))
+    db_session.commit()
+    with caplog.at_level("WARNING", logger="folio.preferences"):
+        resp = client.get(URL)
+    assert resp.status_code == 200
+    assert resp.json()["preferences"] == {"theme": "amoled"}
+    assert any("type_style" in r.getMessage() for r in caplog.records)
 
 
 ABOUT_ME = {

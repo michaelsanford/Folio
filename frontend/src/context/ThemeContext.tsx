@@ -2,16 +2,21 @@ import React, { createContext, useContext, useEffect, useState } from "react";
 import { isBelowDesktop } from "../hooks/useMediaQuery";
 
 export type ThemeId =
-  | "folio-emerald"
+  | "amoled"
   | "bloomberg"
-  | "editorial"
-  | "catppuccin"
-  | "nord"
-  | "gruvbox"
-  | "tokyo-night"
-  | "dracula"
   | "campbell"
-  | "high-contrast";
+  | "catppuccin"
+  | "dracula"
+  | "everforest"
+  | "editorial"
+  | "folio-emerald"
+  | "gruvbox"
+  | "high-contrast"
+  | "kanagawa"
+  | "nord"
+  | "rose-pine"
+  | "solarized"
+  | "tokyo-night";
 
 export type ColorMode = "light" | "dark" | "system";
 export type ResolvedMode = "light" | "dark";
@@ -19,8 +24,6 @@ export type ResolvedMode = "light" | "dark";
 export interface ThemeDefinition {
   id: ThemeId;
   name: string;
-  category: "Financial" | "Developer" | "Accessibility";
-  description: string;
   accentHex: string;
   darkCanvasHex: string;
   lightCanvasHex: string;
@@ -28,94 +31,109 @@ export interface ThemeDefinition {
 
 export const THEMES: ThemeDefinition[] = [
   {
-    id: "folio-emerald",
-    name: "Folio Emerald",
-    category: "Financial",
-    description: "Warm umber and cream paper with a banker's-lamp green",
-    accentHex: "#3fae86",
-    darkCanvasHex: "#1a1715",
-    lightCanvasHex: "#faf6ef",
+    id: "amoled",
+    name: "AMOLED",
+    accentHex: "#38bdf8",
+    darkCanvasHex: "#000000",
+    lightCanvasHex: "#ffffff",
   },
   {
     id: "bloomberg",
     name: "Bloomberg Terminal",
-    category: "Financial",
-    description: "High-contrast obsidian black with sharp amber gold accents.",
     accentHex: "#f59e0b",
     darkCanvasHex: "#090a0f",
     lightCanvasHex: "#faf8f5",
   },
   {
-    id: "editorial",
-    name: "Financial Times",
-    category: "Financial",
-    description: "Iconic salmon paper pink-cream light mode & rich claret ink.",
-    accentHex: "#990f3d",
-    darkCanvasHex: "#141210",
-    lightCanvasHex: "#fff1e5",
-  },
-  {
-    id: "catppuccin",
-    name: "Catppuccin",
-    category: "Developer",
-    description: "Warm, soothing pastel palette (Mocha dark & Latte light).",
-    accentHex: "#94e2d5",
-    darkCanvasHex: "#11111b",
-    lightCanvasHex: "#eff1f5",
-  },
-  {
-    id: "nord",
-    name: "Nord",
-    category: "Developer",
-    description: "Scandinavian icy frost cyan & polar night slate.",
-    accentHex: "#88c0d0",
-    darkCanvasHex: "#242933",
-    lightCanvasHex: "#eceff4",
-  },
-  {
-    id: "gruvbox",
-    name: "Gruvbox",
-    category: "Developer",
-    description: "Retro warm earth tones & parchment. Classic ledger feel.",
-    accentHex: "#689d6a",
-    darkCanvasHex: "#1d2021",
-    lightCanvasHex: "#fbf1c7",
-  },
-  {
-    id: "tokyo-night",
-    name: "Tokyo Night",
-    category: "Developer",
-    description: "Deep midnight obsidian with crisp electric cyan highlights.",
-    accentHex: "#7dcfff",
-    darkCanvasHex: "#16161e",
-    lightCanvasHex: "#e1e2e7",
-  },
-  {
-    id: "dracula",
-    name: "Dracula",
-    category: "Developer",
-    description: "High-contrast iconic dark theme with punchy emerald highlights.",
-    accentHex: "#50fa7b",
-    darkCanvasHex: "#1e1f29",
-    lightCanvasHex: "#f8f8f2",
-  },
-  {
     id: "campbell",
     name: "Campbell",
-    category: "Developer",
-    description: "Windows console blue with the Campbell terminal colours.",
     accentHex: "#f9f1a5",
     darkCanvasHex: "#012456",
     lightCanvasHex: "#f2f2f2",
   },
   {
+    id: "catppuccin",
+    name: "Catppuccin",
+    accentHex: "#94e2d5",
+    darkCanvasHex: "#11111b",
+    lightCanvasHex: "#eff1f5",
+  },
+  {
+    id: "dracula",
+    name: "Dracula",
+    accentHex: "#50fa7b",
+    darkCanvasHex: "#1e1f29",
+    lightCanvasHex: "#f8f8f2",
+  },
+  {
+    id: "everforest",
+    name: "Everforest",
+    accentHex: "#aec888",
+    darkCanvasHex: "#1e2326",
+    lightCanvasHex: "#f8f4e3",
+  },
+  {
+    id: "editorial",
+    name: "Financial Times",
+    accentHex: "#990f3d",
+    darkCanvasHex: "#141210",
+    lightCanvasHex: "#fff1e5",
+  },
+  {
+    id: "folio-emerald",
+    name: "Folio Emerald",
+    accentHex: "#3fae86",
+    darkCanvasHex: "#1a1715",
+    lightCanvasHex: "#faf6ef",
+  },
+  {
+    id: "gruvbox",
+    name: "Gruvbox",
+    accentHex: "#689d6a",
+    darkCanvasHex: "#1d2021",
+    lightCanvasHex: "#fbf1c7",
+  },
+  {
     id: "high-contrast",
     name: "High contrast",
-    category: "Accessibility",
-    description: "Black and white with bold colours: every label at 7:1 or more, clear borders and focus.",
     accentHex: "#ffd60a",
     darkCanvasHex: "#000000",
     lightCanvasHex: "#ffffff",
+  },
+  {
+    id: "kanagawa",
+    name: "Kanagawa",
+    accentHex: "#b49fe3",
+    darkCanvasHex: "#16161d",
+    lightCanvasHex: "#f5f0dc",
+  },
+  {
+    id: "nord",
+    name: "Nord",
+    accentHex: "#88c0d0",
+    darkCanvasHex: "#242933",
+    lightCanvasHex: "#eceff4",
+  },
+  {
+    id: "rose-pine",
+    name: "Rosé Pine",
+    accentHex: "#ebbcba",
+    darkCanvasHex: "#191724",
+    lightCanvasHex: "#faf4ed",
+  },
+  {
+    id: "solarized",
+    name: "Solarized",
+    accentHex: "#4bd1c7",
+    darkCanvasHex: "#002b36",
+    lightCanvasHex: "#fdf6e3",
+  },
+  {
+    id: "tokyo-night",
+    name: "Tokyo Night",
+    accentHex: "#7dcfff",
+    darkCanvasHex: "#16161e",
+    lightCanvasHex: "#e1e2e7",
   },
 ];
 
@@ -128,12 +146,11 @@ function prefersMoreContrast(): boolean {
   }
 }
 
-export type TypeStyleId = "broadsheet" | "modern" | "friendly" | "terminal";
+export type TypeStyleId = "broadsheet" | "friendly" | "terminal";
 
 export interface TypeStyleDefinition {
   id: TypeStyleId;
   name: string;
-  description: string;
   /** Body font stack (mirrors --app-font-sans in index.css). */
   sans: string;
   /** Headline font stack (mirrors --app-font-display). */
@@ -144,33 +161,22 @@ export interface TypeStyleDefinition {
 
 export const TYPE_STYLES: TypeStyleDefinition[] = [
   {
-    id: "broadsheet",
-    name: "Broadsheet",
-    description: "Serif headlines over a clear sans, like a financial paper.",
-    sans: "'Source Sans 3 Variable', 'Source Sans 3', ui-sans-serif, system-ui, sans-serif",
-    display: "'Newsreader Variable', Newsreader, Georgia, 'Times New Roman', serif",
-    figures: "'Source Sans 3', ui-sans-serif, system-ui, sans-serif",
-  },
-  {
-    id: "modern",
-    name: "Modern",
-    description: "Inter throughout. Neutral, compact and precise.",
-    sans: "'Inter Variable', Inter, ui-sans-serif, system-ui, sans-serif",
-    display: "'Inter Variable', Inter, ui-sans-serif, system-ui, sans-serif",
-    figures: "Inter, ui-sans-serif, system-ui, sans-serif",
-  },
-  {
     id: "friendly",
     name: "Friendly",
-    description: "Figtree throughout. Round, open and relaxed.",
     sans: "'Figtree Variable', Figtree, ui-sans-serif, system-ui, sans-serif",
     display: "'Figtree Variable', Figtree, ui-sans-serif, system-ui, sans-serif",
     figures: "Figtree, ui-sans-serif, system-ui, sans-serif",
   },
   {
+    id: "broadsheet",
+    name: "Broadsheet",
+    sans: "'Source Sans 3 Variable', 'Source Sans 3', ui-sans-serif, system-ui, sans-serif",
+    display: "'Newsreader Variable', Newsreader, Georgia, 'Times New Roman', serif",
+    figures: "'Source Sans 3', ui-sans-serif, system-ui, sans-serif",
+  },
+  {
     id: "terminal",
     name: "Terminal",
-    description: "IBM Plex with monospaced figures. Dense and technical.",
     sans: "'IBM Plex Sans Variable', 'IBM Plex Sans', ui-sans-serif, system-ui, sans-serif",
     display: "'IBM Plex Sans Variable', 'IBM Plex Sans', ui-sans-serif, system-ui, sans-serif",
     figures: "'IBM Plex Mono', ui-monospace, monospace",
